@@ -8,3 +8,5 @@ license.workspace = true
 [dependencies]
 thiserror = { workspace = true }
 serde = { workspace = true }
+# Text diffing (Myers / patience). Pure Rust, no I/O.
+similar = "3"

@@ -9,9 +9,13 @@
 //! Layout:
 //! - [`document`] - the [`Document`] type: text, file path, dirty flag, undo/redo.
 //! - [`edit`]     - the [`Edit`] value type (replace a range with new text).
+//! - [`diff`]     - [`DiffReview`]: line-level hunks between two texts, each of
+//!   which can be accepted or rejected independently.
 
+pub mod diff;
 pub mod document;
 pub mod edit;
 
+pub use diff::{Decision, DiffLine, DiffReview, Hunk, LineKind};
 pub use document::Document;
 pub use edit::{Edit, EditError};

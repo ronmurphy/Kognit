@@ -14,8 +14,12 @@ layer can be understood on its own.
 - Preview Markdown, including images referenced relative to the file.
 - Chat with Claude about the open document. Replies stream in as they are written.
 - Let Claude edit the document through tools (`read_document`, `edit_document`,
-  `write_document`). Edits land in the editor immediately and are undoable.
-- Settings window for API key, model, effort level, and thinking display.
+  `write_document`).
+- Review Claude's changes as a diff before they land: accept or reject each
+  hunk, then apply. Applied changes are one undo step. (Reviews can be turned
+  off in Settings if you prefer edits to land immediately.)
+- Settings window for API key, model, effort level, thinking display, review
+  mode, and API base URL.
 
 ## Running it
 
@@ -67,16 +71,31 @@ cargo clippy          # lints
 RUST_LOG=kognit_ai=debug cargo run -p kognit-app   # verbose logging
 ```
 
+### Working on the UI without spending credits
+
+`tools/fake-claude.py` is a stand-in for the Anthropic API that streams a
+scripted reply with two `edit_document` calls, so the whole chat, tool, and
+review pipeline runs for real with no network. Start it, then point Kognit at
+it in **File ▸ Settings ▸ API base URL** (`http://127.0.0.1:8787`, any key):
+
+```bash
+python3 tools/fake-claude.py
+```
+
+`KOGNIT_DEV_PROMPT="some prompt" cargo run -p kognit-app -- notes.md` sends
+that prompt as soon as the window opens, which is handy for scripted
+screenshots and quick iteration.
+
 ## Roadmap
 
 Rough order, subject to change:
 
 1. ~~Workspace, editor, Markdown preview, streaming chat, tool-based edits~~ (done)
-2. Diff view: show what Claude changed, accept or reject per hunk
-3. Multiple open files (tabs) and tools that let Claude read other files in the workspace
-4. Find and replace, go to line, basic editor niceties
-5. A second provider (OpenAI-compatible endpoint, which covers Ollama and friends)
-6. Agent Client Protocol so external agents (Claude Code and others) can drive the editor
+2. ~~Diff view: show what Claude changed, accept or reject per hunk~~ (done)
+3. Agent Client Protocol client, so external agents (Claude Code first) can drive the editor
+4. Multiple open files (tabs) and tools that let Claude read other files in the workspace
+5. Find and replace, go to line, basic editor niceties
+6. A second API provider (OpenAI-compatible endpoint, which covers Ollama and friends)
 7. A proper text view with a rope buffer, replacing egui's stock text widget
 
 ## License

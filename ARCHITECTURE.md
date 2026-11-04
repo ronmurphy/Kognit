@@ -130,17 +130,29 @@ and must return quickly. Network calls cannot happen there. So:
 The task calls `ctx.request_repaint()` when it finishes so the window wakes up
 even if the mouse is still.
 
-### Snapshot editing
+### Snapshot editing and review
 
 The background task cannot touch the live `Document` (it is owned by the GUI
 thread and egui is not thread-safe). Instead, `DocumentTools` is built from a
 *snapshot* of the text when you press Send. The model's edits are applied to
-the snapshot, so it sees its own changes if it reads again, and each `Edit` is
-recorded. When the task finishes, the GUI replays the recorded edits against
-the real document in order.
+the snapshot, so it sees its own changes if it reads again. When the task
+finishes, the GUI receives `(before, after)`: the snapshot as it started and
+as it ended.
 
 For this to be correct the two copies must not diverge, so the editor is
 read-only while the agent is running. That is the "Claude is editing…" state.
+
+`before` and `after` go into a `DiffReview` (in `kognit-core/src/diff.rs`),
+which splits the difference into line hunks using the `similar` crate, with
+three lines of context like `git diff`. The review pane (`review.rs`) draws
+each hunk with Accept and Reject. `merged_text()` rebuilds the document with
+only the accepted hunks, and that is applied as a single `Edit::replace_all`,
+so one Undo reverts the whole review.
+
+One subtlety: the model's tool results already said "replaced", so after a
+partial rejection the model's picture of the document is stale. The chat
+panel remembers this and prepends a short note to the next prompt telling the
+model how many changes were rejected and to re-read before editing.
 
 ### Markdown and images
 
@@ -154,10 +166,15 @@ the document before rendering.
 Plain TOML in the platform config directory. `#[serde(default)]` on the struct
 means new fields can be added without breaking old config files.
 
+### Testing without the real API
+
+`tools/fake-claude.py` speaks the same SSE format as the real API and replays
+a scripted turn with tool calls. With Settings pointing at it, every layer
+from HTTP parsing to the review pane runs unchanged. `KOGNIT_DEV_PROMPT`
+submits a prompt on the first frame so a run can be fully scripted.
+
 ## Things that are intentionally not here yet
 
-- **Diff / accept-reject.** Edits apply directly and rely on Undo. A proper diff
-  view is the next feature.
 - **Multiple documents.** One at a time keeps the snapshot model trivial.
 - **Prompt caching.** The system prompt is small; worth adding once tools can
   read many files and the conversation gets long.

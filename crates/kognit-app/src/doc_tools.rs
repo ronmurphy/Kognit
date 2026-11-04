@@ -3,16 +3,18 @@
 //! The agent loop runs on a background thread, so it cannot touch the live
 //! `Document` the GUI owns. Instead it works on a *snapshot*: a private
 //! `Document` built from the editor text at the moment you pressed Send.
-//! Every edit the model makes is applied to the snapshot (so the model sees its
-//! own changes on the next `read_document`) and also recorded in `edits`.
-//! When the loop ends, the GUI replays `edits` against the real document, in
-//! order. The editor is read-only while the agent runs, so both copies agree.
+//! Every edit the model makes is applied to the snapshot, so the model sees its
+//! own changes on the next `read_document`. When the loop ends, the GUI gets
+//! the original and final texts, diffs them, and lets you accept or reject
+//! each change. The editor is read-only while the agent runs, so the snapshot
+//! and the real document cannot drift apart.
 
 use kognit_ai::{require_str, ToolExecutor, ToolOutcome, ToolSpec};
 use kognit_core::{Document, Edit};
 use serde_json::{json, Value};
 
 pub struct DocumentTools {
+    original: String,
     doc: Document,
     title: String,
     edits: Vec<Edit>,
@@ -21,14 +23,20 @@ pub struct DocumentTools {
 impl DocumentTools {
     pub fn new(text: &str, title: &str) -> Self {
         Self {
+            original: text.to_owned(),
             doc: Document::from_text(text),
             title: title.to_owned(),
             edits: Vec::new(),
         }
     }
 
-    pub fn into_edits(self) -> Vec<Edit> {
-        self.edits
+    /// `(before, after)` if the model changed anything, else `None`.
+    pub fn into_change(self) -> Option<(String, String)> {
+        if self.edits.is_empty() || self.doc.text() == self.original {
+            None
+        } else {
+            Some((self.original, self.doc.text().to_owned()))
+        }
     }
 
     fn read_document(&self) -> ToolOutcome {
@@ -157,7 +165,9 @@ mod tests {
         let out = t.execute("read_document", &json!({}));
         let ToolOutcome::Ok(s) = out else { panic!() };
         assert!(s.contains("println!"));
-        assert_eq!(t.into_edits().len(), 1);
+        let (before, after) = t.into_change().expect("there was a change");
+        assert_eq!(before, "fn main() {}\n");
+        assert!(after.contains("println!"));
     }
 
     #[test]
@@ -165,5 +175,6 @@ mod tests {
         let mut t = DocumentTools::new("a\na\n", "x.txt");
         let out = t.execute("edit_document", &json!({"old_text": "a", "new_text": "b"}));
         assert!(matches!(out, ToolOutcome::Err(_)));
+        assert!(t.into_change().is_none(), "a failed edit is not a change");
     }
 }

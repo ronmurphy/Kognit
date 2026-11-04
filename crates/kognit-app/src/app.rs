@@ -11,12 +11,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use kognit_ai::{AnthropicProvider, Provider};
-use kognit_core::Document;
+use kognit_core::{Decision, DiffReview, Document, Edit};
 
 use crate::chat::ChatPanel;
 use crate::config::Settings;
 use crate::editor::EditorPane;
 use crate::file_tree::FileTree;
+use crate::review::{review_ui, ReviewAction};
 
 pub struct KognitApp {
     settings: Settings,
@@ -31,6 +32,12 @@ pub struct KognitApp {
     show_settings: bool,
     /// A file the user asked to open while the current one had unsaved changes.
     pending_open: Option<PathBuf>,
+    /// Changes Claude proposed that are waiting for Accept/Reject.
+    review: Option<DiffReview>,
+    /// Development aid: a prompt from `KOGNIT_DEV_PROMPT` to send on the
+    /// first frame, so the chat pipeline can be exercised without typing
+    /// (pair it with `tools/fake-claude.py`). Consumed once.
+    dev_prompt: Option<String>,
     status: String,
 }
 
@@ -52,6 +59,10 @@ impl KognitApp {
             chat: ChatPanel::new(),
             show_settings: false,
             pending_open: None,
+            review: None,
+            dev_prompt: std::env::var("KOGNIT_DEV_PROMPT")
+                .ok()
+                .filter(|p| !p.is_empty()),
             status: String::new(),
         };
         app.rebuild_provider();
@@ -89,6 +100,9 @@ impl KognitApp {
     }
 
     fn open_folder(&mut self, path: PathBuf) {
+        // Turn "." or "../foo" into a full path so the label is meaningful
+        // and the saved workspace survives a change of working directory.
+        let path = std::fs::canonicalize(&path).unwrap_or(path);
         self.files.set_root(path.clone());
         self.settings.last_workspace = Some(path);
         if let Err(e) = self.settings.save() {
@@ -321,6 +335,65 @@ impl KognitApp {
         }
     }
 
+    /// Claude finished and changed the document snapshot. Either queue a
+    /// review or, if the user turned reviews off, apply everything now.
+    fn start_review(&mut self, before: String, after: String) {
+        if self.editor.doc.text() != before {
+            // Should be impossible (the editor is locked while Claude works),
+            // but never silently clobber the user's text.
+            self.status =
+                "Document changed while Claude was working; its edits were not applied".into();
+            self.chat
+                .info("Edits dropped: the document changed during the request.");
+            return;
+        }
+        let mut review = DiffReview::new(before, after);
+        if review.is_empty() {
+            return;
+        }
+        let n = review.hunks.len();
+        if self.settings.review_edits {
+            self.chat.info(format!(
+                "Claude proposes {n} change{}. Review them in the editor pane.",
+                if n == 1 { "" } else { "s" }
+            ));
+            self.review = Some(review);
+        } else {
+            review.set_all(Decision::Accepted);
+            self.review = Some(review);
+            self.finish_review(true);
+        }
+    }
+
+    /// Apply the accepted hunks (or none, on discard) as a single undo step.
+    fn finish_review(&mut self, apply: bool) {
+        let Some(review) = self.review.take() else {
+            return;
+        };
+        let accepted = if apply {
+            review.count(Decision::Accepted)
+        } else {
+            0
+        };
+        let rejected = review.hunks.len() - accepted;
+
+        if apply && accepted > 0 {
+            let merged = review.merged_text();
+            if merged != self.editor.doc.text() {
+                let edit = Edit::replace_all(self.editor.doc.char_len(), merged);
+                if let Err(e) = self.editor.doc.apply(&edit) {
+                    self.status = format!("Could not apply changes: {e}");
+                    return;
+                }
+                self.editor.sync_from_doc();
+            }
+        }
+        self.chat
+            .info(format!("Applied {accepted}, rejected {rejected}."));
+        self.chat.note_review_outcome(accepted, rejected);
+        self.status = format!("Applied {accepted} change(s), rejected {rejected}");
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         let save = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::S);
         if ctx.input_mut(|i| i.consume_shortcut(&save)) {
@@ -342,18 +415,25 @@ impl eframe::App for KognitApp {
         let ctx = &ctx;
         // 1. Absorb anything the background agent produced since last frame.
         let actions = self.chat.poll_events();
-        if !actions.apply_edits.is_empty() {
-            for edit in &actions.apply_edits {
-                if let Err(e) = self.editor.doc.apply(edit) {
-                    // Can only happen if the snapshot and document diverged.
-                    self.status = format!("Could not apply an AI edit: {e}");
-                    break;
-                }
-            }
-            self.editor.sync_from_doc();
+        if let Some((before, after)) = actions.review {
+            self.start_review(before, after);
         }
 
         self.handle_shortcuts(ctx);
+
+        if let Some(prompt) = self.dev_prompt.take() {
+            let doc_text = self.editor.doc.text().to_owned();
+            let doc_title = self.editor.doc.title();
+            self.chat.submit(
+                ctx,
+                &self.rt,
+                self.provider.clone(),
+                &doc_text,
+                &doc_title,
+                self.settings.show_thinking,
+                prompt,
+            );
+        }
 
         // 2. Lay out the window.
         self.menu_bar(ui);
@@ -397,7 +477,15 @@ impl eframe::App for KognitApp {
             });
 
         egui::CentralPanel::default().show(ui, |ui| {
-            self.editor.ui(ui, self.chat.is_busy());
+            if let Some(review) = &mut self.review {
+                match review_ui(ui, review) {
+                    ReviewAction::None => {}
+                    ReviewAction::Apply => self.finish_review(true),
+                    ReviewAction::Discard => self.finish_review(false),
+                }
+            } else {
+                self.editor.ui(ui, self.chat.is_busy());
+            }
         });
 
         // 3. Floating windows.

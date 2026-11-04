@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use kognit_ai::{AgentConfig, AgentEvent, Message, Provider, StreamEvent};
-use kognit_core::Edit;
 use tokio::sync::mpsc;
 
 use crate::doc_tools::DocumentTools;
@@ -18,10 +17,10 @@ use crate::doc_tools::DocumentTools;
 /// Everything the background task can tell the UI.
 pub enum UiEvent {
     Agent(AgentEvent),
-    /// The task is completely finished (success or not); here are the edits
-    /// the model made to its snapshot, to replay on the real document.
+    /// The task is completely finished (success or not). If the model changed
+    /// its snapshot, `change` is `(before, after)` for the app to review.
     Finished {
-        edits: Vec<Edit>,
+        change: Option<(String, String)>,
     },
 }
 
@@ -51,7 +50,8 @@ enum Entry {
 /// What the chat asks the rest of the app to do after polling.
 #[derive(Default)]
 pub struct ChatActions {
-    pub apply_edits: Vec<Edit>,
+    /// `(before, after)` document text to put in front of the user for review.
+    pub review: Option<(String, String)>,
 }
 
 pub struct ChatPanel {
@@ -66,6 +66,9 @@ pub struct ChatPanel {
     md_cache: CommonMarkCache,
     last_usage: Option<(u64, u64)>,
     show_thinking: bool,
+    /// Something the model needs to know before the next turn, e.g. that the
+    /// user rejected some of its edits. Prepended to the next prompt.
+    pending_note: Option<String>,
 }
 
 impl ChatPanel {
@@ -81,7 +84,30 @@ impl ChatPanel {
             md_cache: CommonMarkCache::default(),
             last_usage: None,
             show_thinking: true,
+            pending_note: None,
         }
+    }
+
+    /// Add a grey informational line to the transcript.
+    pub fn info(&mut self, text: impl Into<String>) {
+        self.entries.push(Entry::Info(text.into()));
+    }
+
+    /// Tell the model, on its next turn, how its proposed changes were received.
+    /// The model's tool results said "applied", so without this it would
+    /// believe rejected edits are in the document.
+    pub fn note_review_outcome(&mut self, accepted: usize, rejected: usize) {
+        if rejected == 0 {
+            return;
+        }
+        self.pending_note = Some(format!(
+            "[Editor note: of your {} proposed change(s), the user accepted {} and \
+             rejected {}. The document may differ from what you expect; call \
+             read_document before editing again.]",
+            accepted + rejected,
+            accepted,
+            rejected
+        ));
     }
 
     pub fn is_busy(&self) -> bool {
@@ -97,6 +123,7 @@ impl ChatPanel {
         self.history.clear();
         self.streaming_text.clear();
         self.streaming_thinking.clear();
+        self.pending_note = None;
     }
 
     /// Drain events from the background task. Call once per frame.
@@ -111,14 +138,8 @@ impl ChatPanel {
         while let Ok(ev) = rx.try_recv() {
             match ev {
                 UiEvent::Agent(ev) => self.handle_agent_event(ev),
-                UiEvent::Finished { edits } => {
-                    if !edits.is_empty() {
-                        self.entries.push(Entry::Info(format!(
-                            "Applied {} edit(s) to the document.",
-                            edits.len()
-                        )));
-                    }
-                    actions.apply_edits = edits;
+                UiEvent::Finished { change } => {
+                    actions.review = change;
                     self.busy = false;
                     finished = true;
                     break;
@@ -189,7 +210,7 @@ impl ChatPanel {
         }
     }
 
-    /// Kick off a request. `provider` is `None` when no API key is configured.
+    /// Send whatever is in the input box.
     fn send(
         &mut self,
         ctx: &egui::Context,
@@ -199,7 +220,33 @@ impl ChatPanel {
         doc_title: &str,
         show_thinking: bool,
     ) {
-        let prompt = self.input.trim().to_owned();
+        let prompt = std::mem::take(&mut self.input);
+        self.submit(
+            ctx,
+            rt,
+            provider,
+            doc_text,
+            doc_title,
+            show_thinking,
+            prompt,
+        );
+    }
+
+    /// Kick off a request for `prompt`. `provider` is `None` when no API key
+    /// is configured. Public so the app can submit a prompt programmatically
+    /// (see `KOGNIT_DEV_PROMPT` in `app.rs`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn submit(
+        &mut self,
+        ctx: &egui::Context,
+        rt: &tokio::runtime::Runtime,
+        provider: Option<Arc<dyn Provider>>,
+        doc_text: &str,
+        doc_title: &str,
+        show_thinking: bool,
+        prompt: String,
+    ) {
+        let prompt = prompt.trim().to_owned();
         if prompt.is_empty() || self.busy {
             return;
         }
@@ -209,10 +256,15 @@ impl ChatPanel {
             ));
             return;
         };
-        self.input.clear();
         self.show_thinking = show_thinking;
         self.entries.push(Entry::User(prompt.clone()));
-        self.history.push(Message::user_text(prompt));
+        // The note is for the model, not the transcript, so it only goes
+        // into the API message.
+        let api_prompt = match self.pending_note.take() {
+            Some(note) => format!("{note}\n\n{prompt}"),
+            None => prompt,
+        };
+        self.history.push(Message::user_text(api_prompt));
         self.busy = true;
 
         let (tx, rx) = mpsc::unbounded_channel::<UiEvent>();
@@ -235,7 +287,7 @@ impl ChatPanel {
                 tracing::warn!("agent run failed: {e}");
             }
             let _ = tx.send(UiEvent::Finished {
-                edits: executor.into_edits(),
+                change: executor.into_change(),
             });
             // Wake the UI so it redraws even if the mouse is still.
             ctx.request_repaint();
@@ -350,9 +402,9 @@ impl ChatPanel {
                     result,
                 } => {
                     let (icon, color) = match result {
-                        None => ("…", ui.visuals().weak_text_color()),
-                        Some((_, false)) => ("✓", egui::Color32::from_rgb(90, 170, 90)),
-                        Some((_, true)) => ("✗", ui.visuals().error_fg_color),
+                        None => ("[..]", ui.visuals().weak_text_color()),
+                        Some((_, false)) => ("[ok]", egui::Color32::from_rgb(90, 170, 90)),
+                        Some((_, true)) => ("[err]", ui.visuals().error_fg_color),
                     };
                     egui::CollapsingHeader::new(
                         egui::RichText::new(format!("{icon} {name} {summary}"))
@@ -420,7 +472,11 @@ fn summarize_tool_input(name: &str, input: &serde_json::Value) -> String {
         "edit_document" => {
             let old = input["old_text"].as_str().unwrap_or("");
             let new = input["new_text"].as_str().unwrap_or("");
-            format!("({} → {} chars)", old.chars().count(), new.chars().count())
+            format!(
+                "({} chars -> {} chars)",
+                old.chars().count(),
+                new.chars().count()
+            )
         }
         "write_document" => {
             let n = input["content"]
@@ -505,13 +561,13 @@ mod tests {
             tx.send(UiEvent::Agent(ev)).unwrap();
         }
         tx.send(UiEvent::Finished {
-            edits: vec![Edit::new(0, 1, "ab")],
+            change: Some(("a".into(), "ab".into())),
         })
         .unwrap();
 
         let actions = panel.poll_events();
 
-        assert_eq!(actions.apply_edits, vec![Edit::new(0, 1, "ab")]);
+        assert_eq!(actions.review, Some(("a".to_owned(), "ab".to_owned())));
         assert!(!panel.busy);
         assert!(panel.rx.is_none(), "receiver is dropped once finished");
         assert_eq!(panel.history.len(), 2);
@@ -535,7 +591,7 @@ mod tests {
                 Entry::Error(_) => "error",
             })
             .collect();
-        assert_eq!(kinds, vec!["assistant", "tool_ok", "info"]);
+        assert_eq!(kinds, vec!["assistant", "tool_ok"]);
     }
 
     #[test]
@@ -558,7 +614,7 @@ mod tests {
             history: dangling,
         }))
         .unwrap();
-        tx.send(UiEvent::Finished { edits: vec![] }).unwrap();
+        tx.send(UiEvent::Finished { change: None }).unwrap();
 
         panel.poll_events();
 
