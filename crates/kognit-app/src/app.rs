@@ -316,12 +316,18 @@ impl KognitApp {
                         ui.end_row();
                     });
                 ui.add_space(8.0);
-                match &self.font_report.code_font {
-                    Some(p) => ui.weak(format!("Code font: {}", p.display())),
-                    None => ui.weak(
-                        "Code font: egui default (install ttf-jetbrains-mono-nerd or see assets/fonts/README.md)",
-                    ),
-                };
+                ui.weak("Fonts: JetBrains Mono Nerd Font + Noto Sans Symbols 2 (embedded)");
+                if let Some(dir) = crate::fonts::user_font_dir() {
+                    ui.weak(format!(
+                        "Extra fonts from {}: {}",
+                        dir.display(),
+                        if self.font_report.extra_fonts.is_empty() {
+                            "none".to_owned()
+                        } else {
+                            self.font_report.extra_fonts.len().to_string()
+                        }
+                    ));
+                }
                 if let Some(p) = Settings::path() {
                     ui.weak(format!("Saved to {}", p.display()));
                 }

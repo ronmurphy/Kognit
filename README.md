@@ -52,17 +52,10 @@ modern desktop (KDE, GNOME, etc.) provides.
 
 ### Fonts
 
-A symbols fallback font is embedded, so icons and arrows always render. For
-the code font, Kognit looks for JetBrains Mono Nerd Font (or Fira Code Nerd
-Font, or plain JetBrains Mono) in `assets/fonts/`, `~/.config/kognit/fonts/`,
-and the system font directories. On Arch or CachyOS:
-
-```bash
-sudo pacman -S ttf-jetbrains-mono-nerd
-```
-
-See `assets/fonts/README.md` for other options. The Settings window shows
-which code font was picked up.
+JetBrains Mono Nerd Font (code and icons) and Noto Sans Symbols 2 (symbol
+fallback) are embedded in the binary, so nothing needs installing. Fonts
+dropped into `~/.config/kognit/fonts/` are added as extra fallbacks. See
+`assets/fonts/README.md`.
 
 ### Just the Claude client, no GUI
 

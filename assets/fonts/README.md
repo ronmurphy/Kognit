@@ -1,31 +1,17 @@
 # Fonts
 
-Kognit's UI font setup (see `crates/kognit-app/src/fonts.rs`):
+Both fonts below are embedded in the Kognit binary at build time
+(`crates/kognit-app/src/fonts.rs`), so the app renders the same everywhere.
 
-| File | Role | Where it comes from |
+| File | Role | Licence |
 |---|---|---|
-| `NotoSansSymbols2-Regular.ttf` | Fallback for symbols (arrows, check marks, folder icons) | Embedded in the binary. Committed here. OFL. |
-| `JetBrainsMonoNerdFontMono-Regular.ttf` | Code font, plus Nerd Font developer icons | **Not committed.** Loaded from disk if found. |
+| `JetBrainsMonoNerdFont-Regular.ttf` | Code font, plus Nerd Font developer icons; fallback for UI text | OFL (`JetBrainsMono-OFL.txt`) + `NerdFonts-LICENSE.txt` |
+| `NotoSansSymbols2-Regular.ttf` | Fallback for Unicode symbols (arrows, check marks, shapes) | OFL (`NotoSansSymbols2-OFL.txt`) |
 
-## Getting the Nerd Font
-
-Any one of these works; Kognit checks them all at startup:
-
-- Arch / CachyOS: `sudo pacman -S ttf-jetbrains-mono-nerd` (installs to `/usr/share/fonts/TTF/`).
-- Download `JetBrainsMono.zip` from <https://github.com/ryanoasis/nerd-fonts/releases/latest>,
-  and copy `JetBrainsMonoNerdFontMono-Regular.ttf` into this folder or into
-  `~/.config/kognit/fonts/`.
-
-The plain (non-Nerd) `JetBrainsMono-Regular.ttf` is accepted too; you just
-won't get the extra icons.
+`JetBrainsMono-Regular.ttf` and `JetBrainsMono-Bold.ttf` are the plain
+(non-Nerd) weights, kept for future use (headings, bold code).
 
 ## Your own fonts
 
 Any `.ttf` or `.otf` dropped into `~/.config/kognit/fonts/` is added as a
-fallback for both the proportional and monospace families.
-
-## Licences
-
-- JetBrains Mono: SIL Open Font License 1.1 (`JetBrainsMono-OFL.txt`).
-- Nerd Fonts patches: see `NerdFonts-LICENSE.txt`.
-- Noto Sans Symbols 2: SIL Open Font License 1.1 (`NotoSansSymbols2-OFL.txt`).
+fallback for both the proportional and monospace families. No rebuild needed.
