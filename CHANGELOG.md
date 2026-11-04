@@ -9,7 +9,20 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-05
 
-### ACP: honour line/limit on file reads - commit: pending
+### Edit menu, find, go to line, context menu - commit: pending
+- Edit menu: Undo, Redo, Cut, Copy, Paste, Select All, Find…, Go to Line…,
+  Ask Claude about selection, with shortcut hints. The keyboard shortcuts
+  themselves already worked inside the text widget; this makes them visible.
+- Find bar (Ctrl+F, F3 / Shift+F3): case-insensitive by default, wraps,
+  shows a match count, pre-fills from a single-line selection.
+- Go to Line dialog (Ctrl+G).
+- Right-click menu in the editor with the same operations.
+- "Ask Claude about selection" pre-fills the chat box and turns on the
+  attach-selection toggle.
+- Paste from a menu reads the clipboard through `arboard`; copy uses egui.
+- Files: `crates/kognit-app/src/{editor,app,chat}.rs`.
+
+### ACP: honour line/limit on file reads - commit 7bdac45
 - `fs/read_text_file` requests that ask for a window (`line`, `limit`) now
   get just those lines instead of the whole file. Verified against the real
   Claude Code adapter, which asks for windows. Files: `acp.rs`, `chat.rs`, `app.rs`.

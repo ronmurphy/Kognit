@@ -193,6 +193,8 @@ pub struct ChatPanel {
     acp_tools: HashMap<String, usize>,
     /// Sender that feeds ACP permission requests into `interact_rx`.
     acp_interact_tx: Option<kognit_ai::InteractSender>,
+    /// Give the input box keyboard focus on the next frame.
+    focus_input: bool,
 }
 
 impl ChatPanel {
@@ -225,7 +227,16 @@ impl ChatPanel {
             acp_queued_prompt: None,
             acp_tools: HashMap::new(),
             acp_interact_tx: None,
+            focus_input: false,
         }
+    }
+
+    /// Put text in the input box and focus it (e.g. from "Ask Claude about
+    /// selection"). The selection itself travels via the attach toggle.
+    pub fn prefill(&mut self, text: &str) {
+        self.input = text.to_owned();
+        self.attach_selection = true;
+        self.focus_input = true;
     }
 
     /// Called by the app each frame so the panel knows the current setting.
@@ -927,6 +938,10 @@ impl ChatPanel {
                     .desired_width(f32::INFINITY)
                     .interactive(!self.busy);
                 let response = ui.add(edit);
+                if self.focus_input {
+                    response.request_focus();
+                    self.focus_input = false;
+                }
                 let ctrl_enter = response.has_focus()
                     && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
                 ui.horizontal(|ui| {

@@ -314,6 +314,60 @@ impl KognitApp {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                 });
+                ui.menu_button("Edit", |ui| {
+                    let editing = self.review.is_none() && !self.chat.is_busy();
+                    let has_sel = self.editor.caret.selection.is_some();
+                    let item = |ui: &mut egui::Ui, enabled: bool, label: &str, key: &str| {
+                        ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(key))
+                            .clicked()
+                    };
+                    if item(ui, editing && self.editor.doc.can_undo(), "Undo", "Ctrl+Z") {
+                        self.editor.doc.undo();
+                        self.editor.sync_from_doc();
+                        ui.close();
+                    }
+                    if item(
+                        ui,
+                        editing && self.editor.doc.can_redo(),
+                        "Redo",
+                        "Ctrl+Shift+Z",
+                    ) {
+                        self.editor.doc.redo();
+                        self.editor.sync_from_doc();
+                        ui.close();
+                    }
+                    ui.separator();
+                    if item(ui, editing && has_sel, "Cut", "Ctrl+X") {
+                        self.editor.cut(ctx);
+                        ui.close();
+                    }
+                    if item(ui, has_sel, "Copy", "Ctrl+C") {
+                        self.editor.copy(ctx);
+                        ui.close();
+                    }
+                    if item(ui, editing, "Paste", "Ctrl+V") {
+                        self.editor.paste(ctx);
+                        ui.close();
+                    }
+                    if item(ui, true, "Select All", "Ctrl+A") {
+                        self.editor.select_all(ctx);
+                        ui.close();
+                    }
+                    ui.separator();
+                    if item(ui, true, "Find…", "Ctrl+F") {
+                        self.editor.open_find();
+                        ui.close();
+                    }
+                    if item(ui, true, "Go to Line…", "Ctrl+G") {
+                        self.editor.open_goto();
+                        ui.close();
+                    }
+                    ui.separator();
+                    if item(ui, has_sel, "Ask Claude about selection", "") {
+                        self.editor.ask_claude = self.editor.selected_text();
+                        ui.close();
+                    }
+                });
                 ui.menu_button("View", |ui| {
                     ui.label(egui::RichText::new("Theme").weak().small());
                     let mut pref = ctx.options(|o| o.theme_preference);
@@ -873,6 +927,11 @@ impl eframe::App for KognitApp {
             let agent = self.agent_context();
             self.chat
                 .submit(ctx, &self.rt, self.provider.clone(), &agent, prompt);
+        }
+
+        // Hand "Ask Claude about selection" to the chat box.
+        if self.editor.ask_claude.take().is_some() {
+            self.chat.prefill("About the selected text: ");
         }
 
         // 2. Lay out the window.

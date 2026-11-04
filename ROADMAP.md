@@ -10,7 +10,7 @@ history. See `ARCHITECTURE.md` for how things are built.
 3. ~~Workspace tools: list, read, open and create files anywhere in the folder~~
 4. ~~Agent Client Protocol client, so external agents (Claude Code first) can drive the editor~~ (done; terminal capability and session resume still to do)
 5. Multiple open documents (tabs); also removes the save prompt between multi-file reviews
-6. Find and replace, go to line, basic editor niceties
+6. Find and replace (find and go-to-line are done), basic editor niceties
 7. A second API provider (OpenAI-compatible endpoint, which covers Ollama and friends)
 8. A proper text view with a rope buffer, replacing egui's stock text widget
 
@@ -25,10 +25,8 @@ history. See `ARCHITECTURE.md` for how things are built.
   picker to reopen one and continue it. For the API backend the message
   history is replayed; for ACP a new session is started with a summary of
   the old one (ACP session resume where the agent supports it). *(requested)*
-- **Edit menu and editor basics.** Cut/copy/paste/undo/redo already work via
-  the usual keys inside the text widget, but there is no Edit menu, no
-  select-all, find, go-to-line, or right-click menu. Add them, and expose
-  the same operations to the AI where useful. *(requested)*
+- ~~**Edit menu and editor basics.**~~ done (menu, context menu, find, go
+  to line). Find-and-replace is the natural next step.
 - **Built-in terminal (optional).** A real terminal pane (PTY) at the bottom:
   for the user, for `run_command` output, and as the ACP `terminal/*`
   capability so agents like Claude Code can run commands through Kognit

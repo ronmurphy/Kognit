@@ -26,6 +26,29 @@ pub struct Caret {
 /// Stable widget id so we can read the text widget's state back each frame.
 const EDITOR_ID: &str = "kognit_main_editor";
 
+fn editor_id() -> egui::Id {
+    egui::Id::unique(EDITOR_ID)
+}
+
+/// State of the Find bar (Ctrl+F).
+#[derive(Default)]
+pub struct FindState {
+    pub open: bool,
+    pub query: String,
+    pub case_sensitive: bool,
+    /// Give the query box keyboard focus on the next frame.
+    focus_box: bool,
+    /// Matches in the document for the current query, for the "n matches" label.
+    count: usize,
+}
+
+/// State of the Go to Line dialog (Ctrl+G).
+#[derive(Default)]
+pub struct GotoState {
+    pub open: bool,
+    pub input: String,
+}
+
 pub struct EditorPane {
     pub doc: Document,
     /// Mirror of `doc.text()` that egui's TextEdit can mutate directly.
@@ -37,6 +60,11 @@ pub struct EditorPane {
     pub status: String,
     /// Cursor and selection as of the last frame.
     pub caret: Caret,
+    pub find: FindState,
+    pub goto: GotoState,
+    /// Set when the user picks "Ask Claude about selection"; the app moves
+    /// it into the chat box.
+    pub ask_claude: Option<String>,
 }
 
 impl EditorPane {
@@ -49,6 +77,285 @@ impl EditorPane {
             md_cache: CommonMarkCache::default(),
             status: String::new(),
             caret: Caret::default(),
+            find: FindState::default(),
+            goto: GotoState::default(),
+            ask_claude: None,
+        }
+    }
+
+    // ---- Editing operations (Edit menu, context menu, shortcuts) ----------
+
+    /// Move the caret, highlight `start..end`, focus the editor so it scrolls
+    /// the selection into view, and remember it in `self.caret`.
+    pub fn set_selection(&mut self, ctx: &egui::Context, start: usize, end: usize) {
+        let len = self.doc.char_len();
+        let (start, end) = (start.min(len), end.min(len));
+        let id = editor_id();
+        let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(start),
+                egui::text::CCursor::new(end),
+            )));
+        egui::TextEdit::store_state(ctx, id, state);
+        ctx.memory_mut(|m| m.request_focus(id));
+        self.caret = Caret {
+            cursor: end,
+            selection: (start != end).then_some((start, end)),
+        };
+    }
+
+    pub fn select_all(&mut self, ctx: &egui::Context) {
+        self.set_selection(ctx, 0, self.doc.char_len());
+    }
+
+    /// Copy the selection to the system clipboard. Returns false if nothing
+    /// was selected.
+    pub fn copy(&self, ctx: &egui::Context) -> bool {
+        match self.selected_text() {
+            Some(text) if !text.is_empty() => {
+                ctx.copy_text(text);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn cut(&mut self, ctx: &egui::Context) -> bool {
+        if !self.copy(ctx) {
+            return false;
+        }
+        self.replace_selection(ctx, "");
+        true
+    }
+
+    /// Paste from the system clipboard at the caret (replacing a selection).
+    pub fn paste(&mut self, ctx: &egui::Context) {
+        let text = arboard::Clipboard::new().and_then(|mut c| c.get_text());
+        match text {
+            Ok(text) if !text.is_empty() => self.replace_selection(ctx, &text),
+            Ok(_) => self.status = "Clipboard is empty".into(),
+            Err(e) => self.status = format!("Clipboard: {e}"),
+        }
+    }
+
+    /// Replace the selection (or insert at the caret) with `text`, as one
+    /// undo step, and leave the caret after the inserted text.
+    pub fn replace_selection(&mut self, ctx: &egui::Context, text: &str) {
+        let (start, end) = self
+            .caret
+            .selection
+            .unwrap_or((self.caret.cursor, self.caret.cursor));
+        let edit = kognit_core::Edit::new(start, end, text);
+        if let Err(e) = self.doc.apply(&edit) {
+            self.status = format!("Edit failed: {e}");
+            return;
+        }
+        self.sync_from_doc();
+        let after = start + text.chars().count();
+        self.set_selection(ctx, after, after);
+    }
+
+    /// Put the caret at the start of 1-based `line`.
+    pub fn goto_line(&mut self, ctx: &egui::Context, line: usize) {
+        let mut idx = 0;
+        let mut current = 1;
+        for (i, c) in self.doc.text().chars().enumerate() {
+            if current == line {
+                idx = i;
+                break;
+            }
+            if c == '\n' {
+                current += 1;
+                idx = i + 1;
+            }
+        }
+        if line > current {
+            idx = self.doc.char_len();
+        }
+        self.set_selection(ctx, idx, idx);
+    }
+
+    /// Select the next (or previous) match of the find query, starting from
+    /// the caret and wrapping around. Returns false if there is no match.
+    pub fn find_next(&mut self, ctx: &egui::Context, backwards: bool) -> bool {
+        let matches = self.find_matches();
+        self.find.count = matches.len();
+        if matches.is_empty() {
+            return false;
+        }
+        let (sel_start, sel_end) = self
+            .caret
+            .selection
+            .unwrap_or((self.caret.cursor, self.caret.cursor));
+        let pick = if backwards {
+            matches
+                .iter()
+                .rev()
+                .find(|&&(s, _)| s < sel_start)
+                .or_else(|| matches.last())
+        } else {
+            matches
+                .iter()
+                .find(|&&(s, _)| s >= sel_end || (s > sel_start && s < sel_end))
+                .or_else(|| matches.first())
+        };
+        let &(s, e) = pick.expect("non-empty");
+        self.set_selection(ctx, s, e);
+        true
+    }
+
+    /// Char ranges of every occurrence of the query. Case-insensitive unless
+    /// asked otherwise; compared char by char so multi-byte text is safe.
+    fn find_matches(&self) -> Vec<(usize, usize)> {
+        let query: Vec<char> = self.find.query.chars().collect();
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let text: Vec<char> = self.doc.text().chars().collect();
+        let eq = |a: char, b: char| {
+            if self.find.case_sensitive {
+                a == b
+            } else {
+                a.to_lowercase().eq(b.to_lowercase())
+            }
+        };
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i + query.len() <= text.len() {
+            if text[i..i + query.len()]
+                .iter()
+                .zip(&query)
+                .all(|(&a, &b)| eq(a, b))
+            {
+                out.push((i, i + query.len()));
+                i += query.len();
+            } else {
+                i += 1;
+            }
+        }
+        out
+    }
+
+    pub fn open_find(&mut self) {
+        self.find.open = true;
+        self.find.focus_box = true;
+        if let Some(sel) = self.selected_text() {
+            if !sel.contains('\n') && !sel.is_empty() {
+                self.find.query = sel;
+            }
+        }
+    }
+
+    pub fn open_goto(&mut self) {
+        self.goto.open = true;
+        self.goto.input = self.line_of(self.caret.cursor).to_string();
+    }
+
+    /// The Find bar, drawn above the text when open.
+    fn find_bar(&mut self, ui: &mut egui::Ui) {
+        if !self.find.open {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let mut close = false;
+        ui.horizontal(|ui| {
+            ui.label("Find");
+            let box_response = ui.add(
+                egui::TextEdit::singleline(&mut self.find.query)
+                    .desired_width(240.0)
+                    .hint_text("text to find"),
+            );
+            if self.find.focus_box {
+                box_response.request_focus();
+                self.find.focus_box = false;
+            }
+            if box_response.changed() {
+                self.find.count = self.find_matches().len();
+            }
+            let enter = box_response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let shift = ui.input(|i| i.modifiers.shift);
+            if (ui.button("Next").clicked() || (enter && !shift)) && !self.find_next(&ctx, false) {
+                self.status = "No matches".into();
+            }
+            if (ui.button("Previous").clicked() || (enter && shift)) && !self.find_next(&ctx, true)
+            {
+                self.status = "No matches".into();
+            }
+            ui.checkbox(&mut self.find.case_sensitive, "Aa")
+                .on_hover_text("Case sensitive");
+            if !self.find.query.is_empty() {
+                ui.weak(format!(
+                    "{} match{}",
+                    self.find.count,
+                    if self.find.count == 1 { "" } else { "es" }
+                ));
+            }
+            if ui.button("Close").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                close = true;
+            }
+        });
+        if close {
+            self.find.open = false;
+        }
+    }
+
+    fn goto_dialog(&mut self, ctx: &egui::Context) {
+        if !self.goto.open {
+            return;
+        }
+        let mut go = false;
+        let mut cancel = false;
+        egui::Window::new("Go to line")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                let r = ui.text_edit_singleline(&mut self.goto.input);
+                r.request_focus();
+                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    go = true;
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Go").clicked() {
+                        go = true;
+                    }
+                    if ui.button("Cancel").clicked()
+                        || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        cancel = true;
+                    }
+                });
+            });
+        if go {
+            if let Ok(n) = self.goto.input.trim().parse::<usize>() {
+                self.goto_line(ctx, n.max(1));
+            }
+            self.goto.open = false;
+        }
+        if cancel {
+            self.goto.open = false;
+        }
+    }
+
+    /// Ctrl+F / Ctrl+G / F3 while the editor pane is visible.
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        use egui::{Key, KeyboardShortcut, Modifiers};
+        let find = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
+        let goto = KeyboardShortcut::new(Modifiers::COMMAND, Key::G);
+        let next = KeyboardShortcut::new(Modifiers::NONE, Key::F3);
+        let prev = KeyboardShortcut::new(Modifiers::SHIFT, Key::F3);
+        if ctx.input_mut(|i| i.consume_shortcut(&find)) {
+            self.open_find();
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&goto)) {
+            self.open_goto();
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&prev)) {
+            self.find_next(ctx, true);
+        } else if ctx.input_mut(|i| i.consume_shortcut(&next)) {
+            self.find_next(ctx, false);
         }
     }
 
@@ -97,6 +404,11 @@ impl EditorPane {
     pub fn ui(&mut self, ui: &mut egui::Ui, read_only: bool) {
         self.toolbar(ui, read_only);
         ui.separator();
+        if !read_only {
+            self.shortcuts(&ui.ctx().clone());
+        }
+        self.find_bar(ui);
+        self.goto_dialog(&ui.ctx().clone());
 
         if self.doc.path().is_none() && self.text.is_empty() && self.doc.char_len() == 0 {
             ui.vertical_centered(|ui| {
@@ -191,6 +503,61 @@ impl EditorPane {
                 if response.changed() {
                     self.doc.set_text(&self.text);
                     self.last_change = Some(Instant::now());
+                }
+
+                // Right-click menu. Actions are deferred to after the closure
+                // because they need `&mut self` and the context.
+                let mut action: Option<&str> = None;
+                let has_selection = self.caret.selection.is_some();
+                response.context_menu(|ui| {
+                    if ui
+                        .add_enabled(has_selection, egui::Button::new("Cut"))
+                        .clicked()
+                    {
+                        action = Some("cut");
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(has_selection, egui::Button::new("Copy"))
+                        .clicked()
+                    {
+                        action = Some("copy");
+                        ui.close();
+                    }
+                    if ui.button("Paste").clicked() {
+                        action = Some("paste");
+                        ui.close();
+                    }
+                    if ui.button("Select All").clicked() {
+                        action = Some("select_all");
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui
+                        .add_enabled(
+                            has_selection,
+                            egui::Button::new("Ask Claude about selection"),
+                        )
+                        .clicked()
+                    {
+                        action = Some("ask");
+                        ui.close();
+                    }
+                });
+                if let Some(a) = action {
+                    let ctx = ui.ctx().clone();
+                    match a {
+                        "cut" => {
+                            self.cut(&ctx);
+                        }
+                        "copy" => {
+                            self.copy(&ctx);
+                        }
+                        "paste" => self.paste(&ctx),
+                        "select_all" => self.select_all(&ctx),
+                        "ask" => self.ask_claude = self.selected_text(),
+                        _ => {}
+                    }
                 }
 
                 // Read the cursor/selection back out of the widget's state.
@@ -325,5 +692,59 @@ mod tests {
     fn unterminated_link_is_left_alone() {
         let md = "![broken](nope";
         assert_eq!(absolutize_image_links(md, Path::new("/d")), md);
+    }
+}
+
+#[cfg(test)]
+mod op_tests {
+    use super::*;
+
+    fn pane(text: &str) -> (EditorPane, egui::Context) {
+        let mut p = EditorPane::new();
+        p.set_document(Document::from_text(text));
+        (p, egui::Context::default())
+    }
+
+    #[test]
+    fn select_all_and_replace_selection() {
+        let (mut p, ctx) = pane("hello world");
+        p.select_all(&ctx);
+        assert_eq!(p.caret.selection, Some((0, 11)));
+        assert_eq!(p.selected_text().as_deref(), Some("hello world"));
+        p.replace_selection(&ctx, "bye");
+        assert_eq!(p.doc.text(), "bye");
+        assert_eq!(p.caret.cursor, 3);
+        assert!(p.doc.can_undo(), "replace is one undo step");
+    }
+
+    #[test]
+    fn goto_line_lands_on_line_start() {
+        let (mut p, ctx) = pane("one\ntwo\nthree\n");
+        p.goto_line(&ctx, 2);
+        assert_eq!(p.caret.cursor, 4);
+        assert_eq!(p.line_of(p.caret.cursor), 2);
+        p.goto_line(&ctx, 99);
+        assert_eq!(p.caret.cursor, p.doc.char_len(), "past the end clamps");
+    }
+
+    #[test]
+    fn find_next_wraps_and_respects_case() {
+        let (mut p, ctx) = pane("Cat cat CAT dog");
+        p.find.query = "cat".into();
+        assert!(p.find_next(&ctx, false));
+        assert_eq!(p.caret.selection, Some((0, 3)));
+        assert!(p.find_next(&ctx, false));
+        assert_eq!(p.caret.selection, Some((4, 7)));
+        assert!(p.find_next(&ctx, false));
+        assert_eq!(p.caret.selection, Some((8, 11)));
+        assert!(p.find_next(&ctx, false));
+        assert_eq!(p.caret.selection, Some((0, 3)), "wrapped around");
+        assert!(p.find_next(&ctx, true));
+        assert_eq!(p.caret.selection, Some((8, 11)), "backwards wraps too");
+
+        p.find.case_sensitive = true;
+        assert_eq!(p.find_matches(), vec![(4, 7)]);
+        p.find.query = "zebra".into();
+        assert!(!p.find_next(&ctx, false));
     }
 }

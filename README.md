@@ -10,7 +10,8 @@ layer can be understood on its own.
 ## What it does today
 
 - Open a folder and browse it in a collapsible file tree.
-- Edit files with syntax highlighting (Rust, JS, TS, Python, Markdown, TOML, JSON, HTML, CSS, and more).
+- Edit files with syntax highlighting (Rust, JS, TS, Python, Markdown, TOML, JSON, HTML, CSS, and more),
+  with an Edit menu, right-click menu, find (Ctrl+F), and go to line (Ctrl+G).
 - Preview Markdown, including images referenced relative to the file.
 - Chat with Claude about the open document. Replies stream in as they are written.
 - Let Claude edit the document through tools (`read_document`, `edit_document`,
