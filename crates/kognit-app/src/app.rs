@@ -42,6 +42,7 @@ pub struct KognitApp {
     /// first frame, so the chat pipeline can be exercised without typing
     /// (pair it with `tools/fake-claude.py`). Consumed once.
     dev_prompt: Option<String>,
+    font_report: crate::fonts::FontReport,
     status: String,
 }
 
@@ -49,6 +50,7 @@ impl KognitApp {
     pub fn new(cc: &eframe::CreationContext<'_>, start_path: Option<PathBuf>) -> Self {
         // Lets egui decode and show PNG/JPEG/SVG, used by the Markdown preview.
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        let font_report = crate::fonts::install_fonts(&cc.egui_ctx);
 
         let settings = Settings::load();
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
@@ -68,6 +70,7 @@ impl KognitApp {
             dev_prompt: std::env::var("KOGNIT_DEV_PROMPT")
                 .ok()
                 .filter(|p| !p.is_empty()),
+            font_report,
             status: String::new(),
         };
         app.rebuild_provider();
@@ -313,6 +316,12 @@ impl KognitApp {
                         ui.end_row();
                     });
                 ui.add_space(8.0);
+                match &self.font_report.code_font {
+                    Some(p) => ui.weak(format!("Code font: {}", p.display())),
+                    None => ui.weak(
+                        "Code font: egui default (install ttf-jetbrains-mono-nerd or see assets/fonts/README.md)",
+                    ),
+                };
                 if let Some(p) = Settings::path() {
                     ui.weak(format!("Saved to {}", p.display()));
                 }

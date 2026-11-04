@@ -85,7 +85,7 @@ impl EditorPane {
 
     fn toolbar(&mut self, ui: &mut egui::Ui, read_only: bool) {
         ui.horizontal(|ui| {
-            let dirty = if self.doc.is_dirty() { " *" } else { "" };
+            let dirty = if self.doc.is_dirty() { " ●" } else { "" };
             ui.strong(format!("{}{dirty}", self.doc.title()));
             if read_only {
                 ui.spinner();

@@ -404,9 +404,9 @@ impl ChatPanel {
                     result,
                 } => {
                     let (icon, color) = match result {
-                        None => ("[..]", ui.visuals().weak_text_color()),
-                        Some((_, false)) => ("[ok]", egui::Color32::from_rgb(90, 170, 90)),
-                        Some((_, true)) => ("[err]", ui.visuals().error_fg_color),
+                        None => ("⏳", ui.visuals().weak_text_color()),
+                        Some((_, false)) => ("✓", egui::Color32::from_rgb(90, 170, 90)),
+                        Some((_, true)) => ("✗", ui.visuals().error_fg_color),
                     };
                     egui::CollapsingHeader::new(
                         egui::RichText::new(format!("{icon} {name} {summary}"))

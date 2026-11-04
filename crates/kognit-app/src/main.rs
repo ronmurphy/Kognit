@@ -8,6 +8,7 @@ mod config;
 mod doc_tools;
 mod editor;
 mod file_tree;
+mod fonts;
 mod review;
 mod workspace;
 

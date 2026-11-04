@@ -50,6 +50,20 @@ The key file is just the key on one line.
 On Linux, the native file dialogs use the XDG desktop portal, which every
 modern desktop (KDE, GNOME, etc.) provides.
 
+### Fonts
+
+A symbols fallback font is embedded, so icons and arrows always render. For
+the code font, Kognit looks for JetBrains Mono Nerd Font (or Fira Code Nerd
+Font, or plain JetBrains Mono) in `assets/fonts/`, `~/.config/kognit/fonts/`,
+and the system font directories. On Arch or CachyOS:
+
+```bash
+sudo pacman -S ttf-jetbrains-mono-nerd
+```
+
+See `assets/fonts/README.md` for other options. The Settings window shows
+which code font was picked up.
+
 ### Just the Claude client, no GUI
 
 ```bash

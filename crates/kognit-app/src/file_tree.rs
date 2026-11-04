@@ -68,7 +68,7 @@ fn show_node(ui: &mut egui::Ui, node: &Node, clicked: &mut Option<PathBuf>) {
         Some(children) => {
             // `id_salt` keeps two folders with the same name from sharing
             // open/closed state: egui identifies widgets by a hash.
-            egui::CollapsingHeader::new(node.name.clone())
+            egui::CollapsingHeader::new(format!("🗀 {}", node.name))
                 .id_salt(&node.path)
                 .show(ui, |ui| {
                     for child in children {
@@ -78,7 +78,7 @@ fn show_node(ui: &mut egui::Ui, node: &Node, clicked: &mut Option<PathBuf>) {
         }
         None => {
             if ui
-                .selectable_label(false, format!("  {}", node.name))
+                .selectable_label(false, format!("🗋 {}", node.name))
                 .clicked()
             {
                 *clicked = Some(node.path.clone());
