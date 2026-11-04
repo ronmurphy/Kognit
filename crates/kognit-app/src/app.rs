@@ -218,8 +218,15 @@ impl KognitApp {
                 text,
             })
         });
+        let root = self.files.root().map(PathBuf::from);
+        // Re-read each send so edits to KOGNIT.md or the memory file apply
+        // immediately. Both are small, capped files.
+        let instructions = root
+            .as_deref()
+            .and_then(crate::workspace::load_instructions);
+        let memory = root.as_deref().and_then(crate::workspace::load_memory);
         AgentContext {
-            workspace_root: self.files.root().map(PathBuf::from),
+            workspace_root: root,
             doc_path: self.current_doc_key(),
             doc_text: self.editor.doc.text().to_owned(),
             doc_title: self.editor.doc.title(),
@@ -229,6 +236,8 @@ impl KognitApp {
                 cursor_line: self.editor.line_of(caret.cursor),
                 selection,
             },
+            instructions,
+            memory,
         }
     }
 

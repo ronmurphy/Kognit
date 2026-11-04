@@ -57,6 +57,10 @@ pub struct AgentContext {
     pub show_thinking: bool,
     /// Cursor and selection in the editor at send time.
     pub caret: CaretInfo,
+    /// `(file name, text)` of KOGNIT.md / CLAUDE.md in the workspace, if any.
+    pub instructions: Option<(String, String)>,
+    /// Contents of .kognit/memory.md, if any.
+    pub memory: Option<String>,
 }
 
 // This `From` impl is what lets `run_agent` send straight into our channel.
@@ -725,8 +729,19 @@ fn system_prompt(agent: &AgentContext) -> String {
          directly rather than asking permission for routine changes. If the \
          request is about a document, read it first unless you have already seen \
          its current text this conversation. Keep chat replies short; the work \
-         should land in the document, not in the chat. Use Markdown in replies.",
+         should land in the document, not in the chat. Use Markdown in replies. \
+         Use remember to save durable facts about the project (conventions, \
+         decisions) for future conversations; they are shown below when present.\
+         {instructions}{memory}",
         title = agent.doc_title,
+        instructions = match &agent.instructions {
+            Some((name, text)) => format!("\n\n## Project instructions (from {name})\n\n{text}"),
+            None => String::new(),
+        },
+        memory = match &agent.memory {
+            Some(text) => format!("\n\n## Project memory (.kognit/memory.md)\n\n{text}"),
+            None => String::new(),
+        },
     )
 }
 
@@ -763,6 +778,7 @@ fn summarize_tool_input(name: &str, input: &serde_json::Value) -> String {
             truncate(c, 60)
         }
         "ask_user" => truncate(input["question"].as_str().unwrap_or(""), 60),
+        "remember" => truncate(input["note"].as_str().unwrap_or(""), 60),
         "rename_file" => format!(
             "{} -> {}",
             input["from"].as_str().unwrap_or(""),

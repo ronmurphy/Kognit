@@ -24,8 +24,8 @@ use serde_json::{json, Value};
 use crate::shell::{detect_checker, parse_diagnostics, run_shell, shell_quote};
 
 use crate::workspace::{
-    display_rel, list_files, read_text_file, resolve_path, search_files, MAX_HITS_PER_FILE,
-    MAX_SEARCH_HITS,
+    append_memory, display_rel, list_files, load_memory, read_text_file, resolve_path,
+    search_files, MAX_HITS_PER_FILE, MAX_SEARCH_HITS, MEMORY_FILE,
 };
 
 /// `None` means the untitled buffer.
@@ -692,6 +692,35 @@ impl WorkspaceTools {
         ToolOutcome::Ok(format!("Deleted {rel}."))
     }
 
+    fn remember(&self, input: &Value) -> ToolOutcome {
+        let note = match require_str(input, "note") {
+            Ok(s) => s.trim(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        if note.is_empty() {
+            return ToolOutcome::Err("note is empty".into());
+        }
+        let root = match self.root() {
+            Ok(r) => r,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        match append_memory(root, note) {
+            Ok(n) => ToolOutcome::Ok(format!("Saved to {MEMORY_FILE} ({n} notes).")),
+            Err(e) => ToolOutcome::Err(e),
+        }
+    }
+
+    fn recall(&self) -> ToolOutcome {
+        let root = match self.root() {
+            Ok(r) => r,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        match load_memory(root) {
+            Some(m) => ToolOutcome::Ok(m),
+            None => ToolOutcome::Ok(format!("No notes yet ({MEMORY_FILE} is empty).")),
+        }
+    }
+
     async fn ask_user(&self, input: &Value) -> ToolOutcome {
         let question = match require_str(input, "question") {
             Ok(s) => s.to_owned(),
@@ -922,6 +951,26 @@ impl ToolExecutor for WorkspaceTools {
                 }),
             ),
             ToolSpec::new(
+                "remember",
+                "Save a short note about this project to .kognit/memory.md so it is \
+                 available in future conversations: conventions, decisions, where \
+                 things live, what the user prefers. One fact per call. Do not store \
+                 secrets or anything the user asked to keep private.",
+                json!({
+                    "type": "object",
+                    "properties": { "note": { "type": "string" } },
+                    "required": ["note"],
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
+                "recall",
+                "Read the project memory file (.kognit/memory.md). It is also included \
+                 in your instructions at the start of a conversation; call this if you \
+                 need to re-read it after saving notes.",
+                json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+            ),
+            ToolSpec::new(
                 "ask_user",
                 "Pause and ask the user a question when the request is ambiguous or a \
                  decision is theirs to make. Offer short options when there are natural \
@@ -953,6 +1002,8 @@ impl ToolExecutor for WorkspaceTools {
             "run_command" => self.run_command(input).await,
             "get_diagnostics" => self.get_diagnostics().await,
             "ask_user" => self.ask_user(input).await,
+            "remember" => self.remember(input),
+            "recall" => self.recall(),
             "git_status" => self.git_status().await,
             "git_diff" => self.git_diff(input).await,
             "git_log" => self.git_log(input).await,

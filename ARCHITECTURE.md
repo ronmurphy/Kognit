@@ -134,6 +134,17 @@ the trait in `doc_tools.rs` as `WorkspaceTools`, which exposes six tools:
 | `ask_user` | user | pause with a question and optional answers |
 | `git_status` / `git_diff` / `git_log` | shell | read-only git, no approval |
 | `rename_file` / `delete_file` | filesystem | **approval required**; reported back as `FsEvent`s |
+| `remember` / `recall` | `.kognit/memory.md` | append a note; read the notes |
+
+### System prompt and caching
+
+The system prompt is built per send from a fixed preamble, the project
+instruction file (`KOGNIT.md`, else `CLAUDE.md`, else `AGENTS.md`, capped),
+and the memory file (capped). It is sent as a single text block with
+`cache_control: ephemeral`, which caches the tool definitions and the prompt
+across turns of one conversation. Anything that changes per message (the
+selection, review notes) goes into the user message instead, so the cached
+prefix stays byte-identical.
 
 ### Approvals and questions mid-run
 

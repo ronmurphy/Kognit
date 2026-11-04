@@ -11,6 +11,70 @@ use crate::file_tree::SKIP_DIRS;
 /// Files bigger than this are not handed to the model (it would be a waste
 /// of tokens and is almost always a binary or generated file).
 pub const MAX_READ_BYTES: u64 = 256 * 1024;
+
+/// Project instruction files, first match wins.
+pub const INSTRUCTION_FILES: &[&str] = &["KOGNIT.md", "CLAUDE.md", "AGENTS.md"];
+/// Where the model's per-project notes live.
+pub const MEMORY_FILE: &str = ".kognit/memory.md";
+/// Caps so a huge file cannot swamp the system prompt.
+pub const MAX_INSTRUCTIONS_BYTES: usize = 16 * 1024;
+pub const MAX_MEMORY_BYTES: usize = 32 * 1024;
+
+/// `(file name, contents)` of the project's instruction file, if any.
+pub fn load_instructions(root: &Path) -> Option<(String, String)> {
+    for name in INSTRUCTION_FILES {
+        let path = root.join(name);
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            return Some((name.to_string(), clamp_text(&text, MAX_INSTRUCTIONS_BYTES)));
+        }
+    }
+    None
+}
+
+/// The memory file's contents, if it exists and is non-empty.
+pub fn load_memory(root: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(root.join(MEMORY_FILE)).ok()?;
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| clamp_text(trimmed, MAX_MEMORY_BYTES))
+}
+
+/// Append one note as a Markdown bullet. Creates `.kognit/` on first use.
+pub fn append_memory(root: &Path, note: &str) -> Result<usize, String> {
+    let path = root.join(MEMORY_FILE);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    if existing.len() > MAX_MEMORY_BYTES {
+        return Err(format!(
+            "{MEMORY_FILE} is over {} KB; ask the user to prune it before adding more",
+            MAX_MEMORY_BYTES / 1024
+        ));
+    }
+    let mut out = existing;
+    if out.is_empty() {
+        out.push_str("# Project memory\n\nNotes Kognit's assistant keeps between sessions.\n\n");
+    } else if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    // Keep multi-line notes as one bullet.
+    let body = note.trim().replace('\n', "\n  ");
+    out.push_str(&format!("- {body}\n"));
+    std::fs::write(&path, &out).map_err(|e| e.to_string())?;
+    Ok(out.lines().filter(|l| l.starts_with("- ")).count())
+}
+
+/// Cut on a char boundary and say so.
+fn clamp_text(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n... (truncated at {} KB)", &text[..end], max / 1024)
+}
 pub const MAX_LIST_ENTRIES: usize = 400;
 
 /// Turn a model-supplied relative path into an absolute one under `root`.
@@ -329,6 +393,29 @@ mod tests {
             search_files(&dir, "(", None, false, &none).is_err(),
             "bad regex is an error"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn instructions_and_memory() {
+        let dir = std::env::temp_dir().join(format!("kognit-mem-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(load_instructions(&dir).is_none());
+        std::fs::write(dir.join("CLAUDE.md"), "be nice").unwrap();
+        std::fs::write(dir.join("KOGNIT.md"), "kognit rules").unwrap();
+        let (name, text) = load_instructions(&dir).unwrap();
+        assert_eq!(
+            (name.as_str(), text.as_str()),
+            ("KOGNIT.md", "kognit rules"),
+            "KOGNIT.md wins"
+        );
+
+        assert!(load_memory(&dir).is_none());
+        assert_eq!(append_memory(&dir, "uses tabs").unwrap(), 1);
+        assert_eq!(append_memory(&dir, "two\nlines").unwrap(), 2);
+        let mem = load_memory(&dir).unwrap();
+        assert!(mem.contains("- uses tabs\n- two\n  lines"), "{mem}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

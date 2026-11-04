@@ -19,8 +19,7 @@ history. See `ARCHITECTURE.md` for how things are built.
 - ~~**Model switcher**~~ done (header dropdowns for model and effort).
 - ~~**Selection to chat.**~~ done (toggle under the chat box). A right-click
   menu entry in the editor would be a nice shortcut.
-- **Workspace instructions.** Read `KOGNIT.md` (or `CLAUDE.md`) from the
-  folder root into the system prompt. Add prompt caching once the prompt grows.
+- ~~**Workspace instructions.**~~ done, with prompt caching on the system prompt.
 - **Cost meter.** Session totals of tokens and dollars, priced per model.
 - **Saved conversations** per workspace under `.kognit/`, resumable later.
 - **Image attachments** in chat (paste a screenshot, ask about it).
@@ -76,9 +75,8 @@ the same rules:
 ### Talking to the user and remembering
 
 - ~~`ask_user`~~ done.
-- `remember` / `recall` - a per-workspace notes file under `.kognit/` the
-  model can append to: conventions it learned, decisions made. Loaded into
-  the system prompt next session.
+- ~~`remember` / `recall`~~ done (`.kognit/memory.md`, loaded into the
+  system prompt). A UI to view and prune the notes would help.
 - `write_plan` - the model keeps a short checklist for long tasks; the UI
   shows it and ticks items off as the run progresses.
 

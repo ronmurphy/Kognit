@@ -9,7 +9,18 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-05
 
-### Model and effort pickers in the chat header - commit: pending
+### Project instructions, memory, prompt caching - commit: pending
+- `KOGNIT.md` (or `CLAUDE.md`, or `AGENTS.md`) in the workspace root is read
+  into the system prompt on every send (capped at 16 KB).
+- `remember` appends a note to `.kognit/memory.md`; `recall` reads it. The
+  file is also included in the system prompt, so notes carry across
+  conversations and sessions.
+- The system prompt is sent with a `cache_control` breakpoint, so tools plus
+  system prompt are cached between turns of a conversation.
+- Files: `crates/kognit-app/src/{workspace,doc_tools,chat,app}.rs`,
+  `crates/kognit-ai/src/anthropic.rs`.
+
+### Model and effort pickers in the chat header - commit 2500873
 - `Provider::list_models` (default empty) and the Claude implementation over
   `GET /v1/models`; fetched in the background when the provider is built and
   after Settings are saved.

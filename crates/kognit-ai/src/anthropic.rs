@@ -80,7 +80,15 @@ impl AnthropicProvider {
             "output_config": { "effort": self.config.effort },
         });
         if let Some(system) = &request.system {
-            body["system"] = json!(system);
+            // A cache breakpoint on the system prompt caches everything before
+            // it in the request (tools + system), so later turns in the same
+            // conversation re-read that prefix at a fraction of the price.
+            // The prefix must be byte-identical between turns to hit.
+            body["system"] = json!([{
+                "type": "text",
+                "text": system,
+                "cache_control": { "type": "ephemeral" }
+            }]);
         }
         if self.config.show_thinking {
             // Thinking is always on for current models; "adaptive" is the
