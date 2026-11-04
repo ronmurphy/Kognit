@@ -132,8 +132,10 @@ if [[ $WITH_ACP -eq 1 ]]; then
     info "Installing Claude Code and the ACP adapter with npm (prefix $NPM_PREFIX)"
     npm install -g --prefix "$NPM_PREFIX" @anthropic-ai/claude-code @agentclientprotocol/claude-agent-acp
     if ! command -v claude-agent-acp >/dev/null 2>&1; then
-        warn "$NPM_PREFIX/bin is not on your PATH. Add this to your shell rc file:"
-        warn "    export PATH=\"\$HOME/.local/bin:\$PATH\""
+        warn "$NPM_PREFIX/bin is not on your PATH. Kognit finds it anyway, but for"
+        warn "the \`claude\` command in a terminal add it once:"
+        warn "    fish:      fish_add_path ~/.local/bin"
+        warn "    bash/zsh:  echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.bashrc   (or ~/.zshrc)"
     fi
 fi
 

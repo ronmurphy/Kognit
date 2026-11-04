@@ -302,8 +302,16 @@ directory checked against the workspace) and returns an id; `terminal/output`
 returns the raw output with escape codes stripped plus the exit status if
 known; `terminal/wait_for_exit` is parked in a list the app checks every
 frame and answered when the child exits; `kill` and `release` do what they
-say, and a released tab stays visible for the user. So when Claude Code runs
-`cargo test`, it runs inside Kognit where you can watch it and stop it.
+say, and a released tab stays visible for the user.
+
+Claude Code's adapter does not use those methods: it runs its Bash tool in its
+own process. It does support an extension: when the client advertises
+`_meta.terminal_output_delta`, each Bash tool call's updates carry
+`terminal_output_delta { terminal_id, data }` chunks and a `terminal_exit`.
+Kognit advertises that flag, turns the chunks into `AcpEvent::TerminalText`,
+and shows them in a log tab named after the command, so `cargo test` run by
+Claude Code is still visible in the terminal panel, just not stoppable from
+there.
 
 ## Things that are intentionally not here yet
 

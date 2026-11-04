@@ -105,6 +105,20 @@ pub enum AcpEvent {
         id: String,
         reply: oneshot::Sender<Result<(), String>>,
     },
+    /// Output an agent produced for a command it ran *itself*, forwarded via
+    /// the `_meta.terminal_output[_delta]` tool-call extension (Claude Code's
+    /// adapter does this instead of calling `terminal/create`). Shown in the
+    /// terminal panel as a log tab keyed by `id`.
+    TerminalText {
+        id: String,
+        title: Option<String>,
+        data: String,
+    },
+    /// The matching exit, from `_meta.terminal_exit`.
+    TerminalExited {
+        id: String,
+        code: Option<i64>,
+    },
     PromptDone {
         stop_reason: String,
     },
@@ -297,6 +311,39 @@ fn lower_debug<T: std::fmt::Debug>(v: T) -> String {
     format!("{v:?}").to_lowercase()
 }
 
+/// Pull terminal-extension events out of a tool call's `_meta`, if present.
+/// Shapes (from the Claude Code adapter):
+///   terminal_output[_delta]: { terminal_id, data }
+///   terminal_exit:           { terminal_id, exit_code, signal }
+fn terminal_meta_events(
+    meta: Option<&serde_json::Map<String, serde_json::Value>>,
+    title: Option<&str>,
+    out: &mut Vec<AcpEvent>,
+) {
+    let Some(meta) = meta else { return };
+    for key in ["terminal_output_delta", "terminal_output"] {
+        if let Some(o) = meta.get(key) {
+            if let (Some(id), Some(data)) = (o["terminal_id"].as_str(), o["data"].as_str()) {
+                if !data.is_empty() {
+                    out.push(AcpEvent::TerminalText {
+                        id: id.to_owned(),
+                        title: title.map(str::to_owned),
+                        data: data.to_owned(),
+                    });
+                }
+            }
+        }
+    }
+    if let Some(e) = meta.get("terminal_exit") {
+        if let Some(id) = e["terminal_id"].as_str() {
+            out.push(AcpEvent::TerminalExited {
+                id: id.to_owned(),
+                code: e["exit_code"].as_i64(),
+            });
+        }
+    }
+}
+
 async fn run(
     command: String,
     cwd: PathBuf,
@@ -323,28 +370,42 @@ async fn run(
         // Streaming updates from the agent: text, thoughts, tool calls, plans.
         .on_receive_notification(
             async move |n: SessionNotification, _cx| {
+                let mut extra = Vec::new();
                 let ev = match n.update {
                     SessionUpdate::AgentMessageChunk(c) => AcpEvent::Text(text_of(&c.content)),
                     SessionUpdate::AgentThoughtChunk(c) => AcpEvent::Thought(text_of(&c.content)),
-                    SessionUpdate::ToolCall(t) => AcpEvent::ToolCall {
-                        id: t.tool_call_id.0.to_string(),
-                        title: t.title,
-                        kind: lower_debug(t.kind),
-                        status: lower_debug(t.status),
-                        detail: tool_content_text(&t.content),
-                    },
-                    SessionUpdate::ToolCallUpdate(u) => AcpEvent::ToolUpdate {
-                        id: u.tool_call_id.0.to_string(),
-                        status: u.fields.status.map(lower_debug),
-                        title: u.fields.title,
-                        detail: u.fields.content.as_deref().map(tool_content_text),
-                    },
+                    SessionUpdate::ToolCall(t) => {
+                        terminal_meta_events(t.meta.as_ref(), Some(&t.title), &mut extra);
+                        AcpEvent::ToolCall {
+                            id: t.tool_call_id.0.to_string(),
+                            title: t.title,
+                            kind: lower_debug(t.kind),
+                            status: lower_debug(t.status),
+                            detail: tool_content_text(&t.content),
+                        }
+                    }
+                    SessionUpdate::ToolCallUpdate(u) => {
+                        terminal_meta_events(
+                            u.meta.as_ref(),
+                            u.fields.title.as_deref(),
+                            &mut extra,
+                        );
+                        AcpEvent::ToolUpdate {
+                            id: u.tool_call_id.0.to_string(),
+                            status: u.fields.status.map(lower_debug),
+                            title: u.fields.title,
+                            detail: u.fields.content.as_deref().map(tool_content_text),
+                        }
+                    }
                     SessionUpdate::Plan(p) => {
                         AcpEvent::Plan(p.entries.iter().map(|e| e.content.clone()).collect())
                     }
                     _ => return Ok(()),
                 };
                 let _ = ev_notify.send(ev);
+                for e in extra {
+                    let _ = ev_notify.send(e);
+                }
                 Ok(())
             },
             agent_client_protocol::on_receive_notification!(),
@@ -532,7 +593,18 @@ async fn run(
                             .fs(FileSystemCapabilities::new()
                                 .read_text_file(true)
                                 .write_text_file(true))
-                            .terminal(true),
+                            .terminal(true)
+                            // Claude Code's adapter runs commands itself and,
+                            // with this flag, streams their output in tool-call
+                            // metadata, which Kognit shows in the terminal panel.
+                            .meta({
+                                let mut m = serde_json::Map::new();
+                                m.insert(
+                                    "terminal_output_delta".into(),
+                                    serde_json::Value::Bool(true),
+                                );
+                                m
+                            }),
                     ),
                 )
                 .block_task()
@@ -595,6 +667,24 @@ mod tests {
             err.contains("not found on PATH") && err.contains("Settings"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn terminal_meta_is_parsed() {
+        let meta: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_value(serde_json::json!({
+                "terminal_info": {"terminal_id": "t1"},
+                "terminal_output_delta": {"terminal_id": "t1", "data": "hello\n"},
+                "terminal_exit": {"terminal_id": "t1", "exit_code": 2, "signal": null}
+            }))
+            .unwrap();
+        let mut out = Vec::new();
+        terminal_meta_events(Some(&meta), Some("cargo check"), &mut out);
+        assert_eq!(out.len(), 2);
+        assert!(
+            matches!(&out[0], AcpEvent::TerminalText { id, data, title: Some(t) } if id == "t1" && data == "hello\n" && t == "cargo check")
+        );
+        assert!(matches!(&out[1], AcpEvent::TerminalExited { id, code: Some(2) } if id == "t1"));
     }
 
     #[test]

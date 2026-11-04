@@ -60,11 +60,18 @@ pub struct TermSession {
 }
 
 impl TermSession {
-    /// Start the user's shell (`$SHELL`, else bash, else sh) in `cwd`.
-    pub fn shell(cwd: Option<&Path>, ctx: Option<egui::Context>) -> anyhow::Result<Self> {
-        let shell = std::env::var("SHELL")
-            .ok()
+    /// Start a shell in `cwd`: `preferred` if given (a name like `fish` or a
+    /// full path), else `$SHELL`, else bash, else sh.
+    pub fn shell(
+        preferred: Option<&str>,
+        cwd: Option<&Path>,
+        ctx: Option<egui::Context>,
+    ) -> anyhow::Result<Self> {
+        let shell = preferred
+            .map(str::trim)
             .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| std::env::var("SHELL").ok().filter(|s| !s.is_empty()))
             .unwrap_or_else(|| {
                 if Path::new("/bin/bash").exists() {
                     "/bin/bash".into()
@@ -638,6 +645,8 @@ pub struct TerminalPanel {
     pub sessions: Vec<TermSession>,
     pub active: usize,
     pub focused: bool,
+    /// Shell for new tabs (Settings). Empty means `$SHELL`.
+    pub shell: String,
     /// A shell is opened automatically the first time the panel is shown
     /// empty; after that an empty panel stays empty until the user clicks +.
     autostarted: bool,
@@ -673,7 +682,8 @@ impl TerminalPanel {
     }
 
     pub fn open_shell(&mut self, cwd: Option<&Path>, ctx: &egui::Context) -> Result<(), String> {
-        match TermSession::shell(cwd, Some(ctx.clone())) {
+        let preferred = (!self.shell.trim().is_empty()).then_some(self.shell.as_str());
+        match TermSession::shell(preferred, cwd, Some(ctx.clone())) {
             Ok(s) => {
                 self.sessions.push(s);
                 self.active = self.sessions.len() - 1;
@@ -681,6 +691,15 @@ impl TerminalPanel {
             }
             Err(e) => Err(format!("could not start a shell: {e}")),
         }
+    }
+
+    /// Add an empty log tab (no process) and make it active. Returns its uid.
+    pub fn open_log(&mut self, title: &str) -> u64 {
+        let s = TermSession::log(title);
+        let uid = s.uid;
+        self.sessions.push(s);
+        self.active = self.sessions.len() - 1;
+        uid
     }
 
     /// Append to the "Agent output" log tab, creating it if needed.

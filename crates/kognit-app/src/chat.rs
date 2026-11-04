@@ -385,7 +385,9 @@ impl ChatPanel {
                 | AcpEvent::TerminalOutput { .. }
                 | AcpEvent::TerminalWait { .. }
                 | AcpEvent::TerminalKill { .. }
-                | AcpEvent::TerminalRelease { .. }) => actions.acp_terminal.push(ev),
+                | AcpEvent::TerminalRelease { .. }
+                | AcpEvent::TerminalText { .. }
+                | AcpEvent::TerminalExited { .. }) => actions.acp_terminal.push(ev),
                 AcpEvent::PromptDone { stop_reason } => {
                     self.flush_streaming();
                     if stop_reason != "endturn" {
@@ -1018,31 +1020,95 @@ impl ChatPanel {
         action
     }
 
+    /// The whole conversation as plain text, for copying.
+    pub fn transcript_text(&self) -> String {
+        let mut out = String::new();
+        for e in &self.entries {
+            match e {
+                Entry::User(t) => out.push_str(&format!("You: {t}\n\n")),
+                Entry::Assistant { text, .. } if !text.trim().is_empty() => {
+                    out.push_str(&format!("Claude: {text}\n\n"))
+                }
+                Entry::Assistant { .. } => {}
+                Entry::Tool {
+                    name,
+                    summary,
+                    result,
+                } => {
+                    let status = match result {
+                        None => "pending".to_owned(),
+                        Some((_, false)) => "ok".to_owned(),
+                        Some((_, true)) => "error".to_owned(),
+                    };
+                    out.push_str(&format!("[tool {name} {summary} -> {status}]\n"));
+                    if let Some((r, _)) = result {
+                        out.push_str(&format!("{}\n", truncate(r, 4000)));
+                    }
+                    out.push('\n');
+                }
+                Entry::Info(t) => out.push_str(&format!("({t})\n\n")),
+                Entry::Error(t) => out.push_str(&format!("Error: {t}\n\n")),
+            }
+        }
+        out
+    }
+
+    /// Right-click menu offered on every transcript entry.
+    fn copy_menu(
+        response: &egui::Response,
+        this_text: &str,
+        whole: &str,
+        copied: &mut Option<String>,
+    ) {
+        response.interact(egui::Sense::click()).context_menu(|ui| {
+            if ui.button("Copy message").clicked() {
+                *copied = Some(this_text.to_owned());
+                ui.close();
+            }
+            if ui.button("Copy whole chat").clicked() {
+                *copied = Some(whole.to_owned());
+                ui.close();
+            }
+        });
+    }
+
     fn transcript(&mut self, ui: &mut egui::Ui) {
         let show_thinking = self.show_thinking;
+        // Built lazily: only when a menu is opened does it get used.
+        let whole = self.transcript_text();
+        let mut copied: Option<String> = None;
         for (i, entry) in self.entries.iter().enumerate() {
             match entry {
                 Entry::User(text) => {
-                    egui::Frame::group(ui.style())
+                    let r = egui::Frame::group(ui.style())
                         .fill(ui.visuals().faint_bg_color)
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.label(egui::RichText::new("You").strong().small());
                             ui.label(text);
-                        });
+                        })
+                        .response;
+                    Self::copy_menu(&r, text, &whole, &mut copied);
                 }
                 Entry::Assistant { text, thinking } => {
-                    // Tool-call turns often carry no prose, just reasoning;
-                    // don't print an empty "Claude" heading for those.
-                    if !text.trim().is_empty() {
-                        ui.label(egui::RichText::new("Claude").strong().small());
-                    }
-                    if show_thinking && !thinking.trim().is_empty() {
-                        egui::CollapsingHeader::new(egui::RichText::new("thinking").weak().small())
-                            .id_salt(("thinking", i))
-                            .show(ui, |ui| ui.weak(thinking));
-                    }
-                    CommonMarkViewer::new().show(ui, &mut self.md_cache, text);
+                    let r = ui
+                        .scope(|ui| {
+                            // Tool-call turns often carry no prose, just reasoning;
+                            // don't print an empty "Claude" heading for those.
+                            if !text.trim().is_empty() {
+                                ui.label(egui::RichText::new("Claude").strong().small());
+                            }
+                            if show_thinking && !thinking.trim().is_empty() {
+                                egui::CollapsingHeader::new(
+                                    egui::RichText::new("thinking").weak().small(),
+                                )
+                                .id_salt(("thinking", i))
+                                .show(ui, |ui| ui.weak(thinking));
+                            }
+                            CommonMarkViewer::new().show(ui, &mut self.md_cache, text);
+                        })
+                        .response;
+                    Self::copy_menu(&r, text, &whole, &mut copied);
                 }
                 Entry::Tool {
                     name,
@@ -1054,7 +1120,11 @@ impl ChatPanel {
                         Some((_, false)) => ("✓", egui::Color32::from_rgb(90, 170, 90)),
                         Some((_, true)) => ("✗", ui.visuals().error_fg_color),
                     };
-                    egui::CollapsingHeader::new(
+                    let tool_text = match result {
+                        Some((r, _)) => format!("[{name} {summary}]\n{r}"),
+                        None => format!("[{name} {summary}]"),
+                    };
+                    let header = egui::CollapsingHeader::new(
                         egui::RichText::new(format!("{icon} {name} {summary}"))
                             .color(color)
                             .small(),
@@ -1076,15 +1146,21 @@ impl ChatPanel {
                             );
                         }
                     });
+                    Self::copy_menu(&header.header_response, &tool_text, &whole, &mut copied);
                 }
                 Entry::Info(text) => {
-                    ui.weak(text);
+                    let r = ui.weak(text);
+                    Self::copy_menu(&r, text, &whole, &mut copied);
                 }
                 Entry::Error(text) => {
-                    ui.colored_label(ui.visuals().error_fg_color, format!("Error: {text}"));
+                    let r = ui.colored_label(ui.visuals().error_fg_color, format!("Error: {text}"));
+                    Self::copy_menu(&r, text, &whole, &mut copied);
                 }
             }
             ui.add_space(6.0);
+        }
+        if let Some(text) = copied {
+            ui.ctx().copy_text(text);
         }
 
         if self.busy {

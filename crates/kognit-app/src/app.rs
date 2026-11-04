@@ -47,6 +47,8 @@ pub struct KognitApp {
     terminal: TerminalPanel,
     /// ACP terminal id -> terminal session uid.
     acp_terminals: std::collections::HashMap<String, u64>,
+    /// Agent-run command id (terminal extension) -> log session uid.
+    acp_term_logs: std::collections::HashMap<String, u64>,
     acp_terminal_seq: u64,
     /// Agents waiting for a command to finish.
     acp_waiters: Vec<(
@@ -92,6 +94,7 @@ impl KognitApp {
             acp_changes: Vec::new(),
             terminal: TerminalPanel::default(),
             acp_terminals: std::collections::HashMap::new(),
+            acp_term_logs: std::collections::HashMap::new(),
             acp_terminal_seq: 0,
             acp_waiters: Vec::new(),
             output_log_tx,
@@ -555,6 +558,18 @@ impl KognitApp {
                         });
                         ui.end_row();
 
+                        ui.label("Terminal shell");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.settings.terminal_shell)
+                                .hint_text(std::env::var("SHELL").unwrap_or_else(|_| "$SHELL".into()))
+                                .desired_width(300.0),
+                        )
+                        .on_hover_text(
+                            "Shell for new terminal tabs: fish, bash, zsh, or a full path. \
+                             Blank uses $SHELL.",
+                        );
+                        ui.end_row();
+
                         ui.label("Autonomy");
                         ui.vertical(|ui| {
                             // Stored as "review on"; shown as "auto-apply" because
@@ -745,6 +760,42 @@ impl KognitApp {
                     s.kill();
                 }
                 let _ = reply.send(Ok(()));
+            }
+            AcpEvent::TerminalText { id, title, data } => {
+                // A command the agent ran itself: show its output live in a
+                // log tab named after the command.
+                let uid = match self.acp_term_logs.get(&id).copied() {
+                    Some(uid) if self.terminal.session_mut(uid).is_some() => uid,
+                    _ => {
+                        let name = title
+                            .as_deref()
+                            .unwrap_or("agent command")
+                            .chars()
+                            .take(40)
+                            .collect::<String>();
+                        let uid = self.terminal.open_log(&name);
+                        self.acp_term_logs.insert(id.clone(), uid);
+                        self.settings.terminal_open = true;
+                        uid
+                    }
+                };
+                if let Some(s) = self.terminal.session_mut(uid) {
+                    s.append(&data);
+                }
+            }
+            AcpEvent::TerminalExited { id, code } => {
+                if let Some(s) = self
+                    .acp_term_logs
+                    .get(&id)
+                    .copied()
+                    .and_then(|uid| self.terminal.session_mut(uid))
+                {
+                    let line = match code {
+                        Some(c) => format!("\n[exit code {c}]\n"),
+                        None => "\n[finished]\n".to_owned(),
+                    };
+                    s.append(&line);
+                }
             }
             AcpEvent::TerminalRelease { id, reply } => {
                 // Kill if still running; keep the tab so the user can read it.
@@ -1112,6 +1163,7 @@ impl eframe::App for KognitApp {
             self.settings.terminal_open = true;
         }
         self.editor.suppress_shortcuts = self.settings.terminal_open && self.terminal.focused;
+        self.terminal.shell = self.settings.terminal_shell.clone();
 
         // Hand "Ask Claude about selection" to the chat box.
         if self.editor.ask_claude.take().is_some() {

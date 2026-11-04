@@ -9,7 +9,21 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-05
 
-### ACP: find the agent binary outside PATH - commit: pending
+### Copy chat messages, agent command output in the terminal, shell setting - commit: pending
+- Right-click any chat entry: "Copy message" or "Copy whole chat" (plain
+  text, tool results included).
+- Claude Code's adapter runs commands itself rather than through ACP
+  `terminal/create`. Kognit now advertises its `_meta.terminal_output_delta`
+  extension and streams each command's output and exit code into a log tab
+  in the terminal panel, named after the command. (Read from the adapter's
+  published source; verified by unit test, awaiting a live run.)
+- Settings ▸ Terminal shell: fish, bash, zsh or a full path; blank uses
+  `$SHELL`.
+- Install script's PATH advice covers fish (`fish_add_path`).
+- Files: `crates/kognit-app/src/{chat,acp,app,terminal,config}.rs`,
+  `tools/install-deps-cachyos.sh`.
+
+### ACP: find the agent binary outside PATH - commit 7fb5c0a
 - Starting an ACP agent whose command was not on PATH failed with a bare
   "No such file or directory". Kognit now also looks in `~/.local/bin`,
   `~/.npm-global/bin`, nvm's per-version bin dirs, `~/.volta/bin`,

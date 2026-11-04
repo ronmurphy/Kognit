@@ -30,6 +30,8 @@ pub struct Settings {
     pub acp_command: String,
     /// Whether the terminal panel is shown.
     pub terminal_open: bool,
+    /// Shell for new terminal tabs. Empty means `$SHELL`.
+    pub terminal_shell: String,
     /// Last opened folder, reopened on launch.
     pub last_workspace: Option<PathBuf>,
 }
@@ -49,6 +51,7 @@ impl Default for Settings {
             backend: "api".to_owned(),
             acp_command: "claude-agent-acp".to_owned(),
             terminal_open: false,
+            terminal_shell: String::new(),
             last_workspace: None,
         }
     }

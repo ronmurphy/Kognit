@@ -27,9 +27,10 @@ history. See `ARCHITECTURE.md` for how things are built.
   the old one (ACP session resume where the agent supports it). *(requested)*
 - ~~**Edit menu and editor basics.**~~ done (menu, context menu, find, go
   to line). Find-and-replace is the natural next step.
-- ~~**Built-in terminal.**~~ done: user shell, `run_command` mirror, and the
-  ACP `terminal/*` capability. Still to do: text selection and copy in the
-  terminal, search in scrollback, clickable file paths.
+- ~~**Built-in terminal.**~~ done: user shell (configurable), `run_command`
+  mirror, the ACP `terminal/*` capability, and Claude Code's terminal-output
+  extension. Still to do: text selection and copy in the terminal, search in
+  scrollback, clickable file paths.
 - **Image attachments** in chat (paste a screenshot, ask about it).
 - **Git awareness in the UI.** Modified markers in the file tree (the model
   side is done).

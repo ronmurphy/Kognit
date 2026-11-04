@@ -40,7 +40,8 @@ layer can be understood on its own.
 - A built-in terminal (View ▸ Show Terminal, Ctrl+`): a real shell in your
   workspace folder, an "Agent output" tab that mirrors every command Claude
   runs with its exit status, and, for ACP agents such as Claude Code, the
-  commands they run appear as live tabs since Kognit provides their terminal.
+  commands they run appear as live tabs. The shell for new tabs is a setting;
+  blank means `$SHELL`.
 - Model and effort pickers in the chat header, fed from the live model list.
 - A second backend: any Agent Client Protocol agent, such as Claude Code
   through its ACP adapter, running on your Claude subscription instead of API
