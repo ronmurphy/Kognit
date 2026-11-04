@@ -21,6 +21,10 @@ layer can be understood on its own.
 
 You need a Rust toolchain (<https://rustup.rs>) and an Anthropic API key.
 
+On CachyOS or any other Arch-based distro, `tools/install-deps-cachyos.sh`
+installs rustup, the stable toolchain, and the system libraries egui and the
+file dialogs need. Pass `--dev` to add rust-analyzer and the mold linker.
+
 ```bash
 export ANTHROPIC_API_KEY=sk-ant-...
 cargo run --release -p kognit-app -- /path/to/a/folder
