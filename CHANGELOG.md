@@ -9,7 +9,12 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-05
 
-### Agent Client Protocol backend - commit: pending
+### ACP: honour line/limit on file reads - commit: pending
+- `fs/read_text_file` requests that ask for a window (`line`, `limit`) now
+  get just those lines instead of the whole file. Verified against the real
+  Claude Code adapter, which asks for windows. Files: `acp.rs`, `chat.rs`, `app.rs`.
+
+### Agent Client Protocol backend - commit 9d5429c
 - New backend: an external ACP agent (Claude Code via the
   `claude-agent-acp` adapter, Gemini CLI, or `tools/fake-acp-agent.py`)
   runs as a subprocess speaking JSON-RPC on stdio, using the official

@@ -849,8 +849,11 @@ impl eframe::App for KognitApp {
             self.apply_fs_events(&actions.fs_events);
             self.on_agent_finished(actions.changes, active);
         }
-        for (path, reply) in actions.acp_reads {
-            let _ = reply.send(self.acp_read(&path));
+        for (path, line, limit, reply) in actions.acp_reads {
+            let _ = reply.send(
+                self.acp_read(&path)
+                    .map(|text| crate::acp::slice_lines(&text, line, limit)),
+            );
         }
         for (path, content, reply) in actions.acp_writes {
             let _ = reply.send(self.acp_write(&path, content));

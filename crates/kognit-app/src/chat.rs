@@ -81,8 +81,14 @@ pub struct HeaderAction {
     pub backend: Option<Backend>,
 }
 
-/// A file read the ACP agent asked for; the app answers on `reply`.
-pub type AcpRead = (PathBuf, oneshot::Sender<Result<String, String>>);
+/// A file read the ACP agent asked for (path, 1-based start line, line
+/// count); the app answers on `reply`.
+pub type AcpRead = (
+    PathBuf,
+    Option<u32>,
+    Option<u32>,
+    oneshot::Sender<Result<String, String>>,
+);
 /// A file write the ACP agent asked for.
 pub type AcpWrite = (PathBuf, String, oneshot::Sender<Result<(), String>>);
 
@@ -344,7 +350,12 @@ impl ChatPanel {
                         .join("\n");
                     self.entries.push(Entry::Info(format!("Plan:\n{text}")));
                 }
-                AcpEvent::ReadFile { path, reply } => actions.acp_reads.push((path, reply)),
+                AcpEvent::ReadFile {
+                    path,
+                    line,
+                    limit,
+                    reply,
+                } => actions.acp_reads.push((path, line, limit, reply)),
                 AcpEvent::WriteFile {
                     path,
                     content,

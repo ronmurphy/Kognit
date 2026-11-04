@@ -59,9 +59,12 @@ pub enum AcpEvent {
         detail: Option<String>,
     },
     Plan(Vec<String>),
-    /// The agent wants a file's text. Answer on `reply`.
+    /// The agent wants a file's text, or a window of it: `line` is 1-based,
+    /// `limit` a line count. Answer on `reply`.
     ReadFile {
         path: PathBuf,
+        line: Option<u32>,
+        limit: Option<u32>,
         reply: oneshot::Sender<Result<String, String>>,
     },
     /// The agent wants to write a file. Answer on `reply` once done.
@@ -167,6 +170,18 @@ fn tool_content_text(items: &[ToolCallContent]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Apply an ACP read window: `line` is 1-based, `limit` is a line count.
+/// Both optional; out-of-range requests return an empty string.
+pub fn slice_lines(text: &str, line: Option<u32>, limit: Option<u32>) -> String {
+    if line.is_none() && limit.is_none() {
+        return text.to_owned();
+    }
+    let start = line.unwrap_or(1).saturating_sub(1) as usize;
+    let count = limit.map(|l| l as usize).unwrap_or(usize::MAX);
+    // `split_inclusive` keeps the newlines so the slice joins back exactly.
+    text.split_inclusive('\n').skip(start).take(count).collect()
 }
 
 fn lower_debug<T: std::fmt::Debug>(v: T) -> String {
@@ -282,6 +297,8 @@ async fn run(
                 let (tx, rx) = oneshot::channel();
                 let _ = ev_read.send(AcpEvent::ReadFile {
                     path: req.path,
+                    line: req.line,
+                    limit: req.limit,
                     reply: tx,
                 });
                 match rx.await {
@@ -366,6 +383,16 @@ async fn run(
 mod tests {
     use super::*;
 
+    #[test]
+    fn read_windows() {
+        let t = "a\nb\nc\nd\n";
+        assert_eq!(slice_lines(t, None, None), t);
+        assert_eq!(slice_lines(t, Some(2), Some(2)), "b\nc\n");
+        assert_eq!(slice_lines(t, Some(4), None), "d\n");
+        assert_eq!(slice_lines(t, None, Some(1)), "a\n");
+        assert_eq!(slice_lines(t, Some(9), Some(3)), "");
+    }
+
     /// Drive the fake agent end to end, answering its requests like the GUI
     /// would. Skipped when python3 is not on PATH.
     #[test]
@@ -400,7 +427,7 @@ mod tests {
             };
             match ev {
                 AcpEvent::Text(_) => saw_text = true,
-                AcpEvent::ReadFile { path, reply } => {
+                AcpEvent::ReadFile { path, reply, .. } => {
                     let _ = reply.send(std::fs::read_to_string(path).map_err(|e| e.to_string()));
                 }
                 AcpEvent::WriteFile {
