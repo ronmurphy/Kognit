@@ -122,9 +122,10 @@ class Handler(BaseHTTPRequestHandler):
         self.end_turn("tool_use")
 
     def turn_edit_other(self):
-        """Turn 2: edit the file we just opened."""
+        """Turn 2: run a command (needs the user's Allow), then edit the file we opened."""
         self.start_message()
-        self.tool_call(0, "toolu_fake4", "edit_document",
+        self.tool_call(0, "toolu_fake_cmd", "run_command", {"command": "echo hello from fake claude; ls"})
+        self.tool_call(1, "toolu_fake4", "edit_document",
                        {"old_text": "//! Demo file for the editor.", "new_text": "//! Demo file for the editor (reviewed)."})
         self.end_turn("tool_use")
 

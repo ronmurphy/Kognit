@@ -6,6 +6,7 @@
 //! straight back to the model. This keeps the AI crate free of editor concerns
 //! and lets tests use a fake executor.
 
+use async_trait::async_trait;
 use serde_json::Value;
 
 use crate::types::ToolSpec;
@@ -19,6 +20,10 @@ pub enum ToolOutcome {
     Err(String),
 }
 
+/// `async` so a tool can wait on things (a subprocess, the user's Allow
+/// click) without blocking the runtime. Purely in-memory tools just return
+/// immediately; the `async` costs nothing.
+#[async_trait]
 pub trait ToolExecutor: Send {
     /// The tools to advertise to the model.
     fn specs(&self) -> Vec<ToolSpec>;
@@ -26,7 +31,7 @@ pub trait ToolExecutor: Send {
     /// Run `name` with the model-supplied `input`. The input has already been
     /// parsed as JSON but *not* validated against the schema, so check fields
     /// defensively and return `ToolOutcome::Err` on anything unexpected.
-    fn execute(&mut self, name: &str, input: &Value) -> ToolOutcome;
+    async fn execute(&mut self, name: &str, input: &Value) -> ToolOutcome;
 }
 
 /// Pull a required string field out of tool input, with a helpful error.

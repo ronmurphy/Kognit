@@ -52,9 +52,8 @@ the same rules:
   this cheaply; a language server does it better later.
 - `read_image` - look at a PNG/JPEG/SVG in the workspace (the model is
   multimodal), useful for mockups and screenshots in docs.
-- `get_diagnostics` - run `cargo check`, `tsc`, etc. and return structured
-  errors (file, line, message). This is the tool that makes "fix the build"
-  work in one turn. Starts as a wrapper over `run_command` with parsers.
+- ~~`get_diagnostics`~~ done (cargo, tsc). More checkers (eslint, clippy,
+  pytest) are a matter of adding a detector and a regex.
 
 ### Changing things
 
@@ -68,16 +67,15 @@ the same rules:
 
 ### Running things
 
-- `run_command` - approval-gated shell command in the workspace with a
-  timeout and captured output in a bottom panel. Presets for `cargo test`,
-  `cargo clippy`, `npm test`. The foundation for `get_diagnostics`.
+- ~~`run_command`~~ done (approval card, timeout, secret scrubbing). Still
+  to do: a bottom output panel and presets; long-running commands with
+  streamed output.
 - `git_status`, `git_diff`, `git_log` - read-only, no approval.
 - `git_commit` - approval-gated, shows the message and file list first.
 
 ### Talking to the user and remembering
 
-- `ask_user` - a structured question with options that pauses the run until
-  answered, so the model can clarify instead of guessing.
+- ~~`ask_user`~~ done.
 - `remember` / `recall` - a per-workspace notes file under `.kognit/` the
   model can append to: conventions it learned, decisions made. Loaded into
   the system prompt next session.

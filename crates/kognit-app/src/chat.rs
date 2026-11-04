@@ -6,9 +6,11 @@
 //! - They talk through a channel. The background task sends [`UiEvent`]s; each
 //!   frame, `poll_events` drains whatever has arrived (`try_recv` never blocks).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
+use kognit_ai::interact::{self, InteractReceiver, UserPrompt, UserReply, UserRequest};
 use kognit_ai::{AgentConfig, AgentEvent, Message, Provider, StreamEvent};
 use tokio::sync::mpsc;
 
@@ -89,6 +91,16 @@ pub struct ChatPanel {
     pending_note: Option<String>,
     /// Send the editor selection along with the prompt (when there is one).
     attach_selection: bool,
+    /// Approvals and questions arriving from tools during a run.
+    interact_rx: Option<InteractReceiver>,
+    /// The request currently shown as a card, waiting for a click.
+    pending_request: Option<UserRequest>,
+    /// Exact commands the user chose to always allow this session.
+    always_allow: HashSet<String>,
+    /// Draft for a free-text answer to an `ask_user` question.
+    answer_draft: String,
+    /// State of the "always allow" checkbox on the current card.
+    remember_choice: bool,
 }
 
 impl ChatPanel {
@@ -106,6 +118,119 @@ impl ChatPanel {
             show_thinking: true,
             pending_note: None,
             attach_selection: true,
+            interact_rx: None,
+            pending_request: None,
+            always_allow: HashSet::new(),
+            answer_draft: String::new(),
+            remember_choice: false,
+        }
+    }
+
+    /// Pull the next tool question off the channel, auto-answering approvals
+    /// the user has already said "always" to.
+    fn poll_requests(&mut self) {
+        if self.pending_request.is_some() {
+            return;
+        }
+        let Some(rx) = &mut self.interact_rx else {
+            return;
+        };
+        while let Ok(req) = rx.try_recv() {
+            if let UserPrompt::Approve { remember_key, .. } = &req.prompt {
+                if self.always_allow.contains(remember_key) {
+                    req.reply(UserReply::Approved(true));
+                    continue;
+                }
+            }
+            self.remember_choice = false;
+            self.answer_draft.clear();
+            self.pending_request = Some(req);
+            break;
+        }
+    }
+
+    /// The card shown above the input box while a tool waits on the user.
+    fn request_card(&mut self, ui: &mut egui::Ui) {
+        let Some(req) = &self.pending_request else {
+            return;
+        };
+        let mut reply: Option<UserReply> = None;
+        let mut remember: Option<String> = None;
+
+        egui::Frame::group(ui.style())
+            .fill(ui.visuals().faint_bg_color)
+            .stroke(egui::Stroke::new(1.5, ui.visuals().warn_fg_color))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                match &req.prompt {
+                    UserPrompt::Approve {
+                        action,
+                        detail,
+                        remember_key,
+                    } => {
+                        ui.strong(format!("Claude wants to: {action}"));
+                        ui.add(egui::Label::new(egui::RichText::new(detail).monospace()).wrap());
+                        ui.checkbox(
+                            &mut self.remember_choice,
+                            "Always allow this exact command this session",
+                        );
+                        ui.horizontal(|ui| {
+                            if ui.button("Allow").clicked() {
+                                reply = Some(UserReply::Approved(true));
+                                if self.remember_choice {
+                                    remember = Some(remember_key.clone());
+                                }
+                            }
+                            if ui.button("Deny").clicked() {
+                                reply = Some(UserReply::Approved(false));
+                            }
+                        });
+                    }
+                    UserPrompt::Ask { question, options } => {
+                        ui.strong("Claude asks:");
+                        ui.label(question);
+                        ui.horizontal_wrapped(|ui| {
+                            for opt in options {
+                                if ui.button(opt).clicked() {
+                                    reply = Some(UserReply::Answer(opt.clone()));
+                                }
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            let r = ui.add(
+                                egui::TextEdit::singleline(&mut self.answer_draft)
+                                    .hint_text("or type an answer")
+                                    .desired_width(ui.available_width() - 80.0),
+                            );
+                            let enter =
+                                r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if (ui.button("Answer").clicked() || enter)
+                                && !self.answer_draft.trim().is_empty()
+                            {
+                                reply =
+                                    Some(UserReply::Answer(self.answer_draft.trim().to_owned()));
+                            }
+                        });
+                    }
+                }
+            });
+
+        if let Some(reply) = reply {
+            if let Some(key) = remember {
+                self.always_allow.insert(key);
+            }
+            let note = match (&req.prompt, &reply) {
+                (UserPrompt::Approve { detail, .. }, UserReply::Approved(true)) => {
+                    format!("Allowed: {detail}")
+                }
+                (UserPrompt::Approve { detail, .. }, _) => format!("Denied: {detail}"),
+                (UserPrompt::Ask { .. }, UserReply::Answer(a)) => format!("You answered: {a}"),
+                _ => String::new(),
+            };
+            if let Some(req) = self.pending_request.take() {
+                req.reply(reply);
+            }
+            self.entries.push(Entry::Info(note));
         }
     }
 
@@ -152,6 +277,7 @@ impl ChatPanel {
         let mut actions = ChatActions::default();
         // Temporarily take the receiver out of `self` so we can call other
         // `&mut self` methods inside the loop without a double borrow.
+        self.poll_requests();
         let Some(mut rx) = self.rx.take() else {
             return actions;
         };
@@ -163,6 +289,8 @@ impl ChatPanel {
                     actions.changes = changes;
                     actions.active = Some(active);
                     self.busy = false;
+                    self.interact_rx = None;
+                    self.pending_request = None;
                     finished = true;
                     break;
                 }
@@ -292,6 +420,8 @@ impl ChatPanel {
 
         let (tx, rx) = mpsc::unbounded_channel::<UiEvent>();
         self.rx = Some(rx);
+        let (interact_tx, interact_rx) = interact::channel();
+        self.interact_rx = Some(interact_rx);
 
         let config = AgentConfig {
             system: Some(system_prompt(agent)),
@@ -303,7 +433,8 @@ impl ChatPanel {
             agent.doc_path.clone(),
             &agent.doc_text,
             agent.caret.clone(),
-        );
+        )
+        .with_interact(interact_tx);
         let ctx = ctx.clone();
 
         // The whole agent run happens inside this task. `move` hands ownership
@@ -349,6 +480,7 @@ impl ChatPanel {
             .resizable(false)
             .show(ui, |ui| {
                 ui.add_space(4.0);
+                self.request_card(ui);
                 let edit = egui::TextEdit::multiline(&mut self.input)
                     .hint_text("Ask Claude about this document… (Ctrl+Enter to send)")
                     .desired_rows(3)
@@ -446,9 +578,15 @@ impl ChatPanel {
                     .id_salt(("tool", i))
                     .show(ui, |ui| {
                         if let Some((out, _)) = result {
+                            let max = if matches!(name.as_str(), "run_command" | "get_diagnostics")
+                            {
+                                8000
+                            } else {
+                                2000
+                            };
                             ui.add(
                                 egui::Label::new(
-                                    egui::RichText::new(truncate(out, 2000)).monospace().small(),
+                                    egui::RichText::new(truncate(out, max)).monospace().small(),
                                 )
                                 .wrap(),
                             );
@@ -502,7 +640,11 @@ fn system_prompt(agent: &AgentContext) -> String {
          list_files and read_file let you look around the workspace without \
          changing the active document. get_selection returns what the user has \
          highlighted and insert_at_cursor adds text at their cursor; use them \
-         when the user says 'this' or 'here'. open_file makes another workspace file \
+         when the user says 'this' or 'here'. run_command runs a shell command \
+         after the user approves it; get_diagnostics compile-checks the project \
+         (call it after code changes in a Cargo or TypeScript project); ask_user \
+         pauses to ask the user when something is genuinely ambiguous. \
+         open_file makes another workspace file \
          the active document and switches the editor to it; use it whenever the \
          user names a file other than `{title}`, and pass create: true for a file \
          that should be new.\n\n\
@@ -535,6 +677,11 @@ fn summarize_tool_input(name: &str, input: &serde_json::Value) -> String {
         }
         "open_file" | "read_file" => input["path"].as_str().unwrap_or("").to_owned(),
         "search_files" => format!("/{}/", input["pattern"].as_str().unwrap_or("")),
+        "run_command" => {
+            let c = input["command"].as_str().unwrap_or("");
+            truncate(c, 60)
+        }
+        "ask_user" => truncate(input["question"].as_str().unwrap_or(""), 60),
         "insert_at_cursor" => {
             let n = input["text"]
                 .as_str()

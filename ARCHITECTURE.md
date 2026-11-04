@@ -125,6 +125,28 @@ the trait in `doc_tools.rs` as `WorkspaceTools`, which exposes six tools:
 | `open_file` | workspace | make another file the active snapshot |
 | `get_selection` | editor | what the user highlighted, with line numbers |
 | `insert_at_cursor` | editor snapshot | add text at the user's cursor |
+| `run_command` | shell | `sh -c` in the workspace root; **approval required** |
+| `get_diagnostics` | shell | `cargo check` / `tsc` parsed to file:line; **approval required** |
+| `ask_user` | user | pause with a question and optional answers |
+
+### Approvals and questions mid-run
+
+`ToolExecutor::execute` is `async`. A tool that needs the user sends a
+`UserRequest` (`kognit-ai/src/interact.rs`) down a channel and awaits a
+one-shot reply. The chat panel drains that channel each frame, shows a card
+(Allow/Deny, or the question with option buttons and a text field), and
+replies when clicked. Nothing blocks: the tokio worker is free while the
+card sits there, and the agent loop simply has not received the tool result
+yet. "Always allow this exact command this session" is a `HashSet<String>`
+of command strings in the chat panel; matching requests are answered
+without a card.
+
+Commands run through `shell::run_shell`: `sh -c "( cmd ) 2>&1"` so output
+order is preserved, `current_dir` = workspace root, `env_clear` then only
+variables whose names contain none of KEY/TOKEN/SECRET/PASSWORD/ANTHROPIC
+are copied back, a timeout that kills the child, and head+tail truncation
+of long output. `get_diagnostics` is `run_shell` plus two regexes for the
+cargo short format and tsc's `file(line,col)` format.
 
 The editor reads the cursor and selection back out of egui's text widget
 state each frame (`EditorPane::caret`). At send time they travel in

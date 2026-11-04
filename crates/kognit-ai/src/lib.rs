@@ -8,18 +8,21 @@
 //! - [`agent`]     - the tool loop: call model -> run tools -> call model again...
 //! - [`tools`]     - the [`ToolExecutor`] trait the app implements to expose editor
 //!   operations (read document, edit document) to the model.
+//! - [`interact`]  - mid-run questions to the user (approvals, clarifications).
 //!
 //! Design rule: this crate never touches the GUI. It reports progress through
 //! a channel of [`AgentEvent`]s and the GUI decides how to draw them.
 
 pub mod agent;
 pub mod anthropic;
+pub mod interact;
 pub mod provider;
 pub mod tools;
 pub mod types;
 
 pub use agent::{run_agent, AgentConfig, AgentEvent};
 pub use anthropic::{AnthropicConfig, AnthropicProvider};
+pub use interact::{InteractReceiver, InteractSender, UserPrompt, UserReply, UserRequest};
 pub use provider::{Provider, StreamEvent};
 pub use tools::{require_str, ToolExecutor, ToolOutcome};
 pub use types::{ContentBlock, Message, Role, StopReason, ToolSpec};

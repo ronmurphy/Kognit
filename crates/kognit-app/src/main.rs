@@ -10,6 +10,7 @@ mod editor;
 mod file_tree;
 mod fonts;
 mod review;
+mod shell;
 mod workspace;
 
 use std::path::PathBuf;

@@ -13,10 +13,15 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use async_trait::async_trait;
+use kognit_ai::interact::{self, InteractSender, UserPrompt, UserReply};
 use kognit_ai::{require_str, ToolExecutor, ToolOutcome, ToolSpec};
 use kognit_core::{Document, Edit};
 use serde_json::{json, Value};
+
+use crate::shell::{detect_checker, parse_diagnostics, run_shell};
 
 use crate::workspace::{
     display_rel, list_files, read_text_file, resolve_path, search_files, MAX_HITS_PER_FILE,
@@ -70,7 +75,14 @@ pub struct WorkspaceTools {
     /// one with a meaningful cursor.
     editor_key: DocKey,
     caret: CaretInfo,
+    /// Channel to the GUI for approvals and questions. `None` (tests) means
+    /// every approval is denied.
+    interact: Option<InteractSender>,
 }
+
+const DEFAULT_COMMAND_TIMEOUT: u64 = 120;
+const MAX_COMMAND_TIMEOUT: u64 = 600;
+const MAX_DIAGNOSTICS: usize = 60;
 
 impl WorkspaceTools {
     /// `editor_path`/`editor_text` describe the document open in the editor.
@@ -95,6 +107,20 @@ impl WorkspaceTools {
             order: vec![editor_path.clone()],
             editor_key: editor_path,
             caret,
+            interact: None,
+        }
+    }
+
+    /// Connect the GUI channel used for approvals and questions.
+    pub fn with_interact(mut self, tx: InteractSender) -> Self {
+        self.interact = Some(tx);
+        self
+    }
+
+    async fn approved(&self, action: &str, detail: &str) -> bool {
+        match &self.interact {
+            Some(tx) => interact::approve(tx, action, detail, detail).await,
+            None => false,
         }
     }
 
@@ -380,6 +406,113 @@ impl WorkspaceTools {
     }
 }
 
+impl WorkspaceTools {
+    async fn run_command(&mut self, input: &Value) -> ToolOutcome {
+        let command = match require_str(input, "command") {
+            Ok(s) => s.trim().to_owned(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        if command.is_empty() {
+            return ToolOutcome::Err("command is empty".into());
+        }
+        let root = match self.root() {
+            Ok(r) => r.to_path_buf(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let secs = input
+            .get("timeout_secs")
+            .and_then(Value::as_u64)
+            .unwrap_or(DEFAULT_COMMAND_TIMEOUT)
+            .clamp(1, MAX_COMMAND_TIMEOUT);
+
+        if !self.approved("Run command", &command).await {
+            return ToolOutcome::Err(
+                "The user did not allow this command. Ask them, or try another approach.".into(),
+            );
+        }
+        match run_shell(&root, &command, Duration::from_secs(secs)).await {
+            Ok(r) => {
+                let status = match (r.timed_out, r.exit_code) {
+                    (true, _) => "timed out".to_owned(),
+                    (false, Some(c)) => format!("exit code {c}"),
+                    (false, None) => "killed by signal".to_owned(),
+                };
+                ToolOutcome::Ok(format!("$ {command}\n[{status}]\n{}", r.output))
+            }
+            Err(e) => ToolOutcome::Err(e),
+        }
+    }
+
+    async fn get_diagnostics(&mut self) -> ToolOutcome {
+        let root = match self.root() {
+            Ok(r) => r.to_path_buf(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let Some((kind, command)) = detect_checker(&root) else {
+            return ToolOutcome::Err(
+                "No supported project found (looked for Cargo.toml or tsconfig.json). \
+                 Use run_command with the project's own checker."
+                    .into(),
+            );
+        };
+        if !self.approved("Check the project", &command).await {
+            return ToolOutcome::Err("The user did not allow running the checker.".into());
+        }
+        let result =
+            match run_shell(&root, &command, Duration::from_secs(MAX_COMMAND_TIMEOUT)).await {
+                Ok(r) => r,
+                Err(e) => return ToolOutcome::Err(e),
+            };
+        let diags = parse_diagnostics(&result.output);
+        let errors = diags.iter().filter(|d| d.level == "error").count();
+        let warnings = diags.len() - errors;
+        if diags.is_empty() {
+            return ToolOutcome::Ok(match result.exit_code {
+                Some(0) => format!("{kind}: no errors or warnings."),
+                _ => format!(
+                    "{kind} exited with {:?} but produced no parseable diagnostics. Raw output:\n{}",
+                    result.exit_code, result.output
+                ),
+            });
+        }
+        let mut lines = vec![format!("{kind}: {errors} error(s), {warnings} warning(s)")];
+        for d in diags.iter().take(MAX_DIAGNOSTICS) {
+            lines.push(format!(
+                "{}:{}:{}: {}: {}",
+                d.file, d.line, d.col, d.level, d.message
+            ));
+        }
+        if diags.len() > MAX_DIAGNOSTICS {
+            lines.push(format!("... {} more", diags.len() - MAX_DIAGNOSTICS));
+        }
+        ToolOutcome::Ok(lines.join("\n"))
+    }
+
+    async fn ask_user(&self, input: &Value) -> ToolOutcome {
+        let question = match require_str(input, "question") {
+            Ok(s) => s.to_owned(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let options: Vec<String> = input
+            .get("options")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let Some(tx) = &self.interact else {
+            return ToolOutcome::Err("no user available to answer".into());
+        };
+        match interact::request(tx, UserPrompt::Ask { question, options }).await {
+            Some(UserReply::Answer(a)) => ToolOutcome::Ok(format!("The user answered: {a}")),
+            _ => ToolOutcome::Err("The user did not answer.".into()),
+        }
+    }
+}
+
+#[async_trait]
 impl ToolExecutor for WorkspaceTools {
     fn specs(&self) -> Vec<ToolSpec> {
         vec![
@@ -503,10 +636,49 @@ impl ToolExecutor for WorkspaceTools {
                     "additionalProperties": false
                 }),
             ),
+            ToolSpec::new(
+                "run_command",
+                "Run a shell command in the workspace folder and return its output and \
+                 exit code. The user must approve each command before it runs, so keep \
+                 commands purposeful (build, test, list, grep). Never use it to read or \
+                 send secrets. Prefer get_diagnostics for compile errors.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "description": "The command line, run with sh -c in the workspace root." },
+                        "timeout_secs": { "type": "integer", "description": "Default 120, max 600." }
+                    },
+                    "required": ["command"],
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
+                "get_diagnostics",
+                "Compile-check the project and return errors and warnings as \
+                 file:line:col: level: message. Detects Cargo (cargo check) or \
+                 TypeScript (tsc) projects. Call it after making code changes to \
+                 confirm they compile, and when the user asks to fix the build.",
+                json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+            ),
+            ToolSpec::new(
+                "ask_user",
+                "Pause and ask the user a question when the request is ambiguous or a \
+                 decision is theirs to make. Offer short options when there are natural \
+                 choices. Do not use it for routine edits; just make those.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "question": { "type": "string" },
+                        "options": { "type": "array", "items": { "type": "string" }, "description": "Optional suggested answers." }
+                    },
+                    "required": ["question"],
+                    "additionalProperties": false
+                }),
+            ),
         ]
     }
 
-    fn execute(&mut self, name: &str, input: &Value) -> ToolOutcome {
+    async fn execute(&mut self, name: &str, input: &Value) -> ToolOutcome {
         match name {
             "read_document" => self.read_document(),
             "edit_document" => self.edit_document(input),
@@ -517,6 +689,9 @@ impl ToolExecutor for WorkspaceTools {
             "search_files" => self.search_files(input),
             "get_selection" => self.get_selection(),
             "insert_at_cursor" => self.insert_at_cursor(input),
+            "run_command" => self.run_command(input).await,
+            "get_diagnostics" => self.get_diagnostics().await,
+            "ask_user" => self.ask_user(input).await,
             other => ToolOutcome::Err(format!("unknown tool `{other}`")),
         }
     }
@@ -545,15 +720,17 @@ mod tests {
             .as_nanos()
     }
 
-    #[test]
-    fn edits_apply_to_snapshot_and_are_reported() {
+    #[tokio::test]
+    async fn edits_apply_to_snapshot_and_are_reported() {
         let mut t = WorkspaceTools::new(None, None, "fn main() {}\n", CaretInfo::default());
-        let out = t.execute(
-            "edit_document",
-            &json!({"old_text": "{}", "new_text": "{ println!(\"hi\"); }"}),
-        );
+        let out = t
+            .execute(
+                "edit_document",
+                &json!({"old_text": "{}", "new_text": "{ println!(\"hi\"); }"}),
+            )
+            .await;
         assert!(matches!(out, ToolOutcome::Ok(_)));
-        let ToolOutcome::Ok(s) = t.execute("read_document", &json!({})) else {
+        let ToolOutcome::Ok(s) = t.execute("read_document", &json!({})).await else {
             panic!()
         };
         assert!(s.contains("println!"));
@@ -564,27 +741,32 @@ mod tests {
         assert!(changes[0].after.contains("println!"));
     }
 
-    #[test]
-    fn ambiguous_edit_is_an_error_and_not_a_change() {
+    #[tokio::test]
+    async fn ambiguous_edit_is_an_error_and_not_a_change() {
         let mut t = WorkspaceTools::new(None, None, "a\na\n", CaretInfo::default());
-        let out = t.execute("edit_document", &json!({"old_text": "a", "new_text": "b"}));
+        let out = t
+            .execute("edit_document", &json!({"old_text": "a", "new_text": "b"}))
+            .await;
         assert!(matches!(out, ToolOutcome::Err(_)));
         assert!(t.into_changes().0.is_empty());
     }
 
-    #[test]
-    fn open_file_switches_the_active_document() {
+    #[tokio::test]
+    async fn open_file_switches_the_active_document() {
         let ws = temp_ws();
         let mut t = WorkspaceTools::new(Some(ws.clone()), None, "", CaretInfo::default());
         // Editing the untitled buffer first.
-        t.execute("write_document", &json!({"content": "scratch\n"}));
+        t.execute("write_document", &json!({"content": "scratch\n"}))
+            .await;
         // Switch to README and edit it.
-        let out = t.execute("open_file", &json!({"path": "README.md"}));
+        let out = t.execute("open_file", &json!({"path": "README.md"})).await;
         assert!(matches!(out, ToolOutcome::Ok(_)), "{out:?}");
-        let out = t.execute(
-            "edit_document",
-            &json!({"old_text": "# Title", "new_text": "# New Title"}),
-        );
+        let out = t
+            .execute(
+                "edit_document",
+                &json!({"old_text": "# Title", "new_text": "# New Title"}),
+            )
+            .await;
         assert!(matches!(out, ToolOutcome::Ok(_)), "{out:?}");
 
         let (changes, active) = t.into_changes();
@@ -605,23 +787,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&ws);
     }
 
-    #[test]
-    fn open_file_refuses_escapes_and_missing_files() {
+    #[tokio::test]
+    async fn open_file_refuses_escapes_and_missing_files() {
         let ws = temp_ws();
         let mut t = WorkspaceTools::new(Some(ws.clone()), None, "", CaretInfo::default());
         assert!(matches!(
-            t.execute("open_file", &json!({"path": "../x"})),
+            t.execute("open_file", &json!({"path": "../x"})).await,
             ToolOutcome::Err(_)
         ));
         assert!(matches!(
-            t.execute("open_file", &json!({"path": "new.md"})),
+            t.execute("open_file", &json!({"path": "new.md"})).await,
             ToolOutcome::Err(_)
         ));
         assert!(matches!(
-            t.execute("open_file", &json!({"path": "new.md", "create": true})),
+            t.execute("open_file", &json!({"path": "new.md", "create": true}))
+                .await,
             ToolOutcome::Ok(_)
         ));
-        t.execute("write_document", &json!({"content": "fresh\n"}));
+        t.execute("write_document", &json!({"content": "fresh\n"}))
+            .await;
         let (changes, _) = t.into_changes();
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].before, "");
@@ -629,8 +813,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&ws);
     }
 
-    #[test]
-    fn search_sees_unsaved_edits_of_open_documents() {
+    #[tokio::test]
+    async fn search_sees_unsaved_edits_of_open_documents() {
         let ws = temp_ws();
         let readme = ws.join("README.md");
         let mut t = WorkspaceTools::new(
@@ -639,19 +823,23 @@ mod tests {
             "# Title\n\nbody with NEEDLE\n",
             CaretInfo::default(),
         );
-        let ToolOutcome::Ok(out) = t.execute("search_files", &json!({"pattern": "NEEDLE"})) else {
+        let ToolOutcome::Ok(out) = t
+            .execute("search_files", &json!({"pattern": "NEEDLE"}))
+            .await
+        else {
             panic!()
         };
         assert!(out.contains("README.md:3:"), "{out}");
-        let ToolOutcome::Ok(out) = t.execute("search_files", &json!({"pattern": "zzz"})) else {
+        let ToolOutcome::Ok(out) = t.execute("search_files", &json!({"pattern": "zzz"})).await
+        else {
             panic!()
         };
         assert_eq!(out, "No matches.");
         let _ = std::fs::remove_dir_all(&ws);
     }
 
-    #[test]
-    fn selection_and_insert_at_cursor() {
+    #[tokio::test]
+    async fn selection_and_insert_at_cursor() {
         let caret = CaretInfo {
             cursor: 4,
             cursor_line: 1,
@@ -664,18 +852,61 @@ mod tests {
             }),
         };
         let mut t = WorkspaceTools::new(None, None, "abcd\nefgh\n", caret);
-        let ToolOutcome::Ok(out) = t.execute("get_selection", &json!({})) else {
+        let ToolOutcome::Ok(out) = t.execute("get_selection", &json!({})).await else {
             panic!()
         };
         assert!(out.contains("lines 1-1") && out.contains("abcd"), "{out}");
 
-        t.execute("insert_at_cursor", &json!({"text": "XY"}));
-        t.execute("insert_at_cursor", &json!({"text": "Z"}));
+        t.execute("insert_at_cursor", &json!({"text": "XY"})).await;
+        t.execute("insert_at_cursor", &json!({"text": "Z"})).await;
         let (changes, _) = t.into_changes();
         assert_eq!(
             changes[0].after, "abcdXYZ\nefgh\n",
             "second insert follows the first"
         );
+    }
+
+    #[tokio::test]
+    async fn run_command_without_a_gui_is_denied() {
+        let ws = temp_ws();
+        let mut t = WorkspaceTools::new(Some(ws.clone()), None, "", CaretInfo::default());
+        let out = t
+            .execute("run_command", &json!({"command": "echo hi"}))
+            .await;
+        assert!(
+            matches!(out, ToolOutcome::Err(ref e) if e.contains("did not allow")),
+            "{out:?}"
+        );
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[tokio::test]
+    async fn run_command_runs_when_approved() {
+        let ws = temp_ws();
+        let (tx, mut rx) = interact::channel();
+        let mut t =
+            WorkspaceTools::new(Some(ws.clone()), None, "", CaretInfo::default()).with_interact(tx);
+        // Play the GUI: approve whatever arrives.
+        let approver = tokio::spawn(async move {
+            if let Some(req) = rx.recv().await {
+                assert!(
+                    matches!(req.prompt, UserPrompt::Approve { ref detail, .. } if detail == "echo hi")
+                );
+                req.reply(UserReply::Approved(true));
+            }
+        });
+        let out = t
+            .execute("run_command", &json!({"command": "echo hi"}))
+            .await;
+        approver.await.unwrap();
+        let ToolOutcome::Ok(out) = out else {
+            panic!("{out:?}")
+        };
+        assert!(
+            out.contains("[exit code 0]") && out.contains("hi\n"),
+            "{out}"
+        );
+        let _ = std::fs::remove_dir_all(&ws);
     }
 
     #[test]

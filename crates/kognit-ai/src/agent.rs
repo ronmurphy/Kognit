@@ -193,7 +193,7 @@ async fn run_inner(
             let outcome = if input.get(INVALID_JSON_KEY).is_some() {
                 ToolOutcome::Err(input.to_string())
             } else {
-                executor.execute(name, input)
+                executor.execute(name, input).await
             };
 
             let (content, is_error) = match outcome {
@@ -254,6 +254,7 @@ mod tests {
     }
 
     struct Echo;
+    #[async_trait]
     impl ToolExecutor for Echo {
         fn specs(&self) -> Vec<ToolSpec> {
             vec![ToolSpec::new(
@@ -262,7 +263,7 @@ mod tests {
                 serde_json::json!({"type":"object"}),
             )]
         }
-        fn execute(&mut self, _name: &str, input: &Value) -> ToolOutcome {
+        async fn execute(&mut self, _name: &str, input: &Value) -> ToolOutcome {
             ToolOutcome::Ok(format!("echo:{}", input["s"].as_str().unwrap_or("")))
         }
     }

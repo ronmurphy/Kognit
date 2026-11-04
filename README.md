@@ -20,6 +20,11 @@ layer can be understood on its own.
 - Select text and ask about it: the selection goes along with your message
   (toggle under the chat box), and Claude can also ask for it with
   `get_selection` or add text at your cursor with `insert_at_cursor`.
+- Let Claude run commands and check the build. `run_command` and
+  `get_diagnostics` (cargo check or tsc, parsed into file:line errors) each
+  show an approval card with the exact command; nothing runs until you click
+  Allow. Secrets are stripped from the command's environment. `ask_user` lets
+  Claude pause and ask you a question instead of guessing.
 - Review Claude's changes as a diff before they land: accept or reject each
   hunk, then apply. Applied changes are one undo step. When several files
   changed, they are reviewed one at a time. (Reviews can be turned off in

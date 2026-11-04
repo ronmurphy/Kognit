@@ -9,7 +9,24 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-05
 
-### Search tool and selection awareness - commit: pending
+### Commands with approval, diagnostics, ask_user - commit: pending
+- `ToolExecutor::execute` is now `async`, so a tool can wait on a subprocess
+  or on the user without blocking the runtime.
+- `kognit-ai/src/interact.rs`: request/reply channel for mid-run questions
+  (approvals and clarifications). The chat panel shows a card with
+  Allow/Deny or answer options; "Always allow this exact command this
+  session" remembers approvals per command string.
+- `run_command`: approval-gated `sh -c` in the workspace root, timeout
+  (default 120s, max 600s), output head+tail capped, secrets stripped from
+  the child's environment (`shell::is_secret_name`).
+- `get_diagnostics`: runs `cargo check --message-format=short` or
+  `npx tsc --noEmit --pretty false` (auto-detected, approval-gated) and
+  returns `file:line:col: level: message` lines.
+- `ask_user`: the model can pause and ask a question with optional options.
+- Files: `crates/kognit-ai/src/{tools,interact,agent}.rs`,
+  `crates/kognit-app/src/{shell,doc_tools,chat}.rs`.
+
+### Search tool and selection awareness - commit 12391db
 - `search_files` tool: regex search across the workspace (optional glob and
   case-insensitivity), results as `path:line: text`, capped per file and in
   total. Open documents are searched from their in-memory snapshot.
