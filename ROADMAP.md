@@ -21,7 +21,18 @@ history. See `ARCHITECTURE.md` for how things are built.
   menu entry in the editor would be a nice shortcut.
 - ~~**Workspace instructions.**~~ done, with prompt caching on the system prompt.
 - **Cost meter.** Session totals of tokens and dollars, priced per model.
-- **Saved conversations** per workspace under `.kognit/`, resumable later.
+- **Saved conversations** per workspace under `.kognit/chats/`, with a
+  picker to reopen one and continue it. For the API backend the message
+  history is replayed; for ACP a new session is started with a summary of
+  the old one (ACP session resume where the agent supports it). *(requested)*
+- **Edit menu and editor basics.** Cut/copy/paste/undo/redo already work via
+  the usual keys inside the text widget, but there is no Edit menu, no
+  select-all, find, go-to-line, or right-click menu. Add them, and expose
+  the same operations to the AI where useful. *(requested)*
+- **Built-in terminal (optional).** A real terminal pane (PTY) at the bottom:
+  for the user, for `run_command` output, and as the ACP `terminal/*`
+  capability so agents like Claude Code can run commands through Kognit
+  with the output visible. *(requested)*
 - **Image attachments** in chat (paste a screenshot, ask about it).
 - **Git awareness in the UI.** Modified markers in the file tree (the model
   side is done).
@@ -94,7 +105,8 @@ the same rules:
 
 ## Editor and UI
 
-- Tabs / MDI (milestone 5).
+- Tabs / MDI (milestone 5). *(requested; also removes the save prompt
+  between multi-file reviews.)*
 - Better text view: line numbers, current-line highlight, bracket matching,
   soft wrap toggle, minimap maybe. Eventually the rope-backed view.
 - Split view: edit and preview side by side for Markdown.
