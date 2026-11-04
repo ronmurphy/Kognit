@@ -30,8 +30,15 @@ export ANTHROPIC_API_KEY=sk-ant-...
 cargo run --release -p kognit-app -- /path/to/a/folder
 ```
 
-Or put the key in **File ▸ Settings** instead of the environment. Settings are
-saved to `~/.config/kognit/config.toml` on Linux.
+Kognit looks for the key in this order, so pick whichever is convenient:
+
+1. The **File ▸ Settings** window (saved to `~/.config/kognit/config.toml`).
+2. The `ANTHROPIC_API_KEY` environment variable.
+3. A `key.txt` file in the directory you launch Kognit from (the repo root
+   when using `cargo run`). It is in `.gitignore`.
+4. `~/.config/kognit/key.txt`.
+
+The key file is just the key on one line.
 
 On Linux, the native file dialogs use the XDG desktop portal, which every
 modern desktop (KDE, GNOME, etc.) provides.

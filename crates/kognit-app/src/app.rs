@@ -206,45 +206,63 @@ impl KognitApp {
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
-                egui::Grid::new("settings_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                    ui.label("API key");
-                    ui.add(egui::TextEdit::singleline(&mut self.settings.api_key).password(true).desired_width(300.0));
-                    ui.end_row();
+                egui::Grid::new("settings_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("API key");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.settings.api_key)
+                                .password(true)
+                                .desired_width(300.0),
+                        );
+                        ui.end_row();
 
-                    ui.label("");
-                    ui.weak(format!(
-                        "Currently using: {}. Leave blank to use the ANTHROPIC_API_KEY env var. Stored in plain text.",
+                        ui.label("");
+                        ui.weak(format!(
+                        "Currently using: {}. Leave blank to use ANTHROPIC_API_KEY, ./key.txt, \
+                         or ~/.config/kognit/key.txt. Stored in plain text.",
                         self.settings.api_key_source()
                     ));
-                    ui.end_row();
+                        ui.end_row();
 
-                    ui.label("Model");
-                    ui.text_edit_singleline(&mut self.settings.model);
-                    ui.end_row();
+                        ui.label("Model");
+                        ui.text_edit_singleline(&mut self.settings.model);
+                        ui.end_row();
 
-                    ui.label("Effort");
-                    egui::ComboBox::from_id_salt("effort")
-                        .selected_text(&self.settings.effort)
-                        .show_ui(ui, |ui| {
-                            for e in ["low", "medium", "high", "xhigh", "max"] {
-                                ui.selectable_value(&mut self.settings.effort, e.to_owned(), e);
-                            }
-                        });
-                    ui.end_row();
+                        ui.label("Effort");
+                        egui::ComboBox::from_id_salt("effort")
+                            .selected_text(&self.settings.effort)
+                            .show_ui(ui, |ui| {
+                                for e in ["low", "medium", "high", "xhigh", "max"] {
+                                    ui.selectable_value(&mut self.settings.effort, e.to_owned(), e);
+                                }
+                            });
+                        ui.end_row();
 
-                    ui.label("Show thinking");
-                    ui.checkbox(&mut self.settings.show_thinking, "summaries of the model's reasoning");
-                    ui.end_row();
+                        ui.label("Show thinking");
+                        ui.checkbox(
+                            &mut self.settings.show_thinking,
+                            "summaries of the model's reasoning",
+                        );
+                        ui.end_row();
 
-                    ui.label("Refusal fallback");
-                    ui.checkbox(&mut self.settings.refusal_fallback, "retry on another model if declined")
+                        ui.label("Refusal fallback");
+                        ui.checkbox(
+                            &mut self.settings.refusal_fallback,
+                            "retry on another model if declined",
+                        )
                         .on_hover_text("Sends the server-side-fallback beta header.");
-                    ui.end_row();
+                        ui.end_row();
 
-                    ui.label("Max output tokens");
-                    ui.add(egui::DragValue::new(&mut self.settings.max_tokens).range(1024..=128_000).speed(500));
-                    ui.end_row();
-                });
+                        ui.label("Max output tokens");
+                        ui.add(
+                            egui::DragValue::new(&mut self.settings.max_tokens)
+                                .range(1024..=128_000)
+                                .speed(500),
+                        );
+                        ui.end_row();
+                    });
                 ui.add_space(8.0);
                 if let Some(p) = Settings::path() {
                     ui.weak(format!("Saved to {}", p.display()));

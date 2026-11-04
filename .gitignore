@@ -3,5 +3,9 @@
 *.pdb
 .vscode/
 .idea/
-# Never commit API keys. The app reads ANTHROPIC_API_KEY or ~/.config/kognit/config.toml
+
+# API keys. Never commit these. Kognit reads the key from (in order):
+# Settings window, ANTHROPIC_API_KEY, ./key.txt, ~/.config/kognit/key.txt
+key.txt
+*.key
 .env

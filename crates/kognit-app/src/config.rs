@@ -1,7 +1,7 @@
 //! User settings, persisted as TOML in the platform config directory
 //! (`~/.config/kognit/config.toml` on Linux).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -60,24 +60,49 @@ impl Settings {
         Ok(())
     }
 
-    /// The key to actually use: settings first, then the environment.
-    pub fn effective_api_key(&self) -> Option<String> {
+    /// The key to actually use, and where it came from. Checked in order:
+    /// 1. the Settings window (this config file)
+    /// 2. the `ANTHROPIC_API_KEY` environment variable
+    /// 3. `key.txt` in the current working directory
+    /// 4. `key.txt` next to this config file (`~/.config/kognit/key.txt`)
+    ///
+    /// The key files hold just the key, on one line. They are listed in the
+    /// repo's `.gitignore` so they can't be committed by accident.
+    pub fn resolve_api_key(&self) -> Option<(String, &'static str)> {
         if !self.api_key.trim().is_empty() {
-            return Some(self.api_key.trim().to_owned());
+            return Some((self.api_key.trim().to_owned(), "Settings"));
         }
-        std::env::var("ANTHROPIC_API_KEY")
+        if let Some(k) = std::env::var("ANTHROPIC_API_KEY")
             .ok()
             .filter(|k| !k.trim().is_empty())
+        {
+            return Some((k.trim().to_owned(), "ANTHROPIC_API_KEY"));
+        }
+        for (path, label) in Self::key_file_candidates() {
+            if let Some(k) = read_key_file(&path) {
+                return Some((k, label));
+            }
+        }
+        None
+    }
+
+    pub fn effective_api_key(&self) -> Option<String> {
+        self.resolve_api_key().map(|(k, _)| k)
     }
 
     pub fn api_key_source(&self) -> &'static str {
-        if !self.api_key.trim().is_empty() {
-            "config file"
-        } else if std::env::var("ANTHROPIC_API_KEY").is_ok() {
-            "ANTHROPIC_API_KEY"
-        } else {
-            "none"
+        self.resolve_api_key().map(|(_, s)| s).unwrap_or("none")
+    }
+
+    fn key_file_candidates() -> Vec<(PathBuf, &'static str)> {
+        let mut out = Vec::new();
+        if let Ok(cwd) = std::env::current_dir() {
+            out.push((cwd.join("key.txt"), "./key.txt"));
         }
+        if let Some(cfg) = Self::path().and_then(|p| p.parent().map(Path::to_path_buf)) {
+            out.push((cfg.join("key.txt"), "~/.config/kognit/key.txt"));
+        }
+        out
     }
 
     pub fn anthropic_config(&self) -> Option<kognit_ai::AnthropicConfig> {
@@ -89,5 +114,60 @@ impl Settings {
         cfg.refusal_fallback = self.refusal_fallback;
         cfg.max_tokens = self.max_tokens;
         Some(cfg)
+    }
+}
+
+/// Read a key file: first non-empty line, trimmed. Tolerates a trailing
+/// newline, Windows line endings, and an `export ANTHROPIC_API_KEY=` prefix
+/// in case the file was pasted from a shell snippet.
+fn read_key_file(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))?;
+    let line = line
+        .strip_prefix("export ")
+        .unwrap_or(line)
+        .strip_prefix("ANTHROPIC_API_KEY=")
+        .unwrap_or(line)
+        .trim_matches(|c| c == '"' || c == '\'');
+    if line.is_empty() {
+        None
+    } else {
+        Some(line.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str, contents: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("kognit-test-{}-{name}", std::process::id()));
+        std::fs::write(&p, contents).unwrap();
+        p
+    }
+
+    #[test]
+    fn reads_plain_key_with_trailing_newline() {
+        let p = tmp("plain", "sk-ant-abc123\n");
+        assert_eq!(read_key_file(&p).as_deref(), Some("sk-ant-abc123"));
+    }
+
+    #[test]
+    fn tolerates_export_line_and_comments() {
+        let p = tmp(
+            "export",
+            "# my key\r\nexport ANTHROPIC_API_KEY=\"sk-ant-xyz\"\r\n",
+        );
+        assert_eq!(read_key_file(&p).as_deref(), Some("sk-ant-xyz"));
+    }
+
+    #[test]
+    fn empty_file_is_none() {
+        let p = tmp("empty", "\n\n");
+        assert_eq!(read_key_file(&p), None);
+        assert_eq!(read_key_file(Path::new("/definitely/not/here.txt")), None);
     }
 }
