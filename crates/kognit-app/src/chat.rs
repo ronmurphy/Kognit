@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 
 use std::path::PathBuf;
 
-use crate::doc_tools::{DocKey, FileChange, WorkspaceTools};
+use crate::doc_tools::{CaretInfo, DocKey, FileChange, WorkspaceTools};
 
 /// Everything the background task can tell the UI.
 pub enum UiEvent {
@@ -36,6 +36,8 @@ pub struct AgentContext {
     pub doc_text: String,
     pub doc_title: String,
     pub show_thinking: bool,
+    /// Cursor and selection in the editor at send time.
+    pub caret: CaretInfo,
 }
 
 // This `From` impl is what lets `run_agent` send straight into our channel.
@@ -85,6 +87,8 @@ pub struct ChatPanel {
     /// Something the model needs to know before the next turn, e.g. that the
     /// user rejected some of its edits. Prepended to the next prompt.
     pending_note: Option<String>,
+    /// Send the editor selection along with the prompt (when there is one).
+    attach_selection: bool,
 }
 
 impl ChatPanel {
@@ -101,6 +105,7 @@ impl ChatPanel {
             last_usage: None,
             show_thinking: true,
             pending_note: None,
+            attach_selection: true,
         }
     }
 
@@ -262,12 +267,26 @@ impl ChatPanel {
         };
         self.show_thinking = agent.show_thinking;
         self.entries.push(Entry::User(prompt.clone()));
-        // The note is for the model, not the transcript, so it only goes
-        // into the API message.
-        let api_prompt = match self.pending_note.take() {
-            Some(note) => format!("{note}\n\n{prompt}"),
-            None => prompt,
-        };
+        // Extra context goes only into the API message, not the transcript:
+        // the pending note (if any) and the selection (if attached).
+        let mut api_prompt = String::new();
+        if let Some(note) = self.pending_note.take() {
+            api_prompt.push_str(&note);
+            api_prompt.push_str("\n\n");
+        }
+        if self.attach_selection {
+            if let Some(sel) = &agent.caret.selection {
+                api_prompt.push_str(&format!(
+                    "[Selected text in `{}`, lines {}-{}:]\n```\n{}\n```\n\n",
+                    agent.doc_title, sel.start_line, sel.end_line, sel.text
+                ));
+                self.entries.push(Entry::Info(format!(
+                    "Attached selection: {} lines {}-{}.",
+                    agent.doc_title, sel.start_line, sel.end_line
+                )));
+            }
+        }
+        api_prompt.push_str(&prompt);
         self.history.push(Message::user_text(api_prompt));
         self.busy = true;
 
@@ -283,6 +302,7 @@ impl ChatPanel {
             agent.workspace_root.clone(),
             agent.doc_path.clone(),
             &agent.doc_text,
+            agent.caret.clone(),
         );
         let ctx = ctx.clone();
 
@@ -344,6 +364,16 @@ impl ChatPanel {
                             egui::Button::new("Send"),
                         )
                         .clicked();
+                    if let Some(sel) = &agent.caret.selection {
+                        ui.checkbox(
+                            &mut self.attach_selection,
+                            format!(
+                                "Attach selection (lines {}-{})",
+                                sel.start_line, sel.end_line
+                            ),
+                        )
+                        .on_hover_text("Send the highlighted text along with your message.");
+                    }
                     if self.busy {
                         ui.spinner();
                         ui.weak("working…");
@@ -468,8 +498,11 @@ fn system_prompt(agent: &AgentContext) -> String {
          Tools: read_document, edit_document (preferred: small, exact, unique \
          replacements) and write_document (whole-file replacement, only for new or \
          tiny documents or a requested full rewrite) act on the active document. \
+         search_files (regex, fast, use it before reading whole files), \
          list_files and read_file let you look around the workspace without \
-         changing the active document. open_file makes another workspace file \
+         changing the active document. get_selection returns what the user has \
+         highlighted and insert_at_cursor adds text at their cursor; use them \
+         when the user says 'this' or 'here'. open_file makes another workspace file \
          the active document and switches the editor to it; use it whenever the \
          user names a file other than `{title}`, and pass create: true for a file \
          that should be new.\n\n\
@@ -501,6 +534,14 @@ fn summarize_tool_input(name: &str, input: &serde_json::Value) -> String {
             format!("({n} lines)")
         }
         "open_file" | "read_file" => input["path"].as_str().unwrap_or("").to_owned(),
+        "search_files" => format!("/{}/", input["pattern"].as_str().unwrap_or("")),
+        "insert_at_cursor" => {
+            let n = input["text"]
+                .as_str()
+                .map(|s| s.chars().count())
+                .unwrap_or(0);
+            format!("({n} chars)")
+        }
         "list_files" => input["directory"].as_str().unwrap_or("").to_owned(),
         _ => String::new(),
     }

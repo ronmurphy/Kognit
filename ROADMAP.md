@@ -18,8 +18,8 @@ history. See `ARCHITECTURE.md` for how things are built.
 
 - **Model switcher** in the chat header, fed live from the Models API, with
   effort next to it. Per-conversation choice.
-- **Selection to chat.** Select text, right-click "Ask Claude about this" or
-  "Edit this". The selection and its line range go in with the prompt.
+- ~~**Selection to chat.**~~ done (toggle under the chat box). A right-click
+  menu entry in the editor would be a nice shortcut.
 - **Workspace instructions.** Read `KOGNIT.md` (or `CLAUDE.md`) from the
   folder root into the system prompt. Add prompt caching once the prompt grows.
 - **Cost meter.** Session totals of tokens and dollars, priced per model.
@@ -45,11 +45,9 @@ the same rules:
 
 ### Looking around
 
-- `search_files` - regex search across the workspace with optional glob
-  filter, returns `path:line: text`, capped. Stops the model reading whole
-  files to find one function. *(first to build)*
-- `get_selection` / `get_cursor_context` - what the user is looking at right
-  now: file, selection, a few lines around the cursor.
+- ~~`search_files`~~ done.
+- ~~`get_selection`~~ done; `get_cursor_context` (a few lines around the
+  cursor) could follow.
 - `list_symbols` - functions, types, headings in a file. Tree-sitter can do
   this cheaply; a language server does it better later.
 - `read_image` - look at a PNG/JPEG/SVG in the workspace (the model is
@@ -62,8 +60,7 @@ the same rules:
 
 - `create_file`, `rename_file`, `delete_file` - the last two approval-gated.
   (`open_file` with `create: true` already covers plain creation.)
-- `insert_at_cursor` - put text where the user is, rather than searching for
-  an anchor. Pairs with selection-to-chat.
+- ~~`insert_at_cursor`~~ done.
 - `format_document` - run the project formatter (rustfmt, prettier) and show
   the result as a review hunk like any other edit.
 - `apply_patch` - accept a unified diff for larger multi-hunk edits in one

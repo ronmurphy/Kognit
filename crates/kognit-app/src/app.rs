@@ -16,7 +16,7 @@ use kognit_core::{Decision, DiffReview, Document, Edit};
 
 use crate::chat::{AgentContext, ChatPanel};
 use crate::config::Settings;
-use crate::doc_tools::{DocKey, FileChange};
+use crate::doc_tools::{CaretInfo, DocKey, FileChange, SelectionInfo};
 use crate::editor::EditorPane;
 use crate::file_tree::FileTree;
 use crate::review::{review_ui, ReviewAction};
@@ -141,12 +141,29 @@ impl KognitApp {
     }
 
     fn agent_context(&self) -> AgentContext {
+        let caret = self.editor.caret;
+        let selection = caret.selection.and_then(|(start, end)| {
+            let text = self.editor.selected_text()?;
+            Some(SelectionInfo {
+                start,
+                end,
+                start_line: self.editor.line_of(start),
+                // `end` is one past the last selected char; look at the char before it.
+                end_line: self.editor.line_of(end.saturating_sub(1).max(start)),
+                text,
+            })
+        });
         AgentContext {
             workspace_root: self.files.root().map(PathBuf::from),
             doc_path: self.current_doc_key(),
             doc_text: self.editor.doc.text().to_owned(),
             doc_title: self.editor.doc.title(),
             show_thinking: self.settings.show_thinking,
+            caret: CaretInfo {
+                cursor: caret.cursor,
+                cursor_line: self.editor.line_of(caret.cursor),
+                selection,
+            },
         }
     }
 

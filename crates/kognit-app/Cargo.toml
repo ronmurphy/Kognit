@@ -31,3 +31,5 @@ rfd = { version = "0.17", default-features = false, features = ["xdg-portal", "p
 # Where to put config.toml on each OS.
 dirs = "7"
 toml = "0.9"
+# Regular expressions for the search_files tool.
+regex = "1"

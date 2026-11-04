@@ -15,6 +15,17 @@ pub enum ViewMode {
     Preview,
 }
 
+/// Where the user is in the document, in char indices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Caret {
+    pub cursor: usize,
+    /// `Some((start, end))` with `start < end` when text is highlighted.
+    pub selection: Option<(usize, usize)>,
+}
+
+/// Stable widget id so we can read the text widget's state back each frame.
+const EDITOR_ID: &str = "kognit_main_editor";
+
 pub struct EditorPane {
     pub doc: Document,
     /// Mirror of `doc.text()` that egui's TextEdit can mutate directly.
@@ -24,6 +35,8 @@ pub struct EditorPane {
     last_change: Option<Instant>,
     md_cache: CommonMarkCache,
     pub status: String,
+    /// Cursor and selection as of the last frame.
+    pub caret: Caret,
 }
 
 impl EditorPane {
@@ -35,13 +48,32 @@ impl EditorPane {
             last_change: None,
             md_cache: CommonMarkCache::default(),
             status: String::new(),
+            caret: Caret::default(),
         }
+    }
+
+    /// The highlighted text, if any.
+    pub fn selected_text(&self) -> Option<String> {
+        let (a, b) = self.caret.selection?;
+        Some(self.doc.text().chars().skip(a).take(b - a).collect())
+    }
+
+    /// 1-based line number of a char index.
+    pub fn line_of(&self, char_idx: usize) -> usize {
+        1 + self
+            .doc
+            .text()
+            .chars()
+            .take(char_idx)
+            .filter(|&c| c == '\n')
+            .count()
     }
 
     pub fn set_document(&mut self, doc: Document) {
         self.text = doc.text().to_owned();
         self.mode = ViewMode::Edit;
         self.doc = doc;
+        self.caret = Caret::default();
     }
 
     /// Call after anything changes `doc` from outside the text widget
@@ -144,9 +176,12 @@ impl EditorPane {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                // One fixed id for the whole app (there is only one editor).
+                let id = egui::Id::unique(EDITOR_ID);
                 let response = ui.add_sized(
                     ui.available_size(),
                     egui::TextEdit::multiline(&mut self.text)
+                        .id(id)
                         .code_editor()
                         .interactive(!read_only)
                         .desired_width(f32::INFINITY)
@@ -156,6 +191,24 @@ impl EditorPane {
                 if response.changed() {
                     self.doc.set_text(&self.text);
                     self.last_change = Some(Instant::now());
+                }
+
+                // Read the cursor/selection back out of the widget's state.
+                // egui keeps it even when the widget loses focus, so a
+                // selection survives clicking into the chat box.
+                if let Some(state) = egui::TextEdit::load_state(ui.ctx(), id) {
+                    if let Some(range) = state.cursor.char_range() {
+                        // egui wraps char positions in a `CharIndex` newtype;
+                        // `.into()` unwraps it to a plain usize.
+                        let a: usize = range.primary.index.into();
+                        let b: usize = range.secondary.index.into();
+                        let len = self.doc.char_len();
+                        let (a, b) = (a.min(len), b.min(len));
+                        self.caret = Caret {
+                            cursor: a,
+                            selection: (a != b).then(|| (a.min(b), a.max(b))),
+                        };
+                    }
                 }
 
                 // Close the undo group when typing pauses or focus leaves.

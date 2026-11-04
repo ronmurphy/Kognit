@@ -15,5 +15,7 @@
   Sans Symbols 2 are embedded, so Unicode symbols and Nerd Font icons are safe
   in labels.
 - Docs: `README.md` (user-facing), `ARCHITECTURE.md` (design and reasoning),
-  `ROADMAP.md` (milestones, ideas, AI tool backlog). Update them when
+  `ROADMAP.md` (milestones, ideas, AI tool backlog), `CHANGELOG.md` (one
+  entry per feature commit, naming the commit hash; the newest entry says
+  `commit: pending` and the next commit fills it in). Update them when
   behaviour changes; add new tool ideas to the roadmap's backlog.

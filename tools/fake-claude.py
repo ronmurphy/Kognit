@@ -110,8 +110,15 @@ class Handler(BaseHTTPRequestHandler):
                            {"old_text": "```\n", "new_text": "```\n\n_Reviewed by fake Claude._\n"})
         else:
             self.tool_call(1, "toolu_fake1", "write_document", {"content": "Hello from fake Claude.\n"})
+        index = 3
+        if "search_files" in tools:
+            self.tool_call(index, "toolu_fake_search", "search_files", {"pattern": "fn main", "glob": "*.rs"})
+            index += 1
+        if "get_selection" in tools:
+            self.tool_call(index, "toolu_fake_sel", "get_selection", {})
+            index += 1
         if "open_file" in tools:
-            self.tool_call(3, "toolu_fake3", "open_file", {"path": "main.rs"})
+            self.tool_call(index, "toolu_fake3", "open_file", {"path": "main.rs"})
         self.end_turn("tool_use")
 
     def turn_edit_other(self):

@@ -18,10 +18,33 @@ use kognit_ai::{require_str, ToolExecutor, ToolOutcome, ToolSpec};
 use kognit_core::{Document, Edit};
 use serde_json::{json, Value};
 
-use crate::workspace::{display_rel, list_files, read_text_file, resolve_path};
+use crate::workspace::{
+    display_rel, list_files, read_text_file, resolve_path, search_files, MAX_HITS_PER_FILE,
+    MAX_SEARCH_HITS,
+};
 
 /// `None` means the untitled buffer.
 pub type DocKey = Option<PathBuf>;
+
+/// What the user has highlighted in the editor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectionInfo {
+    /// Char range, `start < end`.
+    pub start: usize,
+    pub end: usize,
+    /// 1-based line numbers.
+    pub start_line: usize,
+    pub end_line: usize,
+    pub text: String,
+}
+
+/// Cursor position and selection in the editor's document at send time.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CaretInfo {
+    pub cursor: usize,
+    pub cursor_line: usize,
+    pub selection: Option<SelectionInfo>,
+}
 
 /// A document the model changed, for the GUI to diff and review.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,11 +66,20 @@ pub struct WorkspaceTools {
     /// Documents in the order the model touched them, so review order is
     /// predictable (the editor's document comes first).
     order: Vec<DocKey>,
+    /// The document that was in the editor when the run started; the only
+    /// one with a meaningful cursor.
+    editor_key: DocKey,
+    caret: CaretInfo,
 }
 
 impl WorkspaceTools {
-    /// `editor_doc` is the text and path of the document open in the editor.
-    pub fn new(root: Option<PathBuf>, editor_path: DocKey, editor_text: &str) -> Self {
+    /// `editor_path`/`editor_text` describe the document open in the editor.
+    pub fn new(
+        root: Option<PathBuf>,
+        editor_path: DocKey,
+        editor_text: &str,
+        caret: CaretInfo,
+    ) -> Self {
         let mut docs = HashMap::new();
         docs.insert(
             editor_path.clone(),
@@ -60,7 +92,9 @@ impl WorkspaceTools {
             root,
             docs,
             active: editor_path.clone(),
-            order: vec![editor_path],
+            order: vec![editor_path.clone()],
+            editor_key: editor_path,
+            caret,
         }
     }
 
@@ -254,6 +288,98 @@ impl WorkspaceTools {
     }
 }
 
+impl WorkspaceTools {
+    fn search_files(&self, input: &Value) -> ToolOutcome {
+        let pattern = match require_str(input, "pattern") {
+            Ok(s) => s,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let root = match self.root() {
+            Ok(r) => r,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let glob = input.get("glob").and_then(Value::as_str);
+        let ci = input
+            .get("case_insensitive")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        // Open documents are searched from memory so unsaved edits count.
+        let override_text = |p: &Path| {
+            self.docs
+                .get(&Some(p.to_path_buf()))
+                .map(|wd| wd.doc.text().to_owned())
+        };
+        match search_files(root, pattern, glob, ci, &override_text) {
+            Ok((hits, _)) if hits.is_empty() => ToolOutcome::Ok("No matches.".into()),
+            Ok((hits, truncated)) => {
+                let mut out: Vec<String> = hits
+                    .iter()
+                    .map(|h| format!("{}:{}: {}", h.path, h.line, h.text))
+                    .collect();
+                if truncated {
+                    out.push(format!(
+                        "... (capped at {MAX_HITS_PER_FILE} per file / {MAX_SEARCH_HITS} total; \
+                         narrow the pattern or add a glob)"
+                    ));
+                }
+                ToolOutcome::Ok(out.join("\n"))
+            }
+            Err(e) => ToolOutcome::Err(e),
+        }
+    }
+
+    fn get_selection(&self) -> ToolOutcome {
+        let title = match (&self.editor_key, &self.root) {
+            (Some(p), Some(root)) => display_rel(root, p),
+            (Some(p), None) => p.display().to_string(),
+            (None, _) => "untitled".to_owned(),
+        };
+        match &self.caret.selection {
+            Some(sel) => ToolOutcome::Ok(format!(
+                "Selected in {title}, lines {}-{} (chars {}..{}):\n-----\n{}",
+                sel.start_line, sel.end_line, sel.start, sel.end, sel.text
+            )),
+            None => ToolOutcome::Ok(format!(
+                "Nothing is selected. The cursor is at line {} of {title}.",
+                self.caret.cursor_line
+            )),
+        }
+    }
+
+    fn insert_at_cursor(&mut self, input: &Value) -> ToolOutcome {
+        let text = match require_str(input, "text") {
+            Ok(s) => s.to_owned(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        if self.active != self.editor_key {
+            return ToolOutcome::Err(
+                "The cursor is in the editor's original document, but the active document \
+                 is a different file. Use edit_document, or open_file the original first."
+                    .into(),
+            );
+        }
+        let at = self.caret.cursor;
+        let wd = self.active_doc();
+        if at > wd.doc.char_len() {
+            return ToolOutcome::Err(
+                "The cursor position is no longer valid after earlier edits; use edit_document."
+                    .into(),
+            );
+        }
+        if let Err(e) = wd.doc.apply(&Edit::insert(at, text.clone())) {
+            return ToolOutcome::Err(e.to_string());
+        }
+        // Keep the cursor after what we just inserted, so a second insert
+        // continues rather than going in front of the first.
+        self.caret.cursor += text.chars().count();
+        ToolOutcome::Ok(format!(
+            "Inserted {} chars at the cursor (line {}).",
+            text.chars().count(),
+            self.caret.cursor_line
+        ))
+    }
+}
+
 impl ToolExecutor for WorkspaceTools {
     fn specs(&self) -> Vec<ToolSpec> {
         vec![
@@ -338,6 +464,45 @@ impl ToolExecutor for WorkspaceTools {
                     "additionalProperties": false
                 }),
             ),
+            ToolSpec::new(
+                "search_files",
+                "Search file contents across the workspace with a regular expression. \
+                 Returns `path:line: text` lines. Use this to find where something is \
+                 defined or used before reading whole files. Open documents are searched \
+                 with their unsaved edits.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "pattern": { "type": "string", "description": "Rust-flavoured regex, e.g. fn\\s+main or TODO" },
+                        "glob": { "type": "string", "description": "Optional file filter like *.rs or src/**/*.md" },
+                        "case_insensitive": { "type": "boolean", "description": "Default false." }
+                    },
+                    "required": ["pattern"],
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
+                "get_selection",
+                "Return the text the user currently has highlighted in the editor, with \
+                 its file and line numbers, or the cursor line if nothing is selected. \
+                 Call this when the user says 'this', 'here', 'the selected code' or \
+                 similar.",
+                json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+            ),
+            ToolSpec::new(
+                "insert_at_cursor",
+                "Insert text at the user's cursor position in the editor's document. Use \
+                 it when the user asks to add something 'here'. For changes elsewhere \
+                 use edit_document.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "text": { "type": "string", "description": "Text to insert, including any newlines." }
+                    },
+                    "required": ["text"],
+                    "additionalProperties": false
+                }),
+            ),
         ]
     }
 
@@ -349,6 +514,9 @@ impl ToolExecutor for WorkspaceTools {
             "list_files" => self.list_files(input),
             "read_file" => self.read_file(input),
             "open_file" => self.open_file(input),
+            "search_files" => self.search_files(input),
+            "get_selection" => self.get_selection(),
+            "insert_at_cursor" => self.insert_at_cursor(input),
             other => ToolOutcome::Err(format!("unknown tool `{other}`")),
         }
     }
@@ -379,7 +547,7 @@ mod tests {
 
     #[test]
     fn edits_apply_to_snapshot_and_are_reported() {
-        let mut t = WorkspaceTools::new(None, None, "fn main() {}\n");
+        let mut t = WorkspaceTools::new(None, None, "fn main() {}\n", CaretInfo::default());
         let out = t.execute(
             "edit_document",
             &json!({"old_text": "{}", "new_text": "{ println!(\"hi\"); }"}),
@@ -398,7 +566,7 @@ mod tests {
 
     #[test]
     fn ambiguous_edit_is_an_error_and_not_a_change() {
-        let mut t = WorkspaceTools::new(None, None, "a\na\n");
+        let mut t = WorkspaceTools::new(None, None, "a\na\n", CaretInfo::default());
         let out = t.execute("edit_document", &json!({"old_text": "a", "new_text": "b"}));
         assert!(matches!(out, ToolOutcome::Err(_)));
         assert!(t.into_changes().0.is_empty());
@@ -407,7 +575,7 @@ mod tests {
     #[test]
     fn open_file_switches_the_active_document() {
         let ws = temp_ws();
-        let mut t = WorkspaceTools::new(Some(ws.clone()), None, "");
+        let mut t = WorkspaceTools::new(Some(ws.clone()), None, "", CaretInfo::default());
         // Editing the untitled buffer first.
         t.execute("write_document", &json!({"content": "scratch\n"}));
         // Switch to README and edit it.
@@ -440,7 +608,7 @@ mod tests {
     #[test]
     fn open_file_refuses_escapes_and_missing_files() {
         let ws = temp_ws();
-        let mut t = WorkspaceTools::new(Some(ws.clone()), None, "");
+        let mut t = WorkspaceTools::new(Some(ws.clone()), None, "", CaretInfo::default());
         assert!(matches!(
             t.execute("open_file", &json!({"path": "../x"})),
             ToolOutcome::Err(_)
@@ -462,8 +630,57 @@ mod tests {
     }
 
     #[test]
+    fn search_sees_unsaved_edits_of_open_documents() {
+        let ws = temp_ws();
+        let readme = ws.join("README.md");
+        let mut t = WorkspaceTools::new(
+            Some(ws.clone()),
+            Some(readme.clone()),
+            "# Title\n\nbody with NEEDLE\n",
+            CaretInfo::default(),
+        );
+        let ToolOutcome::Ok(out) = t.execute("search_files", &json!({"pattern": "NEEDLE"})) else {
+            panic!()
+        };
+        assert!(out.contains("README.md:3:"), "{out}");
+        let ToolOutcome::Ok(out) = t.execute("search_files", &json!({"pattern": "zzz"})) else {
+            panic!()
+        };
+        assert_eq!(out, "No matches.");
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn selection_and_insert_at_cursor() {
+        let caret = CaretInfo {
+            cursor: 4,
+            cursor_line: 1,
+            selection: Some(SelectionInfo {
+                start: 0,
+                end: 4,
+                start_line: 1,
+                end_line: 1,
+                text: "abcd".into(),
+            }),
+        };
+        let mut t = WorkspaceTools::new(None, None, "abcd\nefgh\n", caret);
+        let ToolOutcome::Ok(out) = t.execute("get_selection", &json!({})) else {
+            panic!()
+        };
+        assert!(out.contains("lines 1-1") && out.contains("abcd"), "{out}");
+
+        t.execute("insert_at_cursor", &json!({"text": "XY"}));
+        t.execute("insert_at_cursor", &json!({"text": "Z"}));
+        let (changes, _) = t.into_changes();
+        assert_eq!(
+            changes[0].after, "abcdXYZ\nefgh\n",
+            "second insert follows the first"
+        );
+    }
+
+    #[test]
     fn list_and_read_without_a_root_explain_why() {
-        let t = WorkspaceTools::new(None, None, "");
+        let t = WorkspaceTools::new(None, None, "", CaretInfo::default());
         let ToolOutcome::Err(e) = t.list_files(&json!({})) else {
             panic!()
         };

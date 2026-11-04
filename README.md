@@ -14,9 +14,12 @@ layer can be understood on its own.
 - Preview Markdown, including images referenced relative to the file.
 - Chat with Claude about the open document. Replies stream in as they are written.
 - Let Claude edit the document through tools (`read_document`, `edit_document`,
-  `write_document`), and work across the workspace with `list_files`,
-  `read_file`, and `open_file`. Ask about any file by name; Claude will find
-  it, switch the editor to it, and edit it there.
+  `write_document`), and work across the workspace with `search_files`,
+  `list_files`, `read_file`, and `open_file`. Ask about any file by name;
+  Claude will find it, switch the editor to it, and edit it there.
+- Select text and ask about it: the selection goes along with your message
+  (toggle under the chat box), and Claude can also ask for it with
+  `get_selection` or add text at your cursor with `insert_at_cursor`.
 - Review Claude's changes as a diff before they land: accept or reject each
   hunk, then apply. Applied changes are one undo step. When several files
   changed, they are reviewed one at a time. (Reviews can be turned off in

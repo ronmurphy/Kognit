@@ -120,8 +120,16 @@ the trait in `doc_tools.rs` as `WorkspaceTools`, which exposes six tools:
 | `edit_document` | active snapshot | replace one unique occurrence |
 | `write_document` | active snapshot | replace everything (new/tiny files) |
 | `list_files` | workspace | discover files (noise dirs skipped) |
+| `search_files` | workspace | regex search, `path:line: text`, capped; open docs searched from memory |
 | `read_file` | workspace | look at a file without switching |
 | `open_file` | workspace | make another file the active snapshot |
+| `get_selection` | editor | what the user highlighted, with line numbers |
+| `insert_at_cursor` | editor snapshot | add text at the user's cursor |
+
+The editor reads the cursor and selection back out of egui's text widget
+state each frame (`EditorPane::caret`). At send time they travel in
+`AgentContext`; with "Attach selection" on, the highlighted text is also
+prepended to the user's message with its file and line range.
 
 Paths from the model go through `workspace::resolve_path`, which rejects
 absolute paths and `..`, so a prompt-injected path cannot leave the folder.

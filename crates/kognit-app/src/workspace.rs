@@ -47,6 +47,141 @@ pub fn display_rel(root: &Path, path: &Path) -> String {
         .replace('\\', "/")
 }
 
+/// Every file under `root` (recursively), skipping hidden entries and the
+/// noise directories. Unsorted, uncapped: callers decide what to do with it.
+pub fn walk_files(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    walk_paths(root, &mut out);
+    out
+}
+
+fn walk_paths(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = entries.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            if !SKIP_DIRS.contains(&name.as_str()) {
+                walk_paths(&path, out);
+            }
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+/// One line that matched a search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchHit {
+    /// Workspace-relative path with forward slashes.
+    pub path: String,
+    /// 1-based line number.
+    pub line: usize,
+    pub text: String,
+}
+
+pub const MAX_SEARCH_HITS: usize = 60;
+pub const MAX_HITS_PER_FILE: usize = 10;
+
+/// Regex search across the workspace. `override_text` supplies in-memory
+/// text for files that are open (so unsaved edits are searched, not the disk
+/// copy). `glob` is a simple filename filter like `*.rs` or `src/**/*.md`.
+///
+/// Returns the hits and whether the caps cut the list short.
+pub fn search_files(
+    root: &Path,
+    pattern: &str,
+    glob: Option<&str>,
+    case_insensitive: bool,
+    override_text: &dyn Fn(&Path) -> Option<String>,
+) -> Result<(Vec<SearchHit>, bool), String> {
+    let re = regex::RegexBuilder::new(pattern)
+        .case_insensitive(case_insensitive)
+        .build()
+        .map_err(|e| format!("bad regex: {e}"))?;
+    let glob_re = glob.map(glob_to_regex).transpose()?;
+
+    let mut hits = Vec::new();
+    let mut truncated = false;
+    'files: for path in walk_files(root) {
+        let rel = display_rel(root, &path);
+        if let Some(g) = &glob_re {
+            if !g.is_match(&rel) {
+                continue;
+            }
+        }
+        // Prefer the editor's copy; otherwise read from disk, skipping files
+        // that are too big or not text.
+        let text = match override_text(&path) {
+            Some(t) => t,
+            None => match read_text_file(&path) {
+                Ok(t) => t,
+                Err(_) => continue,
+            },
+        };
+        let mut in_file = 0;
+        for (i, line) in text.lines().enumerate() {
+            if re.is_match(line) {
+                if hits.len() >= MAX_SEARCH_HITS {
+                    truncated = true;
+                    break 'files;
+                }
+                hits.push(SearchHit {
+                    path: rel.clone(),
+                    line: i + 1,
+                    text: line.trim_end().chars().take(200).collect(),
+                });
+                in_file += 1;
+                if in_file >= MAX_HITS_PER_FILE {
+                    truncated = true;
+                    break;
+                }
+            }
+        }
+    }
+    Ok((hits, truncated))
+}
+
+/// Turn a shell-style glob into a regex over forward-slash paths.
+/// `*` matches within one path segment, `**` matches across segments,
+/// `?` matches one character. A glob without a slash matches the file name
+/// anywhere in the tree (so `*.rs` means "any Rust file").
+fn glob_to_regex(glob: &str) -> Result<regex::Regex, String> {
+    let mut re = String::from("^");
+    if !glob.contains('/') {
+        re.push_str("(?:.*/)?");
+    }
+    let chars: Vec<char> = glob.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '*' if i + 1 < chars.len() && chars[i + 1] == '*' => {
+                re.push_str(".*");
+                i += 2;
+                // Swallow a following slash so `**/x` also matches `x`.
+                if i < chars.len() && chars[i] == '/' {
+                    re.push_str("/?");
+                    i += 1;
+                }
+                continue;
+            }
+            '*' => re.push_str("[^/]*"),
+            '?' => re.push_str("[^/]"),
+            c => re.push_str(&regex::escape(&c.to_string())),
+        }
+        i += 1;
+    }
+    re.push('$');
+    regex::Regex::new(&re).map_err(|e| format!("bad glob: {e}"))
+}
+
 /// Recursively list files under `root/subdir`, skipping the usual noise
 /// directories and hidden entries. Sorted, capped at `MAX_LIST_ENTRIES`.
 pub fn list_files(root: &Path, subdir: Option<&str>) -> Result<Vec<String>, String> {
@@ -169,6 +304,43 @@ mod tests {
         assert_eq!(read_text_file(&dir.join("README.md")).unwrap(), "# hi");
         std::fs::write(dir.join("bin.dat"), [0u8, 1, 2]).unwrap();
         assert!(read_text_file(&dir.join("bin.dat")).is_err());
+
+        // search_files: disk text, glob filter, and an in-memory override.
+        let none = |_: &Path| None;
+        let (hits, truncated) = search_files(&dir, "fn main", None, false, &none).unwrap();
+        assert!(!truncated);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].path, "src/main.rs");
+        assert_eq!(hits[0].line, 1);
+
+        let (hits, _) = search_files(&dir, "hi|main", Some("*.md"), false, &none).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].path, "README.md");
+
+        let (hits, _) = search_files(&dir, "FN MAIN", None, true, &none).unwrap();
+        assert_eq!(hits.len(), 1, "case-insensitive");
+
+        let readme = dir.join("README.md");
+        let over = move |p: &Path| (p == readme).then(|| "unsaved text here\n".to_owned());
+        let (hits, _) = search_files(&dir, "unsaved", None, false, &over).unwrap();
+        assert_eq!(hits.len(), 1, "open documents are searched from memory");
+
+        assert!(
+            search_files(&dir, "(", None, false, &none).is_err(),
+            "bad regex is an error"
+        );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn globs() {
+        let m = |g: &str, p: &str| glob_to_regex(g).unwrap().is_match(p);
+        assert!(m("*.rs", "src/main.rs"));
+        assert!(m("*.rs", "main.rs"));
+        assert!(!m("*.rs", "src/main.rs.bak"));
+        assert!(m("src/**/*.md", "src/a/b/c.md"));
+        assert!(m("src/**/*.md", "src/c.md"));
+        assert!(!m("src/*.md", "src/a/c.md"));
+        assert!(m("README.??", "README.md"));
     }
 }

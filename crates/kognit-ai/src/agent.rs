@@ -189,6 +189,7 @@ async fn run_inner(
                 input: input.clone(),
             });
 
+            tracing::debug!(tool = name, %input, "tool call");
             let outcome = if input.get(INVALID_JSON_KEY).is_some() {
                 ToolOutcome::Err(input.to_string())
             } else {
@@ -199,6 +200,9 @@ async fn run_inner(
                 ToolOutcome::Ok(s) => (s, false),
                 ToolOutcome::Err(s) => (s, true),
             };
+            // Log a bounded preview; tool output can be a whole file.
+            let preview: String = content.chars().take(400).collect();
+            tracing::debug!(tool = name, is_error, %preview, "tool result");
             emit(AgentEvent::ToolResult {
                 id: id.to_owned(),
                 name: name.to_owned(),
