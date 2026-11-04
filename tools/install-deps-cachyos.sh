@@ -5,6 +5,7 @@
 #
 #   ./tools/install-deps-cachyos.sh              # toolchain + build/runtime libs
 #   ./tools/install-deps-cachyos.sh --dev        # also rust-analyzer, clippy, rustfmt, mold
+#   ./tools/install-deps-cachyos.sh --acp        # also Node.js, Claude Code and the ACP adapter
 #   ./tools/install-deps-cachyos.sh --rustup-sh  # use the rustup.rs installer instead of pacman's rustup
 #
 # Safe to re-run: pacman skips packages that are already installed and
@@ -13,13 +14,15 @@
 set -euo pipefail
 
 WITH_DEV=0
+WITH_ACP=0
 USE_RUSTUP_SH=0
 for arg in "$@"; do
     case "$arg" in
         --dev) WITH_DEV=1 ;;
+        --acp) WITH_ACP=1 ;;
         --rustup-sh) USE_RUSTUP_SH=1 ;;
         -h|--help)
-            sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *) echo "unknown option: $arg (try --help)" >&2; exit 2 ;;
@@ -83,6 +86,11 @@ if [[ $WITH_DEV -eq 1 ]]; then
     PKGS+=(mold)   # fast linker; see the note at the end
 fi
 
+if [[ $WITH_ACP -eq 1 ]]; then
+    # The Claude Code ACP adapter and Claude Code itself are npm packages.
+    PKGS+=(nodejs npm)
+fi
+
 info "Installing packages with pacman: ${PKGS[*]}"
 $SUDO pacman -S --needed --noconfirm "${PKGS[@]}"
 
@@ -115,7 +123,21 @@ fi
 info "Ensuring rustup components: ${COMPONENTS[*]}"
 rustup component add "${COMPONENTS[@]}"
 
-# --- 3. Summary ------------------------------------------------------------
+# --- 3. ACP: Claude Code + adapter (optional) ---------------------------------
+
+if [[ $WITH_ACP -eq 1 ]]; then
+    # Global npm installs go to a user-writable prefix so no sudo is needed
+    # and the binaries land on PATH via ~/.local/bin.
+    NPM_PREFIX="$HOME/.local"
+    info "Installing Claude Code and the ACP adapter with npm (prefix $NPM_PREFIX)"
+    npm install -g --prefix "$NPM_PREFIX" @anthropic-ai/claude-code @agentclientprotocol/claude-agent-acp
+    if ! command -v claude-agent-acp >/dev/null 2>&1; then
+        warn "$NPM_PREFIX/bin is not on your PATH. Add this to your shell rc file:"
+        warn "    export PATH=\"\$HOME/.local/bin:\$PATH\""
+    fi
+fi
+
+# --- 4. Summary ------------------------------------------------------------
 
 info "Versions:"
 rustc --version
@@ -129,6 +151,17 @@ Done. Build and run Kognit with:
     cargo run --release -p kognit-app -- /path/to/a/folder
 
 MSG
+
+if [[ $WITH_ACP -eq 1 ]]; then
+    cat <<'MSG'
+ACP: log Claude Code in to your subscription once, then pick the
+"ACP agent" backend in Kognit's chat header (Settings holds the command,
+default: claude-agent-acp).
+
+    claude          # then type /login and follow the browser flow, then /exit
+
+MSG
+fi
 
 if [[ $WITH_DEV -eq 1 ]]; then
     cat <<'MSG'

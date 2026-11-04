@@ -23,6 +23,11 @@ pub struct Settings {
     pub auto_approve_tools: bool,
     /// API endpoint. Change only for a proxy or a local test server.
     pub base_url: String,
+    /// "api" = Kognit's own agent loop over the Claude API; "acp" = an
+    /// external agent over the Agent Client Protocol.
+    pub backend: String,
+    /// Command line that starts the ACP agent (parsed shell-style).
+    pub acp_command: String,
     /// Last opened folder, reopened on launch.
     pub last_workspace: Option<PathBuf>,
 }
@@ -39,6 +44,8 @@ impl Default for Settings {
             review_edits: true,
             auto_approve_tools: false,
             base_url: kognit_ai::anthropic::DEFAULT_BASE_URL.to_owned(),
+            backend: "api".to_owned(),
+            acp_command: "claude-agent-acp".to_owned(),
             last_workspace: None,
         }
     }

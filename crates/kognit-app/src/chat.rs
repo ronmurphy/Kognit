@@ -6,13 +6,15 @@
 //! - They talk through a channel. The background task sends [`UiEvent`]s; each
 //!   frame, `poll_events` drains whatever has arrived (`try_recv` never blocks).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use kognit_ai::interact::{self, InteractReceiver, UserPrompt, UserReply, UserRequest};
 use kognit_ai::{AgentConfig, AgentEvent, Message, ModelInfo, Provider, StreamEvent};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::acp::{self, AcpEvent, AcpHandle};
 
 use std::path::PathBuf;
 
@@ -31,11 +33,44 @@ pub enum UiEvent {
     },
 }
 
+/// Which engine answers the chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Backend {
+    /// Kognit's own agent loop over the Claude API (needs an API key).
+    #[default]
+    Api,
+    /// An external agent over the Agent Client Protocol (e.g. Claude Code).
+    Acp,
+}
+
+impl Backend {
+    pub fn from_setting(s: &str) -> Self {
+        if s.eq_ignore_ascii_case("acp") {
+            Backend::Acp
+        } else {
+            Backend::Api
+        }
+    }
+    pub fn as_setting(self) -> &'static str {
+        match self {
+            Backend::Api => "api",
+            Backend::Acp => "acp",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Backend::Api => "Claude API",
+            Backend::Acp => "ACP agent",
+        }
+    }
+}
+
 /// Choices offered in the chat header.
 pub struct HeaderOptions<'a> {
     pub models: &'a [ModelInfo],
     pub current_model: &'a str,
     pub current_effort: &'a str,
+    pub backend: Backend,
 }
 
 /// What the user picked in the header this frame, if anything.
@@ -43,7 +78,13 @@ pub struct HeaderOptions<'a> {
 pub struct HeaderAction {
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub backend: Option<Backend>,
 }
+
+/// A file read the ACP agent asked for; the app answers on `reply`.
+pub type AcpRead = (PathBuf, oneshot::Sender<Result<String, String>>);
+/// A file write the ACP agent asked for.
+pub type AcpWrite = (PathBuf, String, oneshot::Sender<Result<(), String>>);
 
 pub const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
@@ -95,6 +136,11 @@ pub struct ChatActions {
     pub active: Option<DocKey>,
     /// Renames, deletes and commands the run performed on disk.
     pub fs_events: Vec<FsEvent>,
+    /// ACP backend: file requests from the agent, to answer this frame.
+    pub acp_reads: Vec<AcpRead>,
+    pub acp_writes: Vec<AcpWrite>,
+    /// ACP backend: the agent finished a turn; time to review what it wrote.
+    pub acp_turn_done: bool,
 }
 
 pub struct ChatPanel {
@@ -126,6 +172,21 @@ pub struct ChatPanel {
     remember_choice: bool,
     /// Mirror of the `auto_approve_tools` setting, refreshed each frame.
     auto_approve: bool,
+    /// Which engine to use for the next prompt (mirrored from settings).
+    backend: Backend,
+    /// Command that starts the ACP agent (mirrored from settings).
+    acp_command: String,
+    /// The running ACP agent, if any, and its event stream.
+    acp: Option<AcpHandle>,
+    acp_rx: Option<mpsc::UnboundedReceiver<AcpEvent>>,
+    acp_agent_name: Option<String>,
+    acp_ready: bool,
+    /// A prompt sent before the agent finished starting up.
+    acp_queued_prompt: Option<String>,
+    /// ACP tool-call id -> index into `entries`, so updates find their row.
+    acp_tools: HashMap<String, usize>,
+    /// Sender that feeds ACP permission requests into `interact_rx`.
+    acp_interact_tx: Option<kognit_ai::InteractSender>,
 }
 
 impl ChatPanel {
@@ -149,12 +210,224 @@ impl ChatPanel {
             answer_draft: String::new(),
             remember_choice: false,
             auto_approve: false,
+            backend: Backend::Api,
+            acp_command: String::new(),
+            acp: None,
+            acp_rx: None,
+            acp_agent_name: None,
+            acp_ready: false,
+            acp_queued_prompt: None,
+            acp_tools: HashMap::new(),
+            acp_interact_tx: None,
         }
     }
 
     /// Called by the app each frame so the panel knows the current setting.
     pub fn set_auto_approve(&mut self, on: bool) {
         self.auto_approve = on;
+    }
+
+    /// Called by the app each frame. Switching away from ACP stops the agent.
+    pub fn set_backend(&mut self, backend: Backend, acp_command: &str) {
+        if backend != Backend::Acp && self.acp.is_some() {
+            self.stop_acp("Agent stopped (backend switched).");
+        }
+        if self.acp.is_some() && self.acp_command != acp_command {
+            self.stop_acp("Agent stopped (command changed).");
+        }
+        self.backend = backend;
+        self.acp_command = acp_command.to_owned();
+    }
+
+    pub fn acp_agent_name(&self) -> Option<&str> {
+        self.acp_agent_name.as_deref()
+    }
+
+    fn stop_acp(&mut self, note: &str) {
+        // Dropping the handle closes the prompt channel; the agent thread
+        // then ends the connection and the child process is shut down.
+        self.acp = None;
+        self.acp_rx = None;
+        self.acp_ready = false;
+        self.acp_agent_name = None;
+        self.acp_queued_prompt = None;
+        self.acp_tools.clear();
+        self.acp_interact_tx = None;
+        self.interact_rx = None;
+        self.pending_request = None;
+        if self.busy {
+            self.busy = false;
+        }
+        self.entries.push(Entry::Info(note.to_owned()));
+    }
+
+    /// Move any streamed-but-unfinished assistant text into a transcript
+    /// entry, so tool rows appear after the text that introduced them.
+    fn flush_streaming(&mut self) {
+        if !self.streaming_text.trim().is_empty() || !self.streaming_thinking.trim().is_empty() {
+            self.entries.push(Entry::Assistant {
+                text: std::mem::take(&mut self.streaming_text),
+                thinking: std::mem::take(&mut self.streaming_thinking),
+            });
+        }
+        self.streaming_text.clear();
+    }
+
+    /// Drain events from a running ACP agent.
+    fn poll_acp(&mut self, actions: &mut ChatActions) {
+        let Some(mut rx) = self.acp_rx.take() else {
+            return;
+        };
+        let mut keep = true;
+        while let Ok(ev) = rx.try_recv() {
+            match ev {
+                AcpEvent::Ready { agent } => {
+                    self.entries
+                        .push(Entry::Info(format!("Connected to {agent}.")));
+                    self.acp_agent_name = Some(agent);
+                    self.acp_ready = true;
+                    if let (Some(text), Some(h)) = (self.acp_queued_prompt.take(), &self.acp) {
+                        h.prompt(text);
+                    }
+                }
+                AcpEvent::Text(t) => self.streaming_text.push_str(&t),
+                AcpEvent::Thought(t) => self.streaming_thinking.push_str(&t),
+                AcpEvent::ToolCall {
+                    id,
+                    title,
+                    kind,
+                    status,
+                    detail,
+                } => {
+                    self.flush_streaming();
+                    let result = match status.as_str() {
+                        "completed" => Some((detail, false)),
+                        "failed" => Some((detail, true)),
+                        _ => None,
+                    };
+                    self.entries.push(Entry::Tool {
+                        name: title,
+                        summary: format!("[{kind}]"),
+                        result,
+                    });
+                    self.acp_tools.insert(id, self.entries.len() - 1);
+                }
+                AcpEvent::ToolUpdate {
+                    id,
+                    status,
+                    title,
+                    detail,
+                } => {
+                    if let Some(&idx) = self.acp_tools.get(&id) {
+                        if let Some(Entry::Tool { name, result, .. }) = self.entries.get_mut(idx) {
+                            if let Some(t) = title {
+                                *name = t;
+                            }
+                            match status.as_deref() {
+                                Some("completed") => {
+                                    *result = Some((detail.unwrap_or_default(), false))
+                                }
+                                Some("failed") => {
+                                    *result =
+                                        Some((detail.unwrap_or_else(|| "failed".into()), true))
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                AcpEvent::Plan(items) => {
+                    let text = items
+                        .iter()
+                        .map(|i| format!("- {i}"))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    self.entries.push(Entry::Info(format!("Plan:\n{text}")));
+                }
+                AcpEvent::ReadFile { path, reply } => actions.acp_reads.push((path, reply)),
+                AcpEvent::WriteFile {
+                    path,
+                    content,
+                    reply,
+                } => actions.acp_writes.push((path, content, reply)),
+                AcpEvent::Interact(req) => {
+                    if let Some(tx) = &self.acp_interact_tx {
+                        let _ = tx.send(req);
+                    }
+                }
+                AcpEvent::PromptDone { stop_reason } => {
+                    self.flush_streaming();
+                    if stop_reason != "endturn" {
+                        self.entries
+                            .push(Entry::Info(format!("Turn ended: {stop_reason}.")));
+                    }
+                    self.busy = false;
+                    self.pending_request = None;
+                    actions.acp_turn_done = true;
+                }
+                AcpEvent::Error(e) => {
+                    self.flush_streaming();
+                    self.entries.push(Entry::Error(e));
+                    self.busy = false;
+                    actions.acp_turn_done = true;
+                }
+                AcpEvent::Closed => {
+                    self.flush_streaming();
+                    keep = false;
+                    actions.acp_turn_done = true;
+                    break;
+                }
+            }
+        }
+        if keep {
+            self.acp_rx = Some(rx);
+        } else {
+            self.stop_acp("Agent exited.");
+        }
+    }
+
+    /// Send a prompt to the ACP agent, starting it on first use.
+    fn submit_acp(&mut self, agent: &AgentContext, prompt: String, shown: String) {
+        self.show_thinking = agent.show_thinking;
+        self.entries.push(Entry::User(shown));
+        if self.acp.is_none() {
+            if self.acp_command.trim().is_empty() {
+                self.entries
+                    .push(Entry::Error("No ACP agent command set (Settings).".into()));
+                return;
+            }
+            let cwd = agent
+                .workspace_root
+                .clone()
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_else(|| PathBuf::from("."));
+            let (tx, rx) = mpsc::unbounded_channel();
+            self.acp = Some(acp::start(&self.acp_command, cwd, tx));
+            self.acp_rx = Some(rx);
+            self.acp_ready = false;
+            let (itx, irx) = interact::channel();
+            self.acp_interact_tx = Some(itx);
+            self.interact_rx = Some(irx);
+            self.entries
+                .push(Entry::Info(format!("Starting agent: {}", self.acp_command)));
+        }
+        self.busy = true;
+        if self.acp_ready {
+            if let Some(h) = &self.acp {
+                if !h.prompt(prompt) {
+                    self.stop_acp("Agent is not running.");
+                }
+            }
+        } else {
+            self.acp_queued_prompt = Some(prompt);
+        }
+    }
+
+    /// Ask the ACP agent to stop its current turn.
+    pub fn cancel_acp(&self) {
+        if let Some(h) = &self.acp {
+            h.cancel();
+        }
     }
 
     /// Pull the next tool question off the channel, auto-answering approvals
@@ -211,7 +484,9 @@ impl ChatPanel {
                         detail,
                         remember_key,
                     } => {
-                        ui.strong(format!("Claude wants to: {action}"));
+                        // `action` names the actor: "Run command" (Claude via
+                        // the API) or "Agent: Edit notes.md" (an ACP agent).
+                        ui.strong(format!("Approval needed: {action}"));
                         ui.add(egui::Label::new(egui::RichText::new(detail).monospace()).wrap());
                         ui.checkbox(
                             &mut self.remember_choice,
@@ -308,6 +583,19 @@ impl ChatPanel {
     }
 
     pub fn clear(&mut self) {
+        if self.acp.is_some() {
+            // A new chat means a fresh agent session too.
+            self.acp = None;
+            self.acp_rx = None;
+            self.acp_ready = false;
+            self.acp_agent_name = None;
+            self.acp_queued_prompt = None;
+            self.acp_tools.clear();
+            self.acp_interact_tx = None;
+            self.interact_rx = None;
+            self.pending_request = None;
+            self.busy = false;
+        }
         self.entries.clear();
         self.history.clear();
         self.streaming_text.clear();
@@ -320,6 +608,7 @@ impl ChatPanel {
         let mut actions = ChatActions::default();
         // Temporarily take the receiver out of `self` so we can call other
         // `&mut self` methods inside the loop without a double borrow.
+        self.poll_acp(&mut actions);
         self.poll_requests();
         let Some(mut rx) = self.rx.take() else {
             return actions;
@@ -435,6 +724,25 @@ impl ChatPanel {
         if prompt.is_empty() || self.busy {
             return;
         }
+        if self.backend == Backend::Acp {
+            // Same extras as the API path: review note and selection.
+            let mut full = String::new();
+            if let Some(note) = self.pending_note.take() {
+                full.push_str(&note);
+                full.push_str("\n\n");
+            }
+            if self.attach_selection {
+                if let Some(sel) = &agent.caret.selection {
+                    full.push_str(&format!(
+                        "[Selected text in `{}`, lines {}-{}:]\n```\n{}\n```\n\n",
+                        agent.doc_title, sel.start_line, sel.end_line, sel.text
+                    ));
+                }
+            }
+            full.push_str(&prompt);
+            self.submit_acp(agent, full, prompt);
+            return;
+        }
         let Some(provider) = provider else {
             self.entries.push(Entry::Error(
                 "No API key. Set ANTHROPIC_API_KEY or add one in Settings.".into(),
@@ -522,7 +830,34 @@ impl ChatPanel {
                 {
                     self.clear();
                 }
+                if self.busy
+                    && self.backend == Backend::Acp
+                    && ui
+                        .button("Stop")
+                        .on_hover_text("Cancel the agent's current turn")
+                        .clicked()
+                {
+                    self.cancel_acp();
+                }
                 ui.add_enabled_ui(!self.busy, |ui| {
+                    // Backend picker.
+                    let mut backend = header.backend;
+                    egui::ComboBox::from_id_salt("backend_pick")
+                        .selected_text(backend.label())
+                        .width(110.0)
+                        .show_ui(ui, |ui| {
+                            for b in [Backend::Api, Backend::Acp] {
+                                ui.selectable_value(&mut backend, b, b.label());
+                            }
+                        });
+                    if backend != header.backend {
+                        action.backend = Some(backend);
+                    }
+                    if header.backend == Backend::Acp {
+                        // The agent's name is shown in the status bar; the
+                        // header is too narrow for it.
+                        return;
+                    }
                     // Effort picker.
                     let mut effort = header.current_effort.to_owned();
                     egui::ComboBox::from_id_salt("effort_pick")
@@ -562,7 +897,7 @@ impl ChatPanel {
                         action.model = Some(model);
                     }
                 });
-                if provider.is_none() {
+                if provider.is_none() && header.backend == Backend::Api {
                     ui.colored_label(ui.visuals().warn_fg_color, "no API key");
                 }
             });
@@ -899,6 +1234,7 @@ mod tests {
                 path: None,
                 before: "a".into(),
                 after: "ab".into(),
+                applied: false,
             }],
             active: None,
             fs_events: vec![],

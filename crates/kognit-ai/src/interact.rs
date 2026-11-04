@@ -41,6 +41,14 @@ pub struct UserRequest {
 }
 
 impl UserRequest {
+    /// Build a request and the receiver its answer will arrive on. For code
+    /// that wants to await the reply itself rather than go through
+    /// [`request`] (e.g. the ACP bridge, which has its own channel to the GUI).
+    pub fn new(prompt: UserPrompt) -> (Self, oneshot::Receiver<UserReply>) {
+        let (reply, rx) = oneshot::channel();
+        (Self { prompt, reply }, rx)
+    }
+
     pub fn reply(self, reply: UserReply) {
         // The tool may have been cancelled meanwhile; nothing to do then.
         let _ = self.reply.send(reply);

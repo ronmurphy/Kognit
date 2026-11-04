@@ -34,3 +34,6 @@ dirs = "7"
 toml = "0.9"
 # Regular expressions for the search_files tool.
 regex = "1"
+# Agent Client Protocol: talk to external coding agents (Claude Code via an
+# adapter, Gemini CLI, ...) as JSON-RPC subprocesses. `process` = spawning.
+agent-client-protocol = { version = "5", features = ["process"] }

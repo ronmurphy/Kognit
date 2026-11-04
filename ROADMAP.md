@@ -8,7 +8,7 @@ history. See `ARCHITECTURE.md` for how things are built.
 1. ~~Workspace, editor, Markdown preview, streaming chat, tool-based edits~~
 2. ~~Diff review: accept or reject each hunk before it lands~~
 3. ~~Workspace tools: list, read, open and create files anywhere in the folder~~
-4. Agent Client Protocol client, so external agents (Claude Code first) can drive the editor
+4. ~~Agent Client Protocol client, so external agents (Claude Code first) can drive the editor~~ (done; terminal capability and session resume still to do)
 5. Multiple open documents (tabs); also removes the save prompt between multi-file reviews
 6. Find and replace, go to line, basic editor niceties
 7. A second API provider (OpenAI-compatible endpoint, which covers Ollama and friends)

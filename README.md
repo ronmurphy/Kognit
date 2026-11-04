@@ -37,6 +37,11 @@ layer can be understood on its own.
   changed, they are reviewed one at a time. (Reviews can be turned off in
   Settings if you prefer edits to land immediately.)
 - Model and effort pickers in the chat header, fed from the live model list.
+- A second backend: any Agent Client Protocol agent, such as Claude Code
+  through its ACP adapter, running on your Claude subscription instead of API
+  credits. Kognit stays the editor and the safety layer: the agent reads and
+  writes files through Kognit, its permission requests show on the same
+  approval card, and what it wrote is reviewable hunk by hunk afterwards.
 - Autonomy is your call, in Settings and saved: "Auto-apply edits" skips the
   diff review, and "Auto-approve commands and file operations" skips the
   Allow/Deny cards. Both are off by default, and a badge shows when
@@ -76,6 +81,19 @@ JetBrains Mono Nerd Font (code and icons) and Noto Sans Symbols 2 (symbol
 fallback) are embedded in the binary, so nothing needs installing. Fonts
 dropped into `~/.config/kognit/fonts/` are added as extra fallbacks. See
 `assets/fonts/README.md`.
+
+### Using Claude Code through ACP
+
+Install Node.js, Claude Code and the adapter (on CachyOS,
+`./tools/install-deps-cachyos.sh --acp` does all three), log Claude Code in
+once with `claude` and `/login`, then pick **ACP agent** in the chat header.
+Settings holds the agent command, default `claude-agent-acp`. Any other ACP
+agent works the same way; `tools/fake-acp-agent.py` is a scripted one for
+trying the flow offline.
+
+```bash
+npm install -g @anthropic-ai/claude-code @agentclientprotocol/claude-agent-acp
+```
 
 ### Just the Claude client, no GUI
 

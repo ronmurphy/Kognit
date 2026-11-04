@@ -249,6 +249,37 @@ a scripted turn with tool calls. With Settings pointing at it, every layer
 from HTTP parsing to the review pane runs unchanged. `KOGNIT_DEV_PROMPT`
 submits a prompt on the first frame so a run can be fully scripted.
 
+## The ACP backend
+
+`kognit-app/src/acp.rs` makes Kognit a client for the Agent Client Protocol.
+The agent is a subprocess (`AcpAgent` from the official crate spawns it);
+JSON-RPC flows over its stdin/stdout. The connection future runs on its own
+thread with a current-thread tokio runtime, and talks to the GUI only through
+an `AcpEvent` channel.
+
+What crosses that channel:
+
+- Streamed updates (text, thoughts, tool calls, plans) become transcript
+  entries, the same ones the API backend uses.
+- `fs/read_text_file` and `fs/write_text_file` carry a one-shot reply. The
+  app answers them on the GUI thread: reads return the editor's text for the
+  open file so unsaved edits count; writes go to disk and into the editor if
+  that file is open. Paths must resolve inside the workspace.
+- `session/request_permission` is turned into the same `UserRequest` the
+  API tools use, so the approval card, "always allow", and auto-approve all
+  behave identically. The agent's `allow_once` / `reject_once` option is
+  selected from the answer.
+
+Writes are applied immediately rather than queued, because agents like Claude
+Code run their own shell commands against the disk and would otherwise see
+stale files. The trade is reviewed afterwards: each written file goes through
+`DiffReview` in *applied* mode (`FileChange::applied`), where hunks start as
+Accepted and rejecting one reverts it and saves. The agent already asked
+permission before each edit, so this is a second look, not the only gate.
+
+Kognit's own tools are not offered in this mode; the agent brings its own.
+Terminal capability is not advertised yet, so agents run commands themselves.
+
 ## Things that are intentionally not here yet
 
 - **Multiple documents at once (tabs).** One at a time keeps the snapshot model trivial.

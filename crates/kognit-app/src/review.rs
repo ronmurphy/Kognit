@@ -14,26 +14,37 @@ pub enum ReviewAction {
     Discard,
 }
 
-pub fn review_ui(ui: &mut egui::Ui, review: &mut DiffReview) -> ReviewAction {
+/// `applied`: the changes are already in the file (an external agent wrote
+/// them); the review is about keeping or reverting rather than applying.
+pub fn review_ui(ui: &mut egui::Ui, review: &mut DiffReview, applied: bool) -> ReviewAction {
     let mut action = ReviewAction::None;
     let total = review.hunks.len();
+    let plural = if total == 1 { "" } else { "s" };
 
     ui.horizontal(|ui| {
-        ui.strong(format!(
-            "Claude proposes {total} change{}",
-            if total == 1 { "" } else { "s" }
-        ));
+        if applied {
+            ui.strong(format!("The agent made {total} change{plural}"));
+        } else {
+            ui.strong(format!("Claude proposes {total} change{plural}"));
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Discard all").clicked() {
+            let discard_label = if applied { "Revert all" } else { "Discard all" };
+            if ui.button(discard_label).clicked() {
                 action = ReviewAction::Discard;
             }
             let accepted = review.count(Decision::Accepted);
+            let apply_label = if applied {
+                format!("Keep {accepted}, revert the rest")
+            } else {
+                format!("Apply {accepted} accepted")
+            };
             if ui
-                .add_enabled(
-                    accepted > 0,
-                    egui::Button::new(format!("Apply {accepted} accepted")),
-                )
-                .on_hover_text("Undecided changes are left out")
+                .add_enabled(accepted > 0 || applied, egui::Button::new(apply_label))
+                .on_hover_text(if applied {
+                    "Rejected and undecided changes are reverted"
+                } else {
+                    "Undecided changes are left out"
+                })
                 .clicked()
             {
                 action = ReviewAction::Apply;
@@ -48,10 +59,15 @@ pub fn review_ui(ui: &mut egui::Ui, review: &mut DiffReview) -> ReviewAction {
         });
     });
     ui.weak(format!(
-        "{} accepted, {} rejected, {} undecided. Undecided changes are not applied.",
+        "{} accepted, {} rejected, {} undecided. {}",
         review.count(Decision::Accepted),
         review.count(Decision::Rejected),
-        review.count(Decision::Pending)
+        review.count(Decision::Pending),
+        if applied {
+            "Changes are already in the file; reject to revert."
+        } else {
+            "Undecided changes are not applied."
+        }
     ));
     ui.separator();
 

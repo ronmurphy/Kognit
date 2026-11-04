@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""
+A tiny Agent Client Protocol (ACP) agent, for developing and testing Kognit's
+ACP client without Claude Code installed.
+
+Speaks JSON-RPC 2.0 over stdin/stdout, one message per line, like a real ACP
+agent. Scripted behaviour on each prompt:
+
+  1. streams a text reply
+  2. asks the client to read notes.md (fs/read_text_file)
+  3. announces an edit tool call, asks permission (session/request_permission)
+  4. if allowed, writes the file back with one line added (fs/write_text_file)
+  5. reports the tool call as completed with a diff, streams "Done."
+  6. finishes the prompt with stop reason end_turn (or cancelled)
+
+Use it from Kognit by setting the ACP agent command to:
+    python3 /full/path/to/tools/fake-acp-agent.py
+"""
+import json
+import sys
+import time
+
+OUT = sys.stdout
+LOG = sys.stderr
+pending_responses = {}   # id -> response we have read but not consumed
+next_id = 100
+
+
+def send(obj):
+    OUT.write(json.dumps(obj) + "\n")
+    OUT.flush()
+
+
+def notify(method, params):
+    send({"jsonrpc": "2.0", "method": method, "params": params})
+
+
+def respond(req_id, result):
+    send({"jsonrpc": "2.0", "id": req_id, "result": result})
+
+
+def read_message():
+    line = sys.stdin.readline()
+    if not line:
+        return None
+    line = line.strip()
+    if not line:
+        return read_message()
+    return json.loads(line)
+
+
+def request(method, params):
+    """Send a request to the client and block until its response arrives.
+    Other inbound messages (e.g. session/cancel) are handled on the way."""
+    global next_id
+    req_id = next_id
+    next_id += 1
+    send({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
+    while True:
+        msg = read_message()
+        if msg is None:
+            raise SystemExit(0)
+        if msg.get("id") == req_id and ("result" in msg or "error" in msg):
+            if "error" in msg:
+                raise RuntimeError(msg["error"])
+            return msg["result"]
+        if msg.get("method") == "session/cancel":
+            CANCELLED.add(msg["params"]["sessionId"])
+            continue
+        LOG.write(f"fake-acp-agent: ignoring {msg.get('method')}\n")
+
+
+CANCELLED = set()
+SESSION_CWD = {}
+
+
+def chunk(session_id, text, kind="agent_message_chunk"):
+    notify("session/update", {
+        "sessionId": session_id,
+        "update": {"sessionUpdate": kind, "content": {"type": "text", "text": text}},
+    })
+
+
+def handle_prompt(req_id, params):
+    sid = params["sessionId"]
+    cwd = SESSION_CWD.get(sid, ".")
+    user_text = " ".join(b.get("text", "") for b in params.get("prompt", []) if b.get("type") == "text")
+    LOG.write(f"fake-acp-agent: prompt: {user_text!r}\n")
+
+    chunk(sid, "Thinking about notes.md...", kind="agent_thought_chunk")
+    for word in "Sure. I'll read notes.md and add a line at the end.".split(" "):
+        chunk(sid, word + " ")
+        time.sleep(0.03)
+
+    path = f"{cwd}/notes.md"
+    notify("session/update", {"sessionId": sid, "update": {
+        "sessionUpdate": "tool_call", "toolCallId": "call_read", "title": "Read notes.md",
+        "kind": "read", "status": "in_progress", "locations": [{"path": path}]}})
+    content = request("fs/read_text_file", {"sessionId": sid, "path": path})["content"]
+    notify("session/update", {"sessionId": sid, "update": {
+        "sessionUpdate": "tool_call_update", "toolCallId": "call_read", "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": f"{len(content)} chars"}}]}})
+
+    new_content = content.rstrip("\n") + "\n\n_Edited by the fake ACP agent._\n"
+    tool_call = {
+        "toolCallId": "call_edit", "title": "Edit notes.md", "kind": "edit", "status": "pending",
+        "locations": [{"path": path}],
+        "content": [{"type": "diff", "path": path, "oldText": content, "newText": new_content}],
+    }
+    notify("session/update", {"sessionId": sid, "update": dict(tool_call, sessionUpdate="tool_call")})
+    outcome = request("session/request_permission", {
+        "sessionId": sid, "toolCall": tool_call,
+        "options": [
+            {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+            {"optionId": "allow_always", "name": "Always allow", "kind": "allow_always"},
+            {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+        ]})["outcome"]
+    allowed = outcome.get("outcome") == "selected" and outcome.get("optionId", "").startswith("allow")
+
+    if sid in CANCELLED:
+        CANCELLED.discard(sid)
+        respond(req_id, {"stopReason": "cancelled"})
+        return
+
+    if allowed:
+        request("fs/write_text_file", {"sessionId": sid, "path": path, "content": new_content})
+        notify("session/update", {"sessionId": sid, "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "call_edit", "status": "completed"}})
+        chunk(sid, "Done. I added a line at the end of notes.md.")
+    else:
+        notify("session/update", {"sessionId": sid, "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "call_edit", "status": "failed",
+            "content": [{"type": "content", "content": {"type": "text", "text": "permission denied"}}]}})
+        chunk(sid, "Okay, I left notes.md alone.")
+
+    respond(req_id, {"stopReason": "end_turn"})
+
+
+def main():
+    while True:
+        msg = read_message()
+        if msg is None:
+            return
+        method = msg.get("method")
+        req_id = msg.get("id")
+        params = msg.get("params", {})
+        if method == "initialize":
+            respond(req_id, {
+                "protocolVersion": 1,
+                "agentCapabilities": {"loadSession": False},
+                "agentInfo": {"name": "fake-acp-agent", "version": "0.1"},
+            })
+        elif method == "session/new":
+            sid = f"sess_{int(time.time())}"
+            SESSION_CWD[sid] = params.get("cwd", ".")
+            respond(req_id, {"sessionId": sid})
+        elif method == "session/prompt":
+            handle_prompt(req_id, params)
+        elif method == "session/cancel":
+            CANCELLED.add(params.get("sessionId"))
+        elif req_id is not None:
+            send({"jsonrpc": "2.0", "id": req_id,
+                  "error": {"code": -32601, "message": f"method not found: {method}"}})
+
+
+if __name__ == "__main__":
+    main()

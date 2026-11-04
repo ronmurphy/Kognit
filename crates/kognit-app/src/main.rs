@@ -2,6 +2,7 @@
 //!
 //! Usage: `kognit [FILE_OR_FOLDER]`
 
+mod acp;
 mod app;
 mod chat;
 mod config;

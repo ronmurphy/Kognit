@@ -9,7 +9,27 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-05
 
-### Autonomy settings: auto-apply edits, auto-approve tools - commit: pending
+### Agent Client Protocol backend - commit: pending
+- New backend: an external ACP agent (Claude Code via the
+  `claude-agent-acp` adapter, Gemini CLI, or `tools/fake-acp-agent.py`)
+  runs as a subprocess speaking JSON-RPC on stdio, using the official
+  `agent-client-protocol` crate (v5, `process` feature). Picker in the chat
+  header and in Settings (`backend`, `acp_command`).
+- Kognit is the ACP *client*: it answers the agent's `fs/read_text_file`
+  (editor text for the open file, disk otherwise, workspace-sandboxed),
+  `fs/write_text_file` (written to disk and into the editor if open), and
+  `session/request_permission` (shown on the usual approval card; "always
+  allow" and auto-approve apply). Streamed text, thoughts, tool calls, and
+  plans render in the transcript. Stop button cancels a turn.
+- Files the agent wrote are reviewed after the turn in a new "applied" mode:
+  hunks default to Accepted and rejecting reverts them (and saves).
+- `tools/fake-acp-agent.py` for offline testing; an end-to-end test runs it.
+- `tools/install-deps-cachyos.sh --acp` installs Node, Claude Code and the
+  adapter.
+- Files: `crates/kognit-app/src/{acp,chat,app,review,config}.rs`,
+  `crates/kognit-ai/src/interact.rs`, `tools/`.
+
+### Autonomy settings: auto-apply edits, auto-approve tools - commit b4de797
 - New setting `auto_approve_tools` (default off, saved in config.toml):
   when on, approval cards for `run_command`, `get_diagnostics`,
   `rename_file` and `delete_file` are answered Allow automatically, with an

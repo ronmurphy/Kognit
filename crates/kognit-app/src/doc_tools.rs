@@ -57,6 +57,10 @@ pub struct FileChange {
     pub path: DocKey,
     pub before: String,
     pub after: String,
+    /// `true` when `after` is already on disk / in the editor (an ACP agent
+    /// wrote it) and the review is about keeping or reverting; `false` when
+    /// the change is a proposal still to be applied.
+    pub applied: bool,
 }
 
 /// Something the model did to the filesystem directly (after approval),
@@ -167,6 +171,7 @@ impl WorkspaceTools {
                         path: key,
                         before: wd.original,
                         after: wd.doc.text().to_owned(),
+                        applied: false,
                     });
                 }
             }

@@ -1,0 +1,435 @@
+//! Agent Client Protocol (ACP) client: run an external coding agent (Claude
+//! Code through an adapter, Gemini CLI, the fake agent in `tools/`) as a
+//! subprocess and talk to it over JSON-RPC on its stdin/stdout.
+//!
+//! ```text
+//!   GUI thread                      agent thread (own tokio runtime)        child process
+//!   ──────────                      ───────────────────────────────         ─────────────
+//!   handle.prompt(text) ──prompts──▶ send_request(PromptRequest) ──stdin──▶ agent
+//!   poll events ◀──events─────────── notifications / requests  ◀──stdout── agent
+//!      │ ReadFile/WriteFile/Interact carry a oneshot the GUI answers
+//!      └─▶ reply ──────────────────▶ responder.respond(...)     ──stdin──▶ agent
+//! ```
+//!
+//! Roles: Kognit is the *client*; the agent is the *agent*. The agent asks
+//! Kognit to read and write files and to approve tool calls, which is how
+//! the diff review and approval card stay in the loop. The agent uses its own
+//! model access (e.g. your Claude subscription), not Kognit's API key.
+//!
+//! The SDK's connection future runs on a dedicated thread with its own
+//! current-thread tokio runtime, so nothing here touches egui or the app's
+//! main runtime.
+
+use std::path::PathBuf;
+use std::str::FromStr;
+
+use agent_client_protocol::schema::ProtocolVersion;
+use agent_client_protocol::v1::schema::{
+    CancelNotification, ClientCapabilities, ContentBlock, FileSystemCapabilities,
+    InitializeRequest, NewSessionRequest, PermissionOptionKind, PromptRequest, ReadTextFileRequest,
+    ReadTextFileResponse, RequestPermissionOutcome, RequestPermissionRequest,
+    RequestPermissionResponse, SelectedPermissionOutcome, SessionNotification, SessionUpdate,
+    TextContent, ToolCallContent, WriteTextFileRequest, WriteTextFileResponse,
+};
+use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::{AcpAgent, Agent, Client};
+use kognit_ai::interact::{UserPrompt, UserReply, UserRequest};
+use tokio::sync::{mpsc, oneshot};
+
+/// What the agent thread tells the GUI.
+#[derive(Debug)]
+pub enum AcpEvent {
+    /// Connected, initialised, session created.
+    Ready {
+        agent: String,
+    },
+    Text(String),
+    Thought(String),
+    ToolCall {
+        id: String,
+        title: String,
+        kind: String,
+        status: String,
+        detail: String,
+    },
+    ToolUpdate {
+        id: String,
+        status: Option<String>,
+        title: Option<String>,
+        detail: Option<String>,
+    },
+    Plan(Vec<String>),
+    /// The agent wants a file's text. Answer on `reply`.
+    ReadFile {
+        path: PathBuf,
+        reply: oneshot::Sender<Result<String, String>>,
+    },
+    /// The agent wants to write a file. Answer on `reply` once done.
+    WriteFile {
+        path: PathBuf,
+        content: String,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    /// A permission request, already shaped as an approval card.
+    Interact(UserRequest),
+    PromptDone {
+        stop_reason: String,
+    },
+    Error(String),
+    /// The connection ended (agent exited or we closed it).
+    Closed,
+}
+
+/// The GUI's end of a running agent.
+pub struct AcpHandle {
+    prompts: mpsc::UnboundedSender<String>,
+    cancels: mpsc::UnboundedSender<()>,
+}
+
+impl AcpHandle {
+    /// Send a user turn. Returns false if the agent is gone.
+    pub fn prompt(&self, text: String) -> bool {
+        self.prompts.send(text).is_ok()
+    }
+
+    /// Ask the agent to stop the current turn.
+    pub fn cancel(&self) {
+        let _ = self.cancels.send(());
+    }
+}
+
+/// Spawn `command` (e.g. `claude-agent-acp` or `python3 tools/fake-acp-agent.py`)
+/// with `cwd` as the session's working directory. Events arrive on `events`.
+/// Dropping the handle closes the prompt channel, which ends the connection
+/// and shuts the child down.
+pub fn start(command: &str, cwd: PathBuf, events: mpsc::UnboundedSender<AcpEvent>) -> AcpHandle {
+    let (prompt_tx, prompt_rx) = mpsc::unbounded_channel();
+    let (cancel_tx, cancel_rx) = mpsc::unbounded_channel();
+    let command_owned = command.to_owned();
+    let events_for_err = events.clone();
+    std::thread::Builder::new()
+        .name("acp-agent".into())
+        .spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    let _ = events_for_err.send(AcpEvent::Error(format!("runtime: {e}")));
+                    return;
+                }
+            };
+            if let Err(e) = rt.block_on(run(
+                command_owned,
+                cwd,
+                events.clone(),
+                prompt_rx,
+                cancel_rx,
+            )) {
+                let _ = events.send(AcpEvent::Error(e.to_string()));
+            }
+            let _ = events.send(AcpEvent::Closed);
+        })
+        .expect("spawn acp thread");
+    AcpHandle {
+        prompts: prompt_tx,
+        cancels: cancel_tx,
+    }
+}
+
+fn text_of(block: &ContentBlock) -> String {
+    match block {
+        ContentBlock::Text(t) => t.text.clone(),
+        ContentBlock::Image(_) => "[image]".to_owned(),
+        ContentBlock::Audio(_) => "[audio]".to_owned(),
+        _ => "[content]".to_owned(),
+    }
+}
+
+/// Flatten tool-call content into something showable: text as is, diffs as a
+/// one-line summary (the full diff is reviewed after the turn).
+fn tool_content_text(items: &[ToolCallContent]) -> String {
+    items
+        .iter()
+        .map(|c| match c {
+            ToolCallContent::Content(c) => text_of(&c.content),
+            ToolCallContent::Diff(d) => format!(
+                "edit {} ({} -> {} chars)",
+                d.path.display(),
+                d.old_text
+                    .as_deref()
+                    .map(|s| s.chars().count())
+                    .unwrap_or(0),
+                d.new_text.chars().count()
+            ),
+            _ => "[terminal output]".to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn lower_debug<T: std::fmt::Debug>(v: T) -> String {
+    format!("{v:?}").to_lowercase()
+}
+
+async fn run(
+    command: String,
+    cwd: PathBuf,
+    events: mpsc::UnboundedSender<AcpEvent>,
+    mut prompts: mpsc::UnboundedReceiver<String>,
+    mut cancels: mpsc::UnboundedReceiver<()>,
+) -> agent_client_protocol::Result<()> {
+    let agent = AcpAgent::from_str(&command)?;
+    // Each handler closure owns its own sender (closures are `move`).
+    let ev_notify = events.clone();
+    let ev_perm = events.clone();
+    let ev_read = events.clone();
+    let ev_write = events.clone();
+    let ev_main = events;
+
+    Client
+        .v1()
+        .name("kognit")
+        // Streaming updates from the agent: text, thoughts, tool calls, plans.
+        .on_receive_notification(
+            async move |n: SessionNotification, _cx| {
+                let ev = match n.update {
+                    SessionUpdate::AgentMessageChunk(c) => AcpEvent::Text(text_of(&c.content)),
+                    SessionUpdate::AgentThoughtChunk(c) => AcpEvent::Thought(text_of(&c.content)),
+                    SessionUpdate::ToolCall(t) => AcpEvent::ToolCall {
+                        id: t.tool_call_id.0.to_string(),
+                        title: t.title,
+                        kind: lower_debug(t.kind),
+                        status: lower_debug(t.status),
+                        detail: tool_content_text(&t.content),
+                    },
+                    SessionUpdate::ToolCallUpdate(u) => AcpEvent::ToolUpdate {
+                        id: u.tool_call_id.0.to_string(),
+                        status: u.fields.status.map(lower_debug),
+                        title: u.fields.title,
+                        detail: u.fields.content.as_deref().map(tool_content_text),
+                    },
+                    SessionUpdate::Plan(p) => {
+                        AcpEvent::Plan(p.entries.iter().map(|e| e.content.clone()).collect())
+                    }
+                    _ => return Ok(()),
+                };
+                let _ = ev_notify.send(ev);
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        // The agent asks before a risky tool call. We show the usual card and
+        // answer with the agent's own "allow once" / "reject once" option.
+        .on_receive_request(
+            async move |req: RequestPermissionRequest, responder, _cx| {
+                let title = req
+                    .tool_call
+                    .fields
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| "Tool call".into());
+                let detail = req
+                    .tool_call
+                    .fields
+                    .content
+                    .as_deref()
+                    .map(tool_content_text)
+                    .unwrap_or_default();
+                let (request, rx) = UserRequest::new(UserPrompt::Approve {
+                    action: format!("the agent wants to {title}"),
+                    detail: if detail.is_empty() {
+                        title.clone()
+                    } else {
+                        detail
+                    },
+                    remember_key: format!("acp:{title}"),
+                });
+                let _ = ev_perm.send(AcpEvent::Interact(request));
+                let allowed = matches!(rx.await, Ok(UserReply::Approved(true)));
+                let (first, second) = if allowed {
+                    (
+                        PermissionOptionKind::AllowOnce,
+                        PermissionOptionKind::AllowAlways,
+                    )
+                } else {
+                    (
+                        PermissionOptionKind::RejectOnce,
+                        PermissionOptionKind::RejectAlways,
+                    )
+                };
+                let pick = req
+                    .options
+                    .iter()
+                    .find(|o| o.kind == first)
+                    .or_else(|| req.options.iter().find(|o| o.kind == second));
+                match pick {
+                    Some(o) => responder.respond(RequestPermissionResponse::new(
+                        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+                            o.option_id.clone(),
+                        )),
+                    )),
+                    None => responder.respond(RequestPermissionResponse::new(
+                        RequestPermissionOutcome::Cancelled,
+                    )),
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: ReadTextFileRequest, responder, _cx| {
+                let (tx, rx) = oneshot::channel();
+                let _ = ev_read.send(AcpEvent::ReadFile {
+                    path: req.path,
+                    reply: tx,
+                });
+                match rx.await {
+                    Ok(Ok(text)) => responder.respond(ReadTextFileResponse::new(text)),
+                    Ok(Err(e)) => responder.respond_with_internal_error(e),
+                    Err(_) => responder.respond_with_internal_error("Kognit closed"),
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: WriteTextFileRequest, responder, _cx| {
+                let (tx, rx) = oneshot::channel();
+                let _ = ev_write.send(AcpEvent::WriteFile {
+                    path: req.path,
+                    content: req.content,
+                    reply: tx,
+                });
+                match rx.await {
+                    Ok(Ok(())) => responder.respond(WriteTextFileResponse::new()),
+                    Ok(Err(e)) => responder.respond_with_internal_error(e),
+                    Err(_) => responder.respond_with_internal_error("Kognit closed"),
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .connect_with(agent, |cx: ConnectionTo<Agent>| async move {
+            let init = cx
+                .send_request(
+                    InitializeRequest::new(ProtocolVersion::V1).client_capabilities(
+                        ClientCapabilities::new().fs(FileSystemCapabilities::new()
+                            .read_text_file(true)
+                            .write_text_file(true)),
+                    ),
+                )
+                .block_task()
+                .await?;
+            let name = init
+                .agent_info
+                .map(|i| i.name)
+                .unwrap_or_else(|| "agent".into());
+            let session = cx
+                .send_request(NewSessionRequest::new(cwd))
+                .block_task()
+                .await?;
+            let sid = session.session_id;
+            let _ = ev_main.send(AcpEvent::Ready { agent: name });
+
+            // One prompt at a time, for as long as the GUI keeps the handle.
+            while let Some(text) = prompts.recv().await {
+                let fut = cx
+                    .send_request(PromptRequest::new(
+                        sid.clone(),
+                        vec![ContentBlock::Text(TextContent::new(text))],
+                    ))
+                    .block_task();
+                tokio::pin!(fut);
+                // Wait for the turn to finish, forwarding any cancel request
+                // meanwhile. The agent then ends the turn with `cancelled`.
+                let resp = loop {
+                    tokio::select! {
+                        r = &mut fut => break r,
+                        Some(()) = cancels.recv() => {
+                            cx.send_notification(CancelNotification::new(sid.clone()))?;
+                        }
+                    }
+                };
+                let ev = match resp {
+                    Ok(r) => AcpEvent::PromptDone {
+                        stop_reason: lower_debug(r.stop_reason),
+                    },
+                    Err(e) => AcpEvent::Error(e.to_string()),
+                };
+                let _ = ev_main.send(ev);
+            }
+            Ok(())
+        })
+        .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Drive the fake agent end to end, answering its requests like the GUI
+    /// would. Skipped when python3 is not on PATH.
+    #[test]
+    fn fake_agent_round_trip() {
+        if std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("python3 not found; skipping");
+            return;
+        }
+        let ws = std::env::temp_dir().join(format!("kognit-acp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&ws);
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(ws.join("notes.md"), "# Notes\n").unwrap();
+        let script =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/fake-acp-agent.py");
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let handle = start(&format!("python3 {}", script.display()), ws.clone(), tx);
+        assert!(handle.prompt("add a line".into()));
+
+        let mut saw_text = false;
+        let mut saw_permission = false;
+        let mut stop = None;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
+            let Ok(ev) = rx.try_recv() else {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                continue;
+            };
+            match ev {
+                AcpEvent::Text(_) => saw_text = true,
+                AcpEvent::ReadFile { path, reply } => {
+                    let _ = reply.send(std::fs::read_to_string(path).map_err(|e| e.to_string()));
+                }
+                AcpEvent::WriteFile {
+                    path,
+                    content,
+                    reply,
+                } => {
+                    let _ = reply.send(std::fs::write(path, content).map_err(|e| e.to_string()));
+                }
+                AcpEvent::Interact(req) => {
+                    saw_permission = true;
+                    req.reply(UserReply::Approved(true));
+                }
+                AcpEvent::PromptDone { stop_reason } => {
+                    stop = Some(stop_reason);
+                    break;
+                }
+                AcpEvent::Error(e) => panic!("agent error: {e}"),
+                _ => {}
+            }
+        }
+        drop(handle);
+        assert!(
+            saw_text && saw_permission,
+            "text={saw_text} permission={saw_permission}"
+        );
+        assert_eq!(stop.as_deref(), Some("endturn"));
+        let after = std::fs::read_to_string(ws.join("notes.md")).unwrap();
+        assert!(after.contains("fake ACP agent"), "{after}");
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+}

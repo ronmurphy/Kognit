@@ -14,7 +14,7 @@ use std::sync::Arc;
 use kognit_ai::{AnthropicProvider, ModelInfo, Provider};
 use kognit_core::{Decision, DiffReview, Document, Edit};
 
-use crate::chat::{AgentContext, ChatPanel, HeaderOptions};
+use crate::chat::{AgentContext, Backend, ChatPanel, HeaderOptions};
 use crate::config::Settings;
 use crate::doc_tools::{CaretInfo, DocKey, FileChange, FsEvent, SelectionInfo};
 use crate::editor::EditorPane;
@@ -38,8 +38,11 @@ pub struct KognitApp {
     show_settings: bool,
     /// A file the user asked to open while the current one had unsaved changes.
     pending_open: Option<PathBuf>,
-    /// The change currently on screen for Accept/Reject, and which document it is for.
-    review: Option<(DocKey, DiffReview)>,
+    /// The change currently on screen for Accept/Reject, which document it
+    /// is for, and whether it is already applied (ACP) or a proposal (API).
+    review: Option<(DocKey, DiffReview, bool)>,
+    /// Files an ACP agent wrote during the current turn, for review when it ends.
+    acp_changes: Vec<FileChange>,
     /// Further changed documents waiting their turn.
     review_queue: VecDeque<FileChange>,
     /// Development aid: a prompt from `KOGNIT_DEV_PROMPT` to send on the
@@ -72,6 +75,7 @@ impl KognitApp {
             show_settings: false,
             pending_open: None,
             review: None,
+            acp_changes: Vec::new(),
             review_queue: VecDeque::new(),
             dev_prompt: std::env::var("KOGNIT_DEV_PROMPT")
                 .ok()
@@ -159,6 +163,13 @@ impl KognitApp {
         if let Some(effort) = action.effort {
             self.settings.effort = effort;
             changed = true;
+        }
+        if let Some(backend) = action.backend {
+            self.settings.backend = backend.as_setting().to_owned();
+            if let Err(e) = self.settings.save() {
+                tracing::warn!("could not save settings: {e}");
+            }
+            self.status = format!("Backend: {}", backend.label());
         }
         if changed {
             if let Err(e) = self.settings.save() {
@@ -331,7 +342,9 @@ impl KognitApp {
                 }
                 ui.weak(&self.status);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(err) = &self.provider_error {
+                    if let Some(name) = self.chat.acp_agent_name() {
+                        ui.weak(format!("agent: {name}"));
+                    } else if let Some(err) = &self.provider_error {
                         ui.colored_label(ui.visuals().warn_fg_color, err);
                     } else if let Some((inp, out)) = self.chat.last_usage() {
                         ui.weak(format!("last turn: {inp} in / {out} out tokens"));
@@ -415,6 +428,28 @@ impl KognitApp {
                             "Leave as is unless you use a proxy or a local test server \
                              (tools/fake-claude.py).",
                         );
+                        ui.end_row();
+
+                        ui.label("Backend");
+                        ui.vertical(|ui| {
+                            let mut backend = Backend::from_setting(&self.settings.backend);
+                            ui.horizontal(|ui| {
+                                ui.radio_value(&mut backend, Backend::Api, "Claude API");
+                                ui.radio_value(&mut backend, Backend::Acp, "ACP agent");
+                            });
+                            self.settings.backend = backend.as_setting().to_owned();
+                            ui.horizontal(|ui| {
+                                ui.label("Agent command");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.settings.acp_command)
+                                        .desired_width(300.0),
+                                )
+                                .on_hover_text(
+                                    "Started as a subprocess speaking the Agent Client Protocol. \
+                                     E.g. claude-agent-acp, or python3 tools/fake-acp-agent.py",
+                                );
+                            });
+                        });
                         ui.end_row();
 
                         ui.label("Autonomy");
@@ -533,6 +568,75 @@ impl KognitApp {
         }
     }
 
+    /// Is `path` inside the open workspace? ACP agents send absolute paths.
+    fn acp_path_allowed(&self, path: &std::path::Path) -> Result<PathBuf, String> {
+        let Some(root) = self.files.root() else {
+            return Err("Kognit has no workspace folder open".into());
+        };
+        let abs = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            root.join(path)
+        };
+        // Resolve symlinks and `..` when the file exists; otherwise compare
+        // the parent, which must exist for a write to succeed anyway.
+        let resolved = std::fs::canonicalize(&abs).or_else(|_| {
+            let parent = abs.parent().ok_or("bad path")?;
+            let parent = std::fs::canonicalize(parent).map_err(|e| e.to_string())?;
+            Ok::<_, String>(parent.join(abs.file_name().ok_or("bad path")?))
+        })?;
+        if resolved.starts_with(root) {
+            Ok(resolved)
+        } else {
+            Err(format!("{} is outside the workspace", path.display()))
+        }
+    }
+
+    /// Answer an agent's file read: the editor's text for the open document
+    /// (so unsaved edits count), the disk otherwise.
+    fn acp_read(&self, path: &std::path::Path) -> Result<String, String> {
+        let resolved = self.acp_path_allowed(path)?;
+        if self.current_doc_key().as_deref() == Some(resolved.as_path()) {
+            return Ok(self.editor.doc.text().to_owned());
+        }
+        crate::workspace::read_text_file(&resolved)
+    }
+
+    /// Perform an agent's file write: to disk, and into the editor if that
+    /// file is open. Remembered as an applied change for review afterwards.
+    fn acp_write(&mut self, path: &std::path::Path, content: String) -> Result<(), String> {
+        let resolved = self.acp_path_allowed(path)?;
+        let is_open = self.current_doc_key().as_deref() == Some(resolved.as_path());
+        let before = if is_open {
+            self.editor.doc.text().to_owned()
+        } else {
+            std::fs::read_to_string(&resolved).unwrap_or_default()
+        };
+        if let Some(parent) = resolved.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&resolved, &content).map_err(|e| e.to_string())?;
+        if is_open {
+            self.editor.doc.set_text(&content);
+            self.editor.doc.end_edit_group();
+            self.editor.doc.mark_clean();
+            self.editor.sync_from_doc();
+        }
+        // Several writes to one file in a turn: keep the first `before`.
+        let key = Some(resolved.clone());
+        match self.acp_changes.iter_mut().find(|c| c.path == key) {
+            Some(c) => c.after = content,
+            None => self.acp_changes.push(FileChange {
+                path: key,
+                before,
+                after: content,
+                applied: true,
+            }),
+        }
+        self.status = format!("Agent wrote {}", resolved.display());
+        Ok(())
+    }
+
     /// Mirror what the model did to the disk: follow renames, drop deleted
     /// files, and refresh the tree after anything that may have changed it.
     fn apply_fs_events(&mut self, events: &[FsEvent]) {
@@ -624,7 +728,15 @@ impl KognitApp {
     /// Show `change` for the document on screen. Returns false if there was
     /// nothing to review (so the caller moves on).
     fn start_review(&mut self, change: FileChange) -> bool {
-        if self.editor.doc.text() != change.before {
+        let applied = change.applied;
+        // For a proposal the editor must still hold `before`; for an applied
+        // change (ACP wrote the file) it must hold `after`.
+        let expected = if applied {
+            &change.after
+        } else {
+            &change.before
+        };
+        if self.editor.doc.text() != *expected {
             // Should be impossible (the editor is locked while Claude works),
             // but never silently clobber the user's text.
             self.status =
@@ -640,16 +752,26 @@ impl KognitApp {
             return false;
         }
         let n = review.hunks.len();
+        let plural = if n == 1 { "" } else { "s" };
+        if applied {
+            review.set_all(Decision::Accepted);
+        }
         if self.settings.review_edits {
-            self.chat.info(format!(
-                "Claude proposes {n} change{} to {}. Review them in the editor pane.",
-                if n == 1 { "" } else { "s" },
-                self.editor.doc.title()
-            ));
-            self.review = Some((change.path, review));
+            self.chat.info(if applied {
+                format!(
+                    "The agent made {n} change{plural} to {}. Reject any you want reverted.",
+                    self.editor.doc.title()
+                )
+            } else {
+                format!(
+                    "Claude proposes {n} change{plural} to {}. Review them in the editor pane.",
+                    self.editor.doc.title()
+                )
+            });
+            self.review = Some((change.path, review, applied));
         } else {
             review.set_all(Decision::Accepted);
-            self.review = Some((change.path, review));
+            self.review = Some((change.path, review, applied));
             self.finish_review(true);
         }
         true
@@ -658,7 +780,7 @@ impl KognitApp {
     /// Apply the accepted hunks (or none, on discard) as a single undo step,
     /// then move on to the next queued document.
     fn finish_review(&mut self, apply: bool) {
-        let Some((_, review)) = self.review.take() else {
+        let Some((_, review, applied)) = self.review.take() else {
             return;
         };
         let accepted = if apply {
@@ -668,15 +790,24 @@ impl KognitApp {
         };
         let rejected = review.hunks.len() - accepted;
 
-        if apply && accepted > 0 {
-            let merged = review.merged_text();
-            if merged != self.editor.doc.text() {
-                let edit = Edit::replace_all(self.editor.doc.char_len(), merged);
-                if let Err(e) = self.editor.doc.apply(&edit) {
-                    self.status = format!("Could not apply changes: {e}");
-                    return;
-                }
-                self.editor.sync_from_doc();
+        // What the document should contain after this decision.
+        let target = if apply {
+            review.merged_text()
+        } else if applied {
+            review.before().to_owned() // revert everything the agent did
+        } else {
+            self.editor.doc.text().to_owned() // proposal discarded: no change
+        };
+        if target != self.editor.doc.text() {
+            let edit = Edit::replace_all(self.editor.doc.char_len(), target);
+            if let Err(e) = self.editor.doc.apply(&edit) {
+                self.status = format!("Could not apply changes: {e}");
+                return;
+            }
+            self.editor.sync_from_doc();
+            if applied {
+                // The agent's version is on disk; a revert must be too.
+                self.editor.save();
             }
         }
         let title = self.editor.doc.title();
@@ -709,10 +840,28 @@ impl eframe::App for KognitApp {
         // 1. Absorb anything the background agent produced since last frame.
         self.poll_models();
         self.chat.set_auto_approve(self.settings.auto_approve_tools);
+        self.chat.set_backend(
+            Backend::from_setting(&self.settings.backend),
+            &self.settings.acp_command,
+        );
         let actions = self.chat.poll_events();
         if let Some(active) = actions.active {
             self.apply_fs_events(&actions.fs_events);
             self.on_agent_finished(actions.changes, active);
+        }
+        for (path, reply) in actions.acp_reads {
+            let _ = reply.send(self.acp_read(&path));
+        }
+        for (path, content, reply) in actions.acp_writes {
+            let _ = reply.send(self.acp_write(&path, content));
+        }
+        if actions.acp_turn_done {
+            let changes = std::mem::take(&mut self.acp_changes);
+            if !changes.is_empty() {
+                self.files.refresh();
+                let active = self.current_doc_key();
+                self.on_agent_finished(changes, active);
+            }
         }
 
         self.handle_shortcuts(ctx);
@@ -757,6 +906,7 @@ impl eframe::App for KognitApp {
                     models: &self.models,
                     current_model: &self.settings.model,
                     current_effort: &self.settings.effort,
+                    backend: Backend::from_setting(&self.settings.backend),
                 };
                 let action = self
                     .chat
@@ -765,8 +915,8 @@ impl eframe::App for KognitApp {
             });
 
         egui::CentralPanel::default().show(ui, |ui| {
-            if let Some((_, review)) = &mut self.review {
-                match review_ui(ui, review) {
+            if let Some((_, review, applied)) = &mut self.review {
+                match review_ui(ui, review, *applied) {
                     ReviewAction::None => {}
                     ReviewAction::Apply => self.finish_review(true),
                     ReviewAction::Discard => self.finish_review(false),
