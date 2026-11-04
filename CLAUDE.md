@@ -14,5 +14,6 @@
 - Fonts: `crates/kognit-app/src/fonts.rs`. JetBrains Mono Nerd Font and Noto
   Sans Symbols 2 are embedded, so Unicode symbols and Nerd Font icons are safe
   in labels.
-- Docs: `README.md` (user-facing), `ARCHITECTURE.md` (design and reasoning).
-  Update them when behaviour changes.
+- Docs: `README.md` (user-facing), `ARCHITECTURE.md` (design and reasoning),
+  `ROADMAP.md` (milestones, ideas, AI tool backlog). Update them when
+  behaviour changes; add new tool ideas to the roadmap's backlog.

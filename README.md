@@ -106,16 +106,9 @@ screenshots and quick iteration.
 
 ## Roadmap
 
-Rough order, subject to change:
-
-1. ~~Workspace, editor, Markdown preview, streaming chat, tool-based edits~~ (done)
-2. ~~Diff view: show what Claude changed, accept or reject per hunk~~ (done)
-3. ~~Workspace tools: Claude can list, read, open and create files anywhere in the folder~~ (done)
-4. Agent Client Protocol client, so external agents (Claude Code first) can drive the editor
-5. Multiple open files (tabs)
-6. Find and replace, go to line, basic editor niceties
-7. A second API provider (OpenAI-compatible endpoint, which covers Ollama and friends)
-8. A proper text view with a rope buffer, replacing egui's stock text widget
+See [ROADMAP.md](ROADMAP.md): milestones, quick wins, and the backlog of
+tools the AI should get (search, run commands with approval, git, diagnostics,
+MCP, and more).
 
 ## License
 
