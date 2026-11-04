@@ -20,7 +20,7 @@
 //! current-thread tokio runtime, so nothing here touches egui or the app's
 //! main runtime.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use agent_client_protocol::schema::ProtocolVersion;
@@ -148,6 +148,66 @@ impl AcpHandle {
     pub fn cancel(&self) {
         let _ = self.cancels.send(());
     }
+}
+
+/// Extra places to look for an agent binary besides `PATH`. npm's global
+/// installs land in one of these depending on how npm was set up, and a
+/// desktop launcher's PATH often lacks them.
+fn extra_bin_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        for rel in [".local/bin", ".npm-global/bin", ".volta/bin", ".bun/bin"] {
+            dirs.push(home.join(rel));
+        }
+        // nvm keeps one bin dir per Node version.
+        if let Ok(entries) = std::fs::read_dir(home.join(".nvm/versions/node")) {
+            for e in entries.flatten() {
+                dirs.push(e.path().join("bin"));
+            }
+        }
+    }
+    dirs.push(PathBuf::from("/usr/local/bin"));
+    dirs.push(PathBuf::from("/opt/homebrew/bin"));
+    dirs
+}
+
+/// Make sure the program in `command` can be found, searching `PATH` and the
+/// usual npm locations, and rewrite it to an absolute path if it was found
+/// outside `PATH`. Returns a readable error when it is missing.
+pub fn resolve_command(command: &str) -> Result<String, String> {
+    let trimmed = command.trim();
+    let Some(program) = trimmed.split_whitespace().next() else {
+        return Err("the agent command is empty (Settings > Agent command)".into());
+    };
+    let rest = trimmed[program.len()..].to_owned();
+
+    if program.contains('/') {
+        return if Path::new(program).is_file() {
+            Ok(trimmed.to_owned())
+        } else {
+            Err(format!("{program} does not exist"))
+        };
+    }
+    let on_path = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).any(|d| d.join(program).is_file()))
+        .unwrap_or(false);
+    if on_path {
+        return Ok(trimmed.to_owned());
+    }
+    if let Some(found) = extra_bin_dirs()
+        .into_iter()
+        .map(|d| d.join(program))
+        .find(|p| p.is_file())
+    {
+        tracing::info!("agent `{program}` found at {}", found.display());
+        return Ok(format!("{}{rest}", found.display()));
+    }
+    Err(format!(
+        "`{program}` was not found on PATH or in ~/.local/bin, ~/.npm-global/bin, \
+         /usr/local/bin. Install it (for Claude Code: \
+         npm install -g @agentclientprotocol/claude-agent-acp) or put its full \
+         path in Settings > Agent command."
+    ))
 }
 
 /// Spawn `command` (e.g. `claude-agent-acp` or `python3 tools/fake-acp-agent.py`)
@@ -523,6 +583,19 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolves_commands_with_a_helpful_error() {
+        assert!(resolve_command("").is_err());
+        assert!(resolve_command("/definitely/not/here --flag").is_err());
+        // `sh` is on PATH everywhere we build.
+        assert_eq!(resolve_command("sh -c true").unwrap(), "sh -c true");
+        let err = resolve_command("no-such-agent-binary-xyz").unwrap_err();
+        assert!(
+            err.contains("not found on PATH") && err.contains("Settings"),
+            "{err}"
+        );
+    }
 
     #[test]
     fn read_windows() {

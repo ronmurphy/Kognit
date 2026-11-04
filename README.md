@@ -92,9 +92,10 @@ dropped into `~/.config/kognit/fonts/` are added as extra fallbacks. See
 Install Node.js, Claude Code and the adapter (on CachyOS,
 `./tools/install-deps-cachyos.sh --acp` does all three), log Claude Code in
 once with `claude` and `/login`, then pick **ACP agent** in the chat header.
-Settings holds the agent command, default `claude-agent-acp`. Any other ACP
-agent works the same way; `tools/fake-acp-agent.py` is a scripted one for
-trying the flow offline.
+Settings holds the agent command, default `claude-agent-acp`. Kognit finds it
+on PATH or in the usual npm install locations such as `~/.local/bin`; a full
+path works too. Any other ACP agent works the same way;
+`tools/fake-acp-agent.py` is a scripted one for trying the flow offline.
 
 ```bash
 npm install -g @anthropic-ai/claude-code @agentclientprotocol/claude-agent-acp

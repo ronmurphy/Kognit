@@ -9,7 +9,17 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-05
 
-### ACP terminal capability - commit: pending
+### ACP: find the agent binary outside PATH - commit: pending
+- Starting an ACP agent whose command was not on PATH failed with a bare
+  "No such file or directory". Kognit now also looks in `~/.local/bin`,
+  `~/.npm-global/bin`, nvm's per-version bin dirs, `~/.volta/bin`,
+  `~/.bun/bin`, `/usr/local/bin` and `/opt/homebrew/bin`, uses the full path
+  if found there, and otherwise explains what is missing and how to fix it.
+  Files: `crates/kognit-app/src/{acp,chat}.rs`.
+- Also: the log target is `kognit` (the binary name), not `kognit_app`;
+  README and the default filter corrected (commit 72d5225).
+
+### ACP terminal capability - commit 45e46d8
 - Kognit now advertises `terminal: true` to ACP agents and serves
   `terminal/create`, `terminal/output`, `terminal/wait_for_exit`,
   `terminal/kill` and `terminal/release`. An agent's command runs in a PTY

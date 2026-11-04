@@ -427,20 +427,27 @@ impl ChatPanel {
                     .push(Entry::Error("No ACP agent command set (Settings).".into()));
                 return;
             }
+            let command = match acp::resolve_command(&self.acp_command) {
+                Ok(c) => c,
+                Err(e) => {
+                    self.entries.push(Entry::Error(e));
+                    return;
+                }
+            };
             let cwd = agent
                 .workspace_root
                 .clone()
                 .or_else(|| std::env::current_dir().ok())
                 .unwrap_or_else(|| PathBuf::from("."));
             let (tx, rx) = mpsc::unbounded_channel();
-            self.acp = Some(acp::start(&self.acp_command, cwd, tx));
+            self.acp = Some(acp::start(&command, cwd, tx));
             self.acp_rx = Some(rx);
             self.acp_ready = false;
             let (itx, irx) = interact::channel();
             self.acp_interact_tx = Some(itx);
             self.interact_rx = Some(irx);
             self.entries
-                .push(Entry::Info(format!("Starting agent: {}", self.acp_command)));
+                .push(Entry::Info(format!("Starting agent: {command}")));
         }
         self.busy = true;
         if self.acp_ready {
