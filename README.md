@@ -121,7 +121,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit and why.
 ```bash
 cargo test            # unit tests across all crates
 cargo clippy          # lints
-RUST_LOG=kognit_ai=debug cargo run -p kognit-app   # verbose logging
+RUST_LOG=kognit=debug,kognit_ai=debug cargo run -p kognit-app   # verbose logging (app + Claude client)
 ```
 
 ### Working on the UI without spending credits

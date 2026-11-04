@@ -18,11 +18,12 @@ mod workspace;
 use std::path::PathBuf;
 
 fn main() -> eframe::Result {
-    // `RUST_LOG=kognit_app=debug,kognit_ai=trace cargo run` to see logs.
+    // `RUST_LOG=kognit=debug,kognit_ai=trace cargo run` to see logs. (The
+    // binary is named `kognit`, so that is the log target, not `kognit_app`.)
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "kognit_app=info,kognit_ai=info".into()),
+                .unwrap_or_else(|_| "kognit=info,kognit_ai=info".into()),
         )
         .init();
 
