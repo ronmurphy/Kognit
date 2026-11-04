@@ -37,6 +37,10 @@ layer can be understood on its own.
   changed, they are reviewed one at a time. (Reviews can be turned off in
   Settings if you prefer edits to land immediately.)
 - Model and effort pickers in the chat header, fed from the live model list.
+- Autonomy is your call, in Settings and saved: "Auto-apply edits" skips the
+  diff review, and "Auto-approve commands and file operations" skips the
+  Allow/Deny cards. Both are off by default, and a badge shows when
+  auto-approve is on.
 - Settings window for API key, model, effort level, thinking display, review
   mode, and API base URL.
 

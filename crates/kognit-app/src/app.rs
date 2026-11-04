@@ -405,6 +405,42 @@ impl KognitApp {
                                 .speed(500),
                         );
                         ui.end_row();
+
+                        ui.label("API base URL");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.settings.base_url)
+                                .desired_width(300.0),
+                        )
+                        .on_hover_text(
+                            "Leave as is unless you use a proxy or a local test server \
+                             (tools/fake-claude.py).",
+                        );
+                        ui.end_row();
+
+                        ui.label("Autonomy");
+                        ui.vertical(|ui| {
+                            // Stored as "review on"; shown as "auto-apply" because
+                            // that is the choice the user is making.
+                            let mut auto_apply = !self.settings.review_edits;
+                            ui.checkbox(&mut auto_apply, "Auto-apply edits (skip the diff review)")
+                                .on_hover_text("Edits land immediately. Still undoable with Undo.");
+                            self.settings.review_edits = !auto_apply;
+                            ui.checkbox(
+                                &mut self.settings.auto_approve_tools,
+                                "Auto-approve commands and file operations",
+                            )
+                            .on_hover_text(
+                                "Skips the Allow/Deny card for run_command, get_diagnostics, \
+                                 rename_file and delete_file. Questions from ask_user still show.",
+                            );
+                            if self.settings.auto_approve_tools {
+                                ui.colored_label(
+                                    ui.visuals().warn_fg_color,
+                                    "Claude can run any shell command without asking while this is on.",
+                                );
+                            }
+                        });
+                        ui.end_row();
                     });
                 ui.add_space(8.0);
                 ui.weak("Fonts: JetBrains Mono Nerd Font + Noto Sans Symbols 2 (embedded)");
@@ -672,6 +708,7 @@ impl eframe::App for KognitApp {
         let ctx = &ctx;
         // 1. Absorb anything the background agent produced since last frame.
         self.poll_models();
+        self.chat.set_auto_approve(self.settings.auto_approve_tools);
         let actions = self.chat.poll_events();
         if let Some(active) = actions.active {
             self.apply_fs_events(&actions.fs_events);

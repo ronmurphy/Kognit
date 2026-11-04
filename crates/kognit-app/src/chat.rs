@@ -124,6 +124,8 @@ pub struct ChatPanel {
     answer_draft: String,
     /// State of the "always allow" checkbox on the current card.
     remember_choice: bool,
+    /// Mirror of the `auto_approve_tools` setting, refreshed each frame.
+    auto_approve: bool,
 }
 
 impl ChatPanel {
@@ -146,7 +148,13 @@ impl ChatPanel {
             always_allow: HashSet::new(),
             answer_draft: String::new(),
             remember_choice: false,
+            auto_approve: false,
         }
+    }
+
+    /// Called by the app each frame so the panel knows the current setting.
+    pub fn set_auto_approve(&mut self, on: bool) {
+        self.auto_approve = on;
     }
 
     /// Pull the next tool question off the channel, auto-answering approvals
@@ -159,8 +167,20 @@ impl ChatPanel {
             return;
         };
         while let Ok(req) = rx.try_recv() {
-            if let UserPrompt::Approve { remember_key, .. } = &req.prompt {
+            if let UserPrompt::Approve {
+                remember_key,
+                detail,
+                ..
+            } = &req.prompt
+            {
                 if self.always_allow.contains(remember_key) {
+                    req.reply(UserReply::Approved(true));
+                    continue;
+                }
+                if self.auto_approve {
+                    // The user opted in via Settings. Still leave a trace.
+                    self.entries
+                        .push(Entry::Info(format!("Auto-approved: {detail}")));
                     req.reply(UserReply::Approved(true));
                     continue;
                 }
@@ -583,6 +603,12 @@ impl ChatPanel {
                     if self.busy {
                         ui.spinner();
                         ui.weak("working…");
+                    }
+                    if self.auto_approve {
+                        ui.colored_label(ui.visuals().warn_fg_color, "auto-approve on")
+                            .on_hover_text(
+                                "Commands and file operations run without asking (Settings).",
+                            );
                     }
                     if send || ctrl_enter {
                         let ctx = ui.ctx().clone();

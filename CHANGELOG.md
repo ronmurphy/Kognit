@@ -9,7 +9,19 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-05
 
-### Project instructions, memory, prompt caching - commit: pending
+### Autonomy settings: auto-apply edits, auto-approve tools - commit: pending
+- New setting `auto_approve_tools` (default off, saved in config.toml):
+  when on, approval cards for `run_command`, `get_diagnostics`,
+  `rename_file` and `delete_file` are answered Allow automatically, with an
+  "Auto-approved: ..." line in the transcript and an "auto-approve on"
+  badge next to Send. `ask_user` questions still show.
+- The existing `review_edits` setting is now presented as "Auto-apply
+  edits (skip the diff review)" under an Autonomy heading in Settings.
+- Settings window gains the API base URL row and the Autonomy rows, which an
+  earlier patch had silently failed to add.
+- Files: `crates/kognit-app/src/{config,chat,app}.rs`.
+
+### Project instructions, memory, prompt caching - commit aea19d1
 - `KOGNIT.md` (or `CLAUDE.md`, or `AGENTS.md`) in the workspace root is read
   into the system prompt on every send (capped at 16 KB).
 - `remember` appends a note to `.kognit/memory.md`; `recall` reads it. The

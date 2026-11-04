@@ -16,8 +16,11 @@ pub struct Settings {
     pub refusal_fallback: bool,
     pub max_tokens: u32,
     /// Show a diff and ask before applying the model's edits. Turning this
-    /// off applies them immediately (still undoable).
+    /// off applies them immediately (still undoable). Off = "auto-apply".
     pub review_edits: bool,
+    /// Answer every approval card (commands, diagnostics, rename, delete)
+    /// with Allow automatically. Off by default; the user's explicit choice.
+    pub auto_approve_tools: bool,
     /// API endpoint. Change only for a proxy or a local test server.
     pub base_url: String,
     /// Last opened folder, reopened on launch.
@@ -34,6 +37,7 @@ impl Default for Settings {
             refusal_fallback: true,
             max_tokens: 64_000,
             review_edits: true,
+            auto_approve_tools: false,
             base_url: kognit_ai::anthropic::DEFAULT_BASE_URL.to_owned(),
             last_workspace: None,
         }

@@ -156,7 +156,9 @@ replies when clicked. Nothing blocks: the tokio worker is free while the
 card sits there, and the agent loop simply has not received the tool result
 yet. "Always allow this exact command this session" is a `HashSet<String>`
 of command strings in the chat panel; matching requests are answered
-without a card.
+without a card. The `auto_approve_tools` setting (off by default) answers
+every approval the same way, leaving an "Auto-approved" line in the
+transcript; `ask_user` questions are never auto-answered.
 
 Tools that change the disk directly (rename, delete, and any shell command)
 record an `FsEvent`. When the run ends the app replays them: a renamed open
