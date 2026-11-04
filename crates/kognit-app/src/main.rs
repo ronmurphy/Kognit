@@ -12,6 +12,7 @@ mod file_tree;
 mod fonts;
 mod review;
 mod shell;
+mod terminal;
 mod workspace;
 
 use std::path::PathBuf;

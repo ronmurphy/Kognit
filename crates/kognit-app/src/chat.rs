@@ -108,6 +108,8 @@ pub struct AgentContext {
     pub instructions: Option<(String, String)>,
     /// Contents of .kognit/memory.md, if any.
     pub memory: Option<String>,
+    /// Where tools mirror command output (the terminal panel).
+    pub output_log: Option<mpsc::UnboundedSender<String>>,
 }
 
 // This `From` impl is what lets `run_agent` send straight into our channel.
@@ -813,6 +815,9 @@ impl ChatPanel {
             agent.caret.clone(),
         )
         .with_interact(interact_tx);
+        if let Some(tx) = &agent.output_log {
+            executor = executor.with_output_log(tx.clone());
+        }
         let ctx = ctx.clone();
 
         // The whole agent run happens inside this task. `move` hands ownership
@@ -844,7 +849,10 @@ impl ChatPanel {
     ) -> HeaderAction {
         let mut action = HeaderAction::default();
         ui.horizontal(|ui| {
-            ui.heading("Chat");
+            // The pickers need the room; drop the heading in a narrow panel.
+            if ui.available_width() > 620.0 {
+                ui.heading("Chat");
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add_enabled(!self.busy, egui::Button::new("New chat"))

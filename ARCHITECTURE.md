@@ -249,6 +249,23 @@ a scripted turn with tool calls. With Settings pointing at it, every layer
 from HTTP parsing to the review pane runs unchanged. `KOGNIT_DEV_PROMPT`
 submits a prompt on the first frame so a run can be fully scripted.
 
+## The terminal
+
+`kognit-app/src/terminal.rs` has three parts. A pseudo-terminal from
+`portable-pty` gives the shell a real tty; a reader thread pumps its output
+into a `vt100::Parser`, which maintains the grid of styled cells; and a widget
+paints that grid with one `LayoutJob` per row (runs of identical style become
+one section) and turns key presses into the bytes a terminal expects. The
+widget asks egui for a focus lock so Tab and the arrows reach the shell.
+
+The user's shell gets the user's environment. Commands run for an agent
+(`TermSession::command`) get the same secret-scrubbed environment as
+`run_command`, and keep their raw output for agents that ask for it.
+
+A log-only session (no process) backs the "Agent output" tab: tools send
+their command and output down a channel and the app appends it, so colours in
+compiler output render the same as in a real terminal.
+
 ## The ACP backend
 
 `kognit-app/src/acp.rs` makes Kognit a client for the Agent Client Protocol.

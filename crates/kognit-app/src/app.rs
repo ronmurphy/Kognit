@@ -20,6 +20,7 @@ use crate::doc_tools::{CaretInfo, DocKey, FileChange, FsEvent, SelectionInfo};
 use crate::editor::EditorPane;
 use crate::file_tree::FileTree;
 use crate::review::{review_ui, ReviewAction};
+use crate::terminal::TerminalPanel;
 
 pub struct KognitApp {
     settings: Settings,
@@ -43,6 +44,10 @@ pub struct KognitApp {
     review: Option<(DocKey, DiffReview, bool)>,
     /// Files an ACP agent wrote during the current turn, for review when it ends.
     acp_changes: Vec<FileChange>,
+    terminal: TerminalPanel,
+    /// Command output from tools, mirrored into the terminal's log tab.
+    output_log_tx: tokio::sync::mpsc::UnboundedSender<String>,
+    output_log_rx: tokio::sync::mpsc::UnboundedReceiver<String>,
     /// Further changed documents waiting their turn.
     review_queue: VecDeque<FileChange>,
     /// Development aid: a prompt from `KOGNIT_DEV_PROMPT` to send on the
@@ -61,6 +66,7 @@ impl KognitApp {
 
         let settings = Settings::load();
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let (output_log_tx, output_log_rx) = tokio::sync::mpsc::unbounded_channel();
 
         let mut app = Self {
             settings,
@@ -76,6 +82,9 @@ impl KognitApp {
             pending_open: None,
             review: None,
             acp_changes: Vec::new(),
+            terminal: TerminalPanel::default(),
+            output_log_tx,
+            output_log_rx,
             review_queue: VecDeque::new(),
             dev_prompt: std::env::var("KOGNIT_DEV_PROMPT")
                 .ok()
@@ -249,6 +258,20 @@ impl KognitApp {
             },
             instructions,
             memory,
+            output_log: Some(self.output_log_tx.clone()),
+        }
+    }
+
+    fn toggle_terminal(&mut self, ctx: &egui::Context) {
+        self.settings.terminal_open = !self.settings.terminal_open;
+        if self.settings.terminal_open && self.terminal.sessions.is_empty() {
+            let root = self.files.root().map(PathBuf::from);
+            if let Err(e) = self.terminal.open_shell(root.as_deref(), ctx) {
+                self.status = e;
+            }
+        }
+        if let Err(e) = self.settings.save() {
+            tracing::warn!("could not save settings: {e}");
         }
     }
 
@@ -369,6 +392,21 @@ impl KognitApp {
                     }
                 });
                 ui.menu_button("View", |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(if self.settings.terminal_open {
+                                "Hide Terminal"
+                            } else {
+                                "Show Terminal"
+                            })
+                            .shortcut_text("Ctrl+`"),
+                        )
+                        .clicked()
+                    {
+                        self.toggle_terminal(ctx);
+                        ui.close();
+                    }
+                    ui.separator();
                     ui.label(egui::RichText::new("Theme").weak().small());
                     let mut pref = ctx.options(|o| o.theme_preference);
                     let before = pref;
@@ -873,6 +911,10 @@ impl KognitApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        let term = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Backtick);
+        if ctx.input_mut(|i| i.consume_shortcut(&term)) {
+            self.toggle_terminal(ctx);
+        }
         let save = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::S);
         if ctx.input_mut(|i| i.consume_shortcut(&save)) {
             if self.editor.doc.path().is_some() {
@@ -929,6 +971,17 @@ impl eframe::App for KognitApp {
                 .submit(ctx, &self.rt, self.provider.clone(), &agent, prompt);
         }
 
+        // Command output from tools goes to the terminal's log tab.
+        let mut logged = false;
+        while let Ok(text) = self.output_log_rx.try_recv() {
+            self.terminal.log_agent_output(&text);
+            logged = true;
+        }
+        if logged && !self.settings.terminal_open {
+            self.settings.terminal_open = true;
+        }
+        self.editor.suppress_shortcuts = self.settings.terminal_open && self.terminal.focused;
+
         // Hand "Ask Claude about selection" to the chat box.
         if self.editor.ask_claude.take().is_some() {
             self.chat.prefill("About the selected text: ");
@@ -975,6 +1028,16 @@ impl eframe::App for KognitApp {
                     .ui(ui, &self.rt, self.provider.clone(), &agent, header);
                 self.apply_header_action(action);
             });
+
+        if self.settings.terminal_open {
+            let root = self.files.root().map(PathBuf::from);
+            egui::Panel::bottom("terminal")
+                .resizable(true)
+                .default_size(240.0)
+                .show(ui, |ui| {
+                    self.terminal.ui(ui, root);
+                });
+        }
 
         egui::CentralPanel::default().show(ui, |ui| {
             if let Some((_, review, applied)) = &mut self.review {

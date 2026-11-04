@@ -37,6 +37,9 @@ layer can be understood on its own.
   hunk, then apply. Applied changes are one undo step. When several files
   changed, they are reviewed one at a time. (Reviews can be turned off in
   Settings if you prefer edits to land immediately.)
+- A built-in terminal (View ▸ Show Terminal, Ctrl+`): a real shell in your
+  workspace folder, plus an "Agent output" tab that mirrors every command
+  Claude runs, with its exit status.
 - Model and effort pickers in the chat header, fed from the live model list.
 - A second backend: any Agent Client Protocol agent, such as Claude Code
   through its ACP adapter, running on your Claude subscription instead of API

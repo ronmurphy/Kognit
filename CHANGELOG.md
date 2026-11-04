@@ -9,7 +9,22 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-05
 
-### Edit menu, find, go to line, context menu - commit: pending
+### Built-in terminal - commit: pending
+- Bottom panel with tabs (View ▸ Show Terminal, Ctrl+`): a real shell in
+  the workspace folder via a pseudo-terminal (`portable-pty`), rendered
+  from a VT100/xterm emulator (`vt100`) with 256 colours, bold, italics,
+  underline, scrollback on the mouse wheel, and keyboard input mapped to
+  terminal bytes (Ctrl+letter, arrows, Home/End, PageUp/Down, F1-F4).
+- "Agent output" log tab: everything `run_command` and `get_diagnostics`
+  run is mirrored there with its exit status, so the user sees what the
+  model saw. Opens the panel automatically.
+- Editor shortcuts (Ctrl+F etc.) are not stolen while the terminal has focus.
+- `TermSession::command` runs an argv in a PTY with a scrubbed environment and
+  keeps raw output; groundwork for the ACP terminal capability.
+- Files: `crates/kognit-app/src/terminal.rs`, `app.rs`, `doc_tools.rs`,
+  `chat.rs`, `config.rs`, `editor.rs`.
+
+### Edit menu, find, go to line, context menu - commit 0cb97c8
 - Edit menu: Undo, Redo, Cut, Copy, Paste, Select All, Find…, Go to Line…,
   Ask Claude about selection, with shortcut hints. The keyboard shortcuts
   themselves already worked inside the text widget; this makes them visible.

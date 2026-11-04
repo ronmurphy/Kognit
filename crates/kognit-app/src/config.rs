@@ -28,6 +28,8 @@ pub struct Settings {
     pub backend: String,
     /// Command line that starts the ACP agent (parsed shell-style).
     pub acp_command: String,
+    /// Whether the terminal panel is shown.
+    pub terminal_open: bool,
     /// Last opened folder, reopened on launch.
     pub last_workspace: Option<PathBuf>,
 }
@@ -46,6 +48,7 @@ impl Default for Settings {
             base_url: kognit_ai::anthropic::DEFAULT_BASE_URL.to_owned(),
             backend: "api".to_owned(),
             acp_command: "claude-agent-acp".to_owned(),
+            terminal_open: false,
             last_workspace: None,
         }
     }

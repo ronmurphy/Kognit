@@ -105,6 +105,8 @@ pub struct WorkspaceTools {
     /// every approval is denied.
     interact: Option<InteractSender>,
     fs_events: Vec<FsEvent>,
+    /// Where to mirror command output for the user (the terminal panel).
+    output_log: Option<tokio::sync::mpsc::UnboundedSender<String>>,
 }
 
 const MAX_GIT_LOG: u64 = 50;
@@ -138,6 +140,19 @@ impl WorkspaceTools {
             caret,
             interact: None,
             fs_events: Vec::new(),
+            output_log: None,
+        }
+    }
+
+    /// Mirror command output to the GUI's terminal panel.
+    pub fn with_output_log(mut self, tx: tokio::sync::mpsc::UnboundedSender<String>) -> Self {
+        self.output_log = Some(tx);
+        self
+    }
+
+    fn log_output(&self, text: String) {
+        if let Some(tx) = &self.output_log {
+            let _ = tx.send(text);
         }
     }
 
@@ -506,6 +521,7 @@ impl WorkspaceTools {
                     (false, Some(c)) => format!("exit code {c}"),
                     (false, None) => "killed by signal".to_owned(),
                 };
+                self.log_output(format!("$ {command}\n{}\n[{status}]\n\n", r.output));
                 ToolOutcome::Ok(format!("$ {command}\n[{status}]\n{}", r.output))
             }
             Err(e) => ToolOutcome::Err(e),
@@ -532,6 +548,10 @@ impl WorkspaceTools {
                 Ok(r) => r,
                 Err(e) => return ToolOutcome::Err(e),
             };
+        self.log_output(format!(
+            "$ {command}\n{}\n[exit code {:?}]\n\n",
+            result.output, result.exit_code
+        ));
         let diags = parse_diagnostics(&result.output);
         let errors = diags.iter().filter(|d| d.level == "error").count();
         let warnings = diags.len() - errors;

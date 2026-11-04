@@ -65,6 +65,9 @@ pub struct EditorPane {
     /// Set when the user picks "Ask Claude about selection"; the app moves
     /// it into the chat box.
     pub ask_claude: Option<String>,
+    /// True while another widget (the terminal) owns the keyboard, so Ctrl+F
+    /// and friends are not stolen from it.
+    pub suppress_shortcuts: bool,
 }
 
 impl EditorPane {
@@ -80,6 +83,7 @@ impl EditorPane {
             find: FindState::default(),
             goto: GotoState::default(),
             ask_claude: None,
+            suppress_shortcuts: false,
         }
     }
 
@@ -404,7 +408,7 @@ impl EditorPane {
     pub fn ui(&mut self, ui: &mut egui::Ui, read_only: bool) {
         self.toolbar(ui, read_only);
         ui.separator();
-        if !read_only {
+        if !read_only && !self.suppress_shortcuts {
             self.shortcuts(&ui.ctx().clone());
         }
         self.find_bar(ui);

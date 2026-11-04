@@ -27,10 +27,10 @@ history. See `ARCHITECTURE.md` for how things are built.
   the old one (ACP session resume where the agent supports it). *(requested)*
 - ~~**Edit menu and editor basics.**~~ done (menu, context menu, find, go
   to line). Find-and-replace is the natural next step.
-- **Built-in terminal (optional).** A real terminal pane (PTY) at the bottom:
-  for the user, for `run_command` output, and as the ACP `terminal/*`
-  capability so agents like Claude Code can run commands through Kognit
-  with the output visible. *(requested)*
+- ~~**Built-in terminal.**~~ done for the user and for `run_command`
+  output. Still to do: the ACP `terminal/*` capability so Claude Code's
+  commands run through Kognit, text selection and copy in the terminal, a
+  search in scrollback.
 - **Image attachments** in chat (paste a screenshot, ask about it).
 - **Git awareness in the UI.** Modified markers in the file tree (the model
   side is done).
