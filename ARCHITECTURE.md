@@ -295,7 +295,15 @@ Accepted and rejecting one reverts it and saves. The agent already asked
 permission before each edit, so this is a second look, not the only gate.
 
 Kognit's own tools are not offered in this mode; the agent brings its own.
-Terminal capability is not advertised yet, so agents run commands themselves.
+
+Kognit advertises the ACP terminal capability. `terminal/create` starts a
+`TermSession::command` in the panel (new tab, scrubbed environment, working
+directory checked against the workspace) and returns an id; `terminal/output`
+returns the raw output with escape codes stripped plus the exit status if
+known; `terminal/wait_for_exit` is parked in a list the app checks every
+frame and answered when the child exits; `kill` and `release` do what they
+say, and a released tab stays visible for the user. So when Claude Code runs
+`cargo test`, it runs inside Kognit where you can watch it and stop it.
 
 ## Things that are intentionally not here yet
 

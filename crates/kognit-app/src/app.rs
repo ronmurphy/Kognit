@@ -45,6 +45,14 @@ pub struct KognitApp {
     /// Files an ACP agent wrote during the current turn, for review when it ends.
     acp_changes: Vec<FileChange>,
     terminal: TerminalPanel,
+    /// ACP terminal id -> terminal session uid.
+    acp_terminals: std::collections::HashMap<String, u64>,
+    acp_terminal_seq: u64,
+    /// Agents waiting for a command to finish.
+    acp_waiters: Vec<(
+        u64,
+        tokio::sync::oneshot::Sender<Result<crate::acp::ExitInfo, String>>,
+    )>,
     /// Command output from tools, mirrored into the terminal's log tab.
     output_log_tx: tokio::sync::mpsc::UnboundedSender<String>,
     output_log_rx: tokio::sync::mpsc::UnboundedReceiver<String>,
@@ -83,6 +91,9 @@ impl KognitApp {
             review: None,
             acp_changes: Vec::new(),
             terminal: TerminalPanel::default(),
+            acp_terminals: std::collections::HashMap::new(),
+            acp_terminal_seq: 0,
+            acp_waiters: Vec::new(),
             output_log_tx,
             output_log_rx,
             review_queue: VecDeque::new(),
@@ -660,6 +671,122 @@ impl KognitApp {
         }
     }
 
+    /// Serve one `terminal/*` request from an ACP agent using the terminal panel.
+    fn handle_acp_terminal(&mut self, ev: crate::acp::AcpEvent, ctx: &egui::Context) {
+        use crate::acp::{AcpEvent, ExitInfo, TerminalSnapshot};
+        match ev {
+            AcpEvent::TerminalCreate {
+                command,
+                args,
+                env,
+                cwd,
+                reply,
+            } => {
+                let root = self.files.root().map(PathBuf::from);
+                let cwd = match cwd {
+                    Some(c) => match self.acp_path_allowed(&c) {
+                        Ok(p) => Some(p),
+                        Err(e) => {
+                            let _ = reply.send(Err(e));
+                            return;
+                        }
+                    },
+                    None => root,
+                };
+                let mut argv = vec![command];
+                argv.extend(args);
+                match self.terminal.open_command(&argv, cwd.as_deref(), &env, ctx) {
+                    Ok(uid) => {
+                        self.acp_terminal_seq += 1;
+                        let id = format!("kognit-term-{}", self.acp_terminal_seq);
+                        self.acp_terminals.insert(id.clone(), uid);
+                        self.settings.terminal_open = true;
+                        let _ = reply.send(Ok(id));
+                    }
+                    Err(e) => {
+                        let _ = reply.send(Err(e));
+                    }
+                }
+            }
+            AcpEvent::TerminalOutput { id, reply } => {
+                let result = match self.acp_terminals.get(&id).copied() {
+                    Some(uid) => match self.terminal.session_mut(uid) {
+                        Some(s) => {
+                            s.poll_exit();
+                            let (output, truncated) = s.agent_output();
+                            Ok(TerminalSnapshot {
+                                output,
+                                truncated,
+                                exit: s.exit_code.map(|c| ExitInfo {
+                                    code: Some(c),
+                                    signal: s.exit_signal.clone(),
+                                }),
+                            })
+                        }
+                        None => Err("terminal was closed".into()),
+                    },
+                    None => Err(format!("unknown terminal {id}")),
+                };
+                let _ = reply.send(result);
+            }
+            AcpEvent::TerminalWait { id, reply } => match self.acp_terminals.get(&id).copied() {
+                Some(uid) => self.acp_waiters.push((uid, reply)),
+                None => {
+                    let _ = reply.send(Err(format!("unknown terminal {id}")));
+                }
+            },
+            AcpEvent::TerminalKill { id, reply } => {
+                if let Some(s) = self
+                    .acp_terminals
+                    .get(&id)
+                    .copied()
+                    .and_then(|uid| self.terminal.session_mut(uid))
+                {
+                    s.kill();
+                }
+                let _ = reply.send(Ok(()));
+            }
+            AcpEvent::TerminalRelease { id, reply } => {
+                // Kill if still running; keep the tab so the user can read it.
+                if let Some(uid) = self.acp_terminals.remove(&id) {
+                    if let Some(s) = self.terminal.session_mut(uid) {
+                        if s.is_running() {
+                            s.kill();
+                        }
+                    }
+                }
+                let _ = reply.send(Ok(()));
+            }
+            _ => {}
+        }
+    }
+
+    /// Answer `terminal/wait_for_exit` requests whose command has finished.
+    fn resolve_acp_waiters(&mut self) {
+        if self.acp_waiters.is_empty() {
+            return;
+        }
+        self.terminal.poll_all();
+        let mut still = Vec::new();
+        for (uid, reply) in self.acp_waiters.drain(..) {
+            match self.terminal.session_mut(uid) {
+                Some(s) if s.exit_code.is_some() => {
+                    let _ = reply.send(Ok(crate::acp::ExitInfo {
+                        code: s.exit_code,
+                        signal: s.exit_signal.clone(),
+                    }));
+                }
+                Some(_) => still.push((uid, reply)),
+                None => {
+                    let _ = reply.send(Err("terminal was closed".into()));
+                }
+            }
+        }
+        self.acp_waiters = still;
+        // While a command runs the chat is busy, which already keeps frames
+        // coming (and the terminal's reader thread repaints on output).
+    }
+
     /// Is `path` inside the open workspace? ACP agents send absolute paths.
     fn acp_path_allowed(&self, path: &std::path::Path) -> Result<PathBuf, String> {
         let Some(root) = self.files.root() else {
@@ -954,6 +1081,10 @@ impl eframe::App for KognitApp {
         for (path, content, reply) in actions.acp_writes {
             let _ = reply.send(self.acp_write(&path, content));
         }
+        for ev in actions.acp_terminal {
+            self.handle_acp_terminal(ev, ctx);
+        }
+        self.resolve_acp_waiters();
         if actions.acp_turn_done {
             let changes = std::mem::take(&mut self.acp_changes);
             if !changes.is_empty() {

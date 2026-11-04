@@ -8,7 +8,7 @@ history. See `ARCHITECTURE.md` for how things are built.
 1. ~~Workspace, editor, Markdown preview, streaming chat, tool-based edits~~
 2. ~~Diff review: accept or reject each hunk before it lands~~
 3. ~~Workspace tools: list, read, open and create files anywhere in the folder~~
-4. ~~Agent Client Protocol client, so external agents (Claude Code first) can drive the editor~~ (done; terminal capability and session resume still to do)
+4. ~~Agent Client Protocol client, so external agents (Claude Code first) can drive the editor~~ (done, including the terminal capability; session resume still to do)
 5. Multiple open documents (tabs); also removes the save prompt between multi-file reviews
 6. Find and replace (find and go-to-line are done), basic editor niceties
 7. A second API provider (OpenAI-compatible endpoint, which covers Ollama and friends)
@@ -27,10 +27,9 @@ history. See `ARCHITECTURE.md` for how things are built.
   the old one (ACP session resume where the agent supports it). *(requested)*
 - ~~**Edit menu and editor basics.**~~ done (menu, context menu, find, go
   to line). Find-and-replace is the natural next step.
-- ~~**Built-in terminal.**~~ done for the user and for `run_command`
-  output. Still to do: the ACP `terminal/*` capability so Claude Code's
-  commands run through Kognit, text selection and copy in the terminal, a
-  search in scrollback.
+- ~~**Built-in terminal.**~~ done: user shell, `run_command` mirror, and the
+  ACP `terminal/*` capability. Still to do: text selection and copy in the
+  terminal, search in scrollback, clickable file paths.
 - **Image attachments** in chat (paste a screenshot, ask about it).
 - **Git awareness in the UI.** Modified markers in the file tree (the model
   side is done).

@@ -9,7 +9,19 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-05
 
-### Built-in terminal - commit: pending
+### ACP terminal capability - commit: pending
+- Kognit now advertises `terminal: true` to ACP agents and serves
+  `terminal/create`, `terminal/output`, `terminal/wait_for_exit`,
+  `terminal/kill` and `terminal/release`. An agent's command runs in a PTY
+  session in Kognit's terminal panel (a new tab, panel opens automatically),
+  with a secret-scrubbed environment and a working directory inside the
+  workspace. Output served back has escape codes stripped.
+- Released terminals keep their tab so the user can read the output.
+- `tools/fake-acp-agent.py` runs a command through the client terminal when
+  offered; the round-trip test covers it end to end with real PTYs.
+- Files: `crates/kognit-app/src/{acp,terminal,chat,app}.rs`, `tools/fake-acp-agent.py`.
+
+### Built-in terminal - commit 6df378f
 - Bottom panel with tabs (View ▸ Show Terminal, Ctrl+`): a real shell in
   the workspace folder via a pseudo-terminal (`portable-pty`), rendered
   from a VT100/xterm emulator (`vt100`) with 256 colours, bold, italics,

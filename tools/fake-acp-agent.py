@@ -72,6 +72,7 @@ def request(method, params):
 
 CANCELLED = set()
 SESSION_CWD = {}
+CLIENT_HAS_TERMINAL = False
 
 
 def chunk(session_id, text, kind="agent_message_chunk"):
@@ -123,6 +124,24 @@ def handle_prompt(req_id, params):
         return
 
     if allowed:
+        # If the client offers terminals, run a command through it and record
+        # the result in the file, so a test can check the whole round trip.
+        if CLIENT_HAS_TERMINAL:
+            notify("session/update", {"sessionId": sid, "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "call_cmd", "title": "Run echo",
+                "kind": "execute", "status": "in_progress"}})
+            term = request("terminal/create", {
+                "sessionId": sid, "command": "sh",
+                "args": ["-c", "echo from-acp-terminal; exit 3"], "cwd": cwd})
+            tid = term["terminalId"]
+            exit_info = request("terminal/wait_for_exit", {"sessionId": sid, "terminalId": tid})
+            out = request("terminal/output", {"sessionId": sid, "terminalId": tid})
+            request("terminal/release", {"sessionId": sid, "terminalId": tid})
+            summary = f"terminal said: {out['output'].strip()} (exit {exit_info.get('exitCode')})"
+            notify("session/update", {"sessionId": sid, "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "call_cmd", "status": "completed",
+                "content": [{"type": "content", "content": {"type": "text", "text": summary}}]}})
+            new_content += f"\n_{summary}_\n"
         request("fs/write_text_file", {"sessionId": sid, "path": path, "content": new_content})
         notify("session/update", {"sessionId": sid, "update": {
             "sessionUpdate": "tool_call_update", "toolCallId": "call_edit", "status": "completed"}})
@@ -145,6 +164,8 @@ def main():
         req_id = msg.get("id")
         params = msg.get("params", {})
         if method == "initialize":
+            global CLIENT_HAS_TERMINAL
+            CLIENT_HAS_TERMINAL = bool(params.get("clientCapabilities", {}).get("terminal"))
             respond(req_id, {
                 "protocolVersion": 1,
                 "agentCapabilities": {"loadSession": False},

@@ -25,11 +25,15 @@ use std::str::FromStr;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ClientCapabilities, ContentBlock, FileSystemCapabilities,
-    InitializeRequest, NewSessionRequest, PermissionOptionKind, PromptRequest, ReadTextFileRequest,
-    ReadTextFileResponse, RequestPermissionOutcome, RequestPermissionRequest,
-    RequestPermissionResponse, SelectedPermissionOutcome, SessionNotification, SessionUpdate,
-    TextContent, ToolCallContent, WriteTextFileRequest, WriteTextFileResponse,
+    CancelNotification, ClientCapabilities, ContentBlock, CreateTerminalRequest,
+    CreateTerminalResponse, FileSystemCapabilities, InitializeRequest, KillTerminalRequest,
+    KillTerminalResponse, NewSessionRequest, PermissionOptionKind, PromptRequest,
+    ReadTextFileRequest, ReadTextFileResponse, ReleaseTerminalRequest, ReleaseTerminalResponse,
+    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    SelectedPermissionOutcome, SessionNotification, SessionUpdate, TerminalExitStatus,
+    TerminalOutputRequest, TerminalOutputResponse, TextContent, ToolCallContent,
+    WaitForTerminalExitRequest, WaitForTerminalExitResponse, WriteTextFileRequest,
+    WriteTextFileResponse,
 };
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::{AcpAgent, Agent, Client};
@@ -75,12 +79,57 @@ pub enum AcpEvent {
     },
     /// A permission request, already shaped as an approval card.
     Interact(UserRequest),
+    /// `terminal/create`: run `command args` in a Kognit terminal tab.
+    TerminalCreate {
+        command: String,
+        args: Vec<String>,
+        env: Vec<(String, String)>,
+        cwd: Option<PathBuf>,
+        reply: oneshot::Sender<Result<String, String>>,
+    },
+    /// `terminal/output`: what the command printed so far, and its exit if done.
+    TerminalOutput {
+        id: String,
+        reply: oneshot::Sender<Result<TerminalSnapshot, String>>,
+    },
+    /// `terminal/wait_for_exit`: answered when the command finishes.
+    TerminalWait {
+        id: String,
+        reply: oneshot::Sender<Result<ExitInfo, String>>,
+    },
+    TerminalKill {
+        id: String,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    TerminalRelease {
+        id: String,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
     PromptDone {
         stop_reason: String,
     },
     Error(String),
     /// The connection ended (agent exited or we closed it).
     Closed,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExitInfo {
+    pub code: Option<u32>,
+    pub signal: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TerminalSnapshot {
+    pub output: String,
+    pub truncated: bool,
+    pub exit: Option<ExitInfo>,
+}
+
+fn exit_status(e: &ExitInfo) -> TerminalExitStatus {
+    TerminalExitStatus::new()
+        .exit_code(e.code)
+        .signal(e.signal.clone())
 }
 
 /// The GUI's end of a running agent.
@@ -201,6 +250,11 @@ async fn run(
     let ev_perm = events.clone();
     let ev_read = events.clone();
     let ev_write = events.clone();
+    let ev_tcreate = events.clone();
+    let ev_tout = events.clone();
+    let ev_twait = events.clone();
+    let ev_tkill = events.clone();
+    let ev_trel = events.clone();
     let ev_main = events;
 
     Client
@@ -325,13 +379,100 @@ async fn run(
             },
             agent_client_protocol::on_receive_request!(),
         )
+        // Terminal capability: the agent's commands run in Kognit's terminal
+        // panel, visible to the user, with the output served back on request.
+        .on_receive_request(
+            async move |req: CreateTerminalRequest, responder, _cx| {
+                let (tx, rx) = oneshot::channel();
+                let _ = ev_tcreate.send(AcpEvent::TerminalCreate {
+                    command: req.command,
+                    args: req.args,
+                    env: req.env.into_iter().map(|e| (e.name, e.value)).collect(),
+                    cwd: req.cwd,
+                    reply: tx,
+                });
+                match rx.await {
+                    Ok(Ok(id)) => responder.respond(CreateTerminalResponse::new(id)),
+                    Ok(Err(e)) => responder.respond_with_internal_error(e),
+                    Err(_) => responder.respond_with_internal_error("Kognit closed"),
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: TerminalOutputRequest, responder, _cx| {
+                let (tx, rx) = oneshot::channel();
+                let _ = ev_tout.send(AcpEvent::TerminalOutput {
+                    id: req.terminal_id.0.to_string(),
+                    reply: tx,
+                });
+                match rx.await {
+                    Ok(Ok(snap)) => responder.respond(
+                        TerminalOutputResponse::new(snap.output, snap.truncated)
+                            .exit_status(snap.exit.as_ref().map(exit_status)),
+                    ),
+                    Ok(Err(e)) => responder.respond_with_internal_error(e),
+                    Err(_) => responder.respond_with_internal_error("Kognit closed"),
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: WaitForTerminalExitRequest, responder, _cx| {
+                let (tx, rx) = oneshot::channel();
+                let _ = ev_twait.send(AcpEvent::TerminalWait {
+                    id: req.terminal_id.0.to_string(),
+                    reply: tx,
+                });
+                match rx.await {
+                    Ok(Ok(info)) => {
+                        responder.respond(WaitForTerminalExitResponse::new(exit_status(&info)))
+                    }
+                    Ok(Err(e)) => responder.respond_with_internal_error(e),
+                    Err(_) => responder.respond_with_internal_error("Kognit closed"),
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: KillTerminalRequest, responder, _cx| {
+                let (tx, rx) = oneshot::channel();
+                let _ = ev_tkill.send(AcpEvent::TerminalKill {
+                    id: req.terminal_id.0.to_string(),
+                    reply: tx,
+                });
+                match rx.await {
+                    Ok(Ok(())) => responder.respond(KillTerminalResponse::new()),
+                    Ok(Err(e)) => responder.respond_with_internal_error(e),
+                    Err(_) => responder.respond_with_internal_error("Kognit closed"),
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: ReleaseTerminalRequest, responder, _cx| {
+                let (tx, rx) = oneshot::channel();
+                let _ = ev_trel.send(AcpEvent::TerminalRelease {
+                    id: req.terminal_id.0.to_string(),
+                    reply: tx,
+                });
+                match rx.await {
+                    Ok(Ok(())) => responder.respond(ReleaseTerminalResponse::new()),
+                    Ok(Err(e)) => responder.respond_with_internal_error(e),
+                    Err(_) => responder.respond_with_internal_error("Kognit closed"),
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
         .connect_with(agent, |cx: ConnectionTo<Agent>| async move {
             let init = cx
                 .send_request(
                     InitializeRequest::new(ProtocolVersion::V1).client_capabilities(
-                        ClientCapabilities::new().fs(FileSystemCapabilities::new()
-                            .read_text_file(true)
-                            .write_text_file(true)),
+                        ClientCapabilities::new()
+                            .fs(FileSystemCapabilities::new()
+                                .read_text_file(true)
+                                .write_text_file(true))
+                            .terminal(true),
                     ),
                 )
                 .block_task()
@@ -418,14 +559,87 @@ mod tests {
 
         let mut saw_text = false;
         let mut saw_permission = false;
+        let mut saw_terminal = false;
         let mut stop = None;
+        let mut terms: std::collections::HashMap<String, crate::terminal::TermSession> =
+            std::collections::HashMap::new();
+        let mut waiters: Vec<(String, oneshot::Sender<Result<ExitInfo, String>>)> = Vec::new();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while std::time::Instant::now() < deadline {
+            // Resolve exit waiters as commands finish.
+            for t in terms.values_mut() {
+                t.poll_exit();
+            }
+            let mut still = Vec::new();
+            for (id, reply) in waiters.drain(..) {
+                match terms.get(&id) {
+                    Some(t) if t.exit_code.is_some() => {
+                        let _ = reply.send(Ok(ExitInfo {
+                            code: t.exit_code,
+                            signal: t.exit_signal.clone(),
+                        }));
+                    }
+                    Some(_) => still.push((id, reply)),
+                    None => {
+                        let _ = reply.send(Err("no such terminal".into()));
+                    }
+                }
+            }
+            waiters = still;
             let Ok(ev) = rx.try_recv() else {
                 std::thread::sleep(std::time::Duration::from_millis(20));
                 continue;
             };
             match ev {
+                AcpEvent::TerminalCreate {
+                    command,
+                    args,
+                    env,
+                    cwd,
+                    reply,
+                } => {
+                    saw_terminal = true;
+                    let mut argv = vec![command];
+                    argv.extend(args);
+                    let cwd = cwd.unwrap_or_else(|| ws.clone());
+                    let id = format!("t{}", terms.len() + 1);
+                    match crate::terminal::TermSession::command(&argv, Some(&cwd), &env, None) {
+                        Ok(s) => {
+                            terms.insert(id.clone(), s);
+                            let _ = reply.send(Ok(id));
+                        }
+                        Err(e) => {
+                            let _ = reply.send(Err(e.to_string()));
+                        }
+                    }
+                }
+                AcpEvent::TerminalOutput { id, reply } => {
+                    let _ = reply.send(match terms.get(&id) {
+                        Some(t) => {
+                            let (output, truncated) = t.agent_output();
+                            Ok(TerminalSnapshot {
+                                output,
+                                truncated,
+                                exit: t.exit_code.map(|c| ExitInfo {
+                                    code: Some(c),
+                                    signal: t.exit_signal.clone(),
+                                }),
+                            })
+                        }
+                        None => Err("no such terminal".into()),
+                    });
+                }
+                AcpEvent::TerminalWait { id, reply } => waiters.push((id, reply)),
+                AcpEvent::TerminalKill { id, reply } => {
+                    if let Some(t) = terms.get_mut(&id) {
+                        t.kill();
+                    }
+                    let _ = reply.send(Ok(()));
+                }
+                AcpEvent::TerminalRelease { id, reply } => {
+                    terms.remove(&id);
+                    let _ = reply.send(Ok(()));
+                }
                 AcpEvent::Text(_) => saw_text = true,
                 AcpEvent::ReadFile { path, reply, .. } => {
                     let _ = reply.send(std::fs::read_to_string(path).map_err(|e| e.to_string()));
@@ -451,12 +665,16 @@ mod tests {
         }
         drop(handle);
         assert!(
-            saw_text && saw_permission,
-            "text={saw_text} permission={saw_permission}"
+            saw_text && saw_permission && saw_terminal,
+            "text={saw_text} permission={saw_permission} terminal={saw_terminal}"
         );
         assert_eq!(stop.as_deref(), Some("endturn"));
         let after = std::fs::read_to_string(ws.join("notes.md")).unwrap();
         assert!(after.contains("fake ACP agent"), "{after}");
+        assert!(
+            after.contains("exit 3") && after.contains("from-acp-terminal"),
+            "the agent should have recorded the terminal result in the file: {after}"
+        );
         let _ = std::fs::remove_dir_all(&ws);
     }
 }

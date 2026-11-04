@@ -22,7 +22,10 @@
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+
+static NEXT_UID: AtomicU64 = AtomicU64::new(1);
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize};
 
@@ -39,13 +42,20 @@ struct Pty {
 }
 
 pub struct TermSession {
+    /// Stable identity, so callers can find a session after tabs are
+    /// closed and indices shift.
+    pub uid: u64,
     pub title: String,
     parser: Arc<Mutex<vt100::Parser>>,
     /// Raw bytes as they arrived, capped. For the ACP `terminal/output` call.
     raw: Arc<Mutex<Vec<u8>>>,
+    /// Set once the raw log has been trimmed to the cap.
+    raw_truncated: Arc<Mutex<bool>>,
     pty: Option<Pty>,
     /// Exit code once the child has finished (`None` while running or for logs).
     pub exit_code: Option<u32>,
+    /// Signal name if the child was killed by one.
+    pub exit_signal: Option<String>,
     size: (u16, u16),
 }
 
@@ -73,7 +83,6 @@ impl TermSession {
 
     /// Run one command (argv) in a PTY, e.g. for an agent. The environment is
     /// scrubbed of secrets like `run_command` does.
-    #[allow(dead_code)] // used by the ACP terminal capability (next step) and tests
     pub fn command(
         argv: &[String],
         cwd: Option<&Path>,
@@ -101,11 +110,14 @@ impl TermSession {
     /// A log-only session: no process, text is appended by Kognit itself.
     pub fn log(title: &str) -> Self {
         Self {
+            uid: NEXT_UID.fetch_add(1, Ordering::Relaxed),
             title: title.to_owned(),
             parser: Arc::new(Mutex::new(new_parser(24, 80))),
             raw: Arc::new(Mutex::new(Vec::new())),
+            raw_truncated: Arc::new(Mutex::new(false)),
             pty: None,
             exit_code: None,
+            exit_signal: None,
             size: (24, 80),
         }
     }
@@ -131,7 +143,12 @@ impl TermSession {
 
         let parser = Arc::new(Mutex::new(new_parser(rows, cols)));
         let raw = Arc::new(Mutex::new(Vec::new()));
-        let (p2, r2) = (Arc::clone(&parser), Arc::clone(&raw));
+        let raw_truncated = Arc::new(Mutex::new(false));
+        let (p2, r2, t2) = (
+            Arc::clone(&parser),
+            Arc::clone(&raw),
+            Arc::clone(&raw_truncated),
+        );
         std::thread::Builder::new()
             .name("pty-reader".into())
             .spawn(move || {
@@ -148,6 +165,9 @@ impl TermSession {
                                 if r.len() > RAW_LOG_LIMIT {
                                     let cut = r.len() - RAW_LOG_LIMIT;
                                     r.drain(..cut);
+                                    if let Ok(mut t) = t2.lock() {
+                                        *t = true;
+                                    }
                                 }
                             }
                             if let Some(ctx) = &ctx {
@@ -162,15 +182,18 @@ impl TermSession {
             })?;
 
         Ok(Self {
+            uid: NEXT_UID.fetch_add(1, Ordering::Relaxed),
             title,
             parser,
             raw,
+            raw_truncated,
             pty: Some(Pty {
                 master: pair.master,
                 writer,
                 child,
             }),
             exit_code: None,
+            exit_signal: None,
             size: (rows, cols),
         })
     }
@@ -185,6 +208,7 @@ impl TermSession {
             if self.exit_code.is_none() {
                 if let Ok(Some(status)) = pty.child.try_wait() {
                     self.exit_code = Some(status.exit_code());
+                    self.exit_signal = status.signal().map(str::to_owned);
                 }
             }
         }
@@ -216,12 +240,19 @@ impl TermSession {
     }
 
     /// Everything the process printed so far (raw, capped), as text.
-    #[allow(dead_code)] // ACP terminal/output
     pub fn raw_output(&self) -> String {
         self.raw
             .lock()
             .map(|r| String::from_utf8_lossy(&r).into_owned())
             .unwrap_or_default()
+    }
+
+    /// Output for an agent: escape codes stripped, CRLF normalised, plus
+    /// whether the beginning was dropped to stay under the cap.
+    pub fn agent_output(&self) -> (String, bool) {
+        let text = strip_ansi(&self.raw_output()).replace("\r\n", "\n");
+        let truncated = self.raw_truncated.lock().map(|t| *t).unwrap_or(false);
+        (text, truncated)
     }
 
     /// Plain text of the visible screen (for tests and copy).
@@ -440,6 +471,52 @@ impl TermSession {
     }
 }
 
+/// Remove ANSI escape sequences (colours, cursor movement, OSC titles) from
+/// text so it reads cleanly in a model's context.
+pub fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        match chars.peek() {
+            // CSI: ESC [ params... final byte in 0x40..=0x7e
+            Some('[') => {
+                chars.next();
+                for c in chars.by_ref() {
+                    if ('\x40'..='\x7e').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            // OSC: ESC ] ... terminated by BEL or ESC \
+            Some(']') => {
+                chars.next();
+                let mut prev = '\0';
+                for c in chars.by_ref() {
+                    if c == '\x07' || (prev == '\x1b' && c == '\\') {
+                        break;
+                    }
+                    prev = c;
+                }
+            }
+            // Two-byte escapes like ESC ( B
+            Some('(') | Some(')') => {
+                chars.next();
+                chars.next();
+            }
+            // Single-char escapes (ESC = , ESC > , ...)
+            Some(_) => {
+                chars.next();
+            }
+            None => {}
+        }
+    }
+    out
+}
+
 fn cmd_with_defaults(cmd: &mut CommandBuilder, cwd: Option<&Path>) -> CommandBuilder {
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
@@ -567,6 +644,34 @@ pub struct TerminalPanel {
 }
 
 impl TerminalPanel {
+    /// Start a command session for an agent and show it. Returns its uid.
+    pub fn open_command(
+        &mut self,
+        argv: &[String],
+        cwd: Option<&Path>,
+        env: &[(String, String)],
+        ctx: &egui::Context,
+    ) -> Result<u64, String> {
+        let s = TermSession::command(argv, cwd, env, Some(ctx.clone()))
+            .map_err(|e| format!("could not start command: {e}"))?;
+        let uid = s.uid;
+        self.sessions.push(s);
+        self.active = self.sessions.len() - 1;
+        Ok(uid)
+    }
+
+    pub fn session_mut(&mut self, uid: u64) -> Option<&mut TermSession> {
+        self.sessions.iter_mut().find(|s| s.uid == uid)
+    }
+
+    /// Check every session for exit, even while the panel is hidden, so
+    /// agents waiting on a command are answered.
+    pub fn poll_all(&mut self) {
+        for s in &mut self.sessions {
+            s.poll_exit();
+        }
+    }
+
     pub fn open_shell(&mut self, cwd: Option<&Path>, ctx: &egui::Context) -> Result<(), String> {
         match TermSession::shell(cwd, Some(ctx.clone())) {
             Ok(s) => {
@@ -698,6 +803,12 @@ mod tests {
             None,
             "paste comes via the Paste event"
         );
+    }
+
+    #[test]
+    fn strips_escape_sequences() {
+        let raw = "\x1b[32mgreen\x1b[0m plain \x1b]0;title\x07 \x1b(B done\r\n";
+        assert_eq!(strip_ansi(raw), "green plain   done\r\n");
     }
 
     #[test]

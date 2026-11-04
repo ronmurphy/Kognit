@@ -149,6 +149,8 @@ pub struct ChatActions {
     pub acp_writes: Vec<AcpWrite>,
     /// ACP backend: the agent finished a turn; time to review what it wrote.
     pub acp_turn_done: bool,
+    /// ACP backend: terminal requests (create/output/wait/kill/release).
+    pub acp_terminal: Vec<AcpEvent>,
 }
 
 pub struct ChatPanel {
@@ -379,6 +381,11 @@ impl ChatPanel {
                         let _ = tx.send(req);
                     }
                 }
+                ev @ (AcpEvent::TerminalCreate { .. }
+                | AcpEvent::TerminalOutput { .. }
+                | AcpEvent::TerminalWait { .. }
+                | AcpEvent::TerminalKill { .. }
+                | AcpEvent::TerminalRelease { .. }) => actions.acp_terminal.push(ev),
                 AcpEvent::PromptDone { stop_reason } => {
                     self.flush_streaming();
                     if stop_reason != "endturn" {
