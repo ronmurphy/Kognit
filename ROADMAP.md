@@ -16,8 +16,7 @@ history. See `ARCHITECTURE.md` for how things are built.
 
 ## Quick wins (small, high value)
 
-- **Model switcher** in the chat header, fed live from the Models API, with
-  effort next to it. Per-conversation choice.
+- ~~**Model switcher**~~ done (header dropdowns for model and effort).
 - ~~**Selection to chat.**~~ done (toggle under the chat box). A right-click
   menu entry in the editor would be a nice shortcut.
 - **Workspace instructions.** Read `KOGNIT.md` (or `CLAUDE.md`) from the

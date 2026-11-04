@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use kognit_ai::interact::{self, InteractReceiver, UserPrompt, UserReply, UserRequest};
-use kognit_ai::{AgentConfig, AgentEvent, Message, Provider, StreamEvent};
+use kognit_ai::{AgentConfig, AgentEvent, Message, ModelInfo, Provider, StreamEvent};
 use tokio::sync::mpsc;
 
 use std::path::PathBuf;
@@ -30,6 +30,22 @@ pub enum UiEvent {
         fs_events: Vec<FsEvent>,
     },
 }
+
+/// Choices offered in the chat header.
+pub struct HeaderOptions<'a> {
+    pub models: &'a [ModelInfo],
+    pub current_model: &'a str,
+    pub current_effort: &'a str,
+}
+
+/// What the user picked in the header this frame, if anything.
+#[derive(Default)]
+pub struct HeaderAction {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+pub const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// What the agent needs to know about the editor when a prompt is sent.
 #[derive(Clone)]
@@ -470,7 +486,9 @@ impl ChatPanel {
         rt: &tokio::runtime::Runtime,
         provider: Option<Arc<dyn Provider>>,
         agent: &AgentContext,
-    ) {
+        header: HeaderOptions<'_>,
+    ) -> HeaderAction {
+        let mut action = HeaderAction::default();
         ui.horizontal(|ui| {
             ui.heading("Chat");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -480,8 +498,48 @@ impl ChatPanel {
                 {
                     self.clear();
                 }
-                if let Some(p) = &provider {
-                    ui.weak(p.display_name());
+                ui.add_enabled_ui(!self.busy, |ui| {
+                    // Effort picker.
+                    let mut effort = header.current_effort.to_owned();
+                    egui::ComboBox::from_id_salt("effort_pick")
+                        .selected_text(&effort)
+                        .width(70.0)
+                        .show_ui(ui, |ui| {
+                            for e in EFFORT_LEVELS {
+                                ui.selectable_value(&mut effort, e.to_owned(), e);
+                            }
+                        });
+                    if effort != header.current_effort {
+                        action.effort = Some(effort);
+                    }
+                    // Model picker: the live list from the API, or just the
+                    // configured model while the list is loading/unavailable.
+                    let mut model = header.current_model.to_owned();
+                    let label = header
+                        .models
+                        .iter()
+                        .find(|m| m.id == model)
+                        .map(display_label)
+                        .unwrap_or_else(|| model.clone());
+                    egui::ComboBox::from_id_salt("model_pick")
+                        .selected_text(label)
+                        .width(200.0)
+                        .show_ui(ui, |ui| {
+                            if header.models.is_empty() {
+                                let current = model.clone();
+                                ui.selectable_value(&mut model, current.clone(), current);
+                                ui.weak("(model list not loaded)");
+                            }
+                            for m in header.models {
+                                ui.selectable_value(&mut model, m.id.clone(), display_label(m));
+                            }
+                        });
+                    if model != header.current_model {
+                        action.model = Some(model);
+                    }
+                });
+                if provider.is_none() {
+                    ui.colored_label(ui.visuals().warn_fg_color, "no API key");
                 }
             });
         });
@@ -544,6 +602,7 @@ impl ChatPanel {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(50));
         }
+        action
     }
 
     fn transcript(&mut self, ui: &mut egui::Ui) {
@@ -669,6 +728,14 @@ fn system_prompt(agent: &AgentContext) -> String {
          should land in the document, not in the chat. Use Markdown in replies.",
         title = agent.doc_title,
     )
+}
+
+fn display_label(m: &ModelInfo) -> String {
+    if m.display_name.is_empty() {
+        m.id.clone()
+    } else {
+        m.display_name.clone()
+    }
 }
 
 fn summarize_tool_input(name: &str, input: &serde_json::Value) -> String {

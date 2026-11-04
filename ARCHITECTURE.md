@@ -52,6 +52,10 @@ provider would convert at its own boundary.
 
 ### Provider trait
 
+The trait also has `list_models` with a default empty implementation, so a
+provider that cannot enumerate models still compiles. The app fetches the
+list once per provider build and shows it in the chat header.
+
 ```rust
 #[async_trait]
 pub trait Provider: Send + Sync {

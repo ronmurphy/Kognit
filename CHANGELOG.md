@@ -9,7 +9,18 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-05
 
-### Git tools, rename and delete - commit: pending
+### Model and effort pickers in the chat header - commit: pending
+- `Provider::list_models` (default empty) and the Claude implementation over
+  `GET /v1/models`; fetched in the background when the provider is built and
+  after Settings are saved.
+- Chat header shows a model dropdown (live list, filtered to `claude-*`) and
+  an effort dropdown. Changing either saves settings and rebuilds the
+  provider; both are disabled while a run is in progress.
+- Fake server answers `GET /v1/models`.
+- Files: `crates/kognit-ai/src/{provider,anthropic,types}.rs`,
+  `crates/kognit-app/src/{chat,app}.rs`, `tools/fake-claude.py`.
+
+### Git tools, rename and delete - commit 162a2c5
 - `git_status`, `git_diff` (optional path, staged), `git_log` (count, path):
   read-only, no approval, run through the shell runner.
 - `rename_file` and `delete_file`: approval-gated; the editor follows a rename

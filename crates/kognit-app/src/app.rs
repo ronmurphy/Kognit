@@ -11,10 +11,10 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use kognit_ai::{AnthropicProvider, Provider};
+use kognit_ai::{AnthropicProvider, ModelInfo, Provider};
 use kognit_core::{Decision, DiffReview, Document, Edit};
 
-use crate::chat::{AgentContext, ChatPanel};
+use crate::chat::{AgentContext, ChatPanel, HeaderOptions};
 use crate::config::Settings;
 use crate::doc_tools::{CaretInfo, DocKey, FileChange, FsEvent, SelectionInfo};
 use crate::editor::EditorPane;
@@ -26,6 +26,10 @@ pub struct KognitApp {
     rt: tokio::runtime::Runtime,
     provider: Option<Arc<dyn Provider>>,
     provider_error: Option<String>,
+    /// Models the API says we can use, for the header dropdown.
+    models: Vec<ModelInfo>,
+    /// In-flight fetch of that list.
+    models_rx: Option<tokio::sync::oneshot::Receiver<Result<Vec<ModelInfo>, String>>>,
 
     files: FileTree,
     editor: EditorPane,
@@ -60,6 +64,8 @@ impl KognitApp {
             rt,
             provider: None,
             provider_error: None,
+            models: Vec::new(),
+            models_rx: None,
             files: FileTree::default(),
             editor: EditorPane::new(),
             chat: ChatPanel::new(),
@@ -104,6 +110,65 @@ impl KognitApp {
                 Ok(p) => self.provider = Some(Arc::new(p)),
                 Err(e) => self.provider_error = Some(e.to_string()),
             },
+        }
+        if self.models.is_empty() {
+            self.fetch_models();
+        }
+    }
+
+    /// Ask the API which models exist, in the background. The answer arrives
+    /// through a one-shot channel that `poll_models` checks each frame.
+    fn fetch_models(&mut self) {
+        let Some(provider) = self.provider.clone() else {
+            return;
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.models_rx = Some(rx);
+        self.rt.spawn(async move {
+            let result = provider.list_models().await.map_err(|e| e.to_string());
+            let _ = tx.send(result);
+        });
+    }
+
+    fn poll_models(&mut self) {
+        let Some(rx) = &mut self.models_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(mut models)) => {
+                models.retain(|m| m.id.starts_with("claude"));
+                self.models = models;
+                self.models_rx = None;
+            }
+            Ok(Err(e)) => {
+                tracing::warn!("could not list models: {e}");
+                self.models_rx = None;
+            }
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => self.models_rx = None,
+        }
+    }
+
+    /// The user picked a model or effort in the chat header.
+    fn apply_header_action(&mut self, action: crate::chat::HeaderAction) {
+        let mut changed = false;
+        if let Some(model) = action.model {
+            self.settings.model = model;
+            changed = true;
+        }
+        if let Some(effort) = action.effort {
+            self.settings.effort = effort;
+            changed = true;
+        }
+        if changed {
+            if let Err(e) = self.settings.save() {
+                tracing::warn!("could not save settings: {e}");
+            }
+            self.rebuild_provider();
+            self.status = format!(
+                "Model: {} at {} effort",
+                self.settings.model, self.settings.effort
+            );
         }
     }
 
@@ -360,6 +425,7 @@ impl KognitApp {
                 Ok(()) => self.status = "Settings saved".into(),
                 Err(e) => self.status = format!("Could not save settings: {e}"),
             }
+            self.models.clear();
             self.rebuild_provider();
             self.show_settings = false;
         }
@@ -596,6 +662,7 @@ impl eframe::App for KognitApp {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
         // 1. Absorb anything the background agent produced since last frame.
+        self.poll_models();
         let actions = self.chat.poll_events();
         if let Some(active) = actions.active {
             self.apply_fs_events(&actions.fs_events);
@@ -640,7 +707,15 @@ impl eframe::App for KognitApp {
             .default_size(420.0)
             .show(ui, |ui| {
                 let agent = self.agent_context();
-                self.chat.ui(ui, &self.rt, self.provider.clone(), &agent);
+                let header = HeaderOptions {
+                    models: &self.models,
+                    current_model: &self.settings.model,
+                    current_effort: &self.settings.effort,
+                };
+                let action = self
+                    .chat
+                    .ui(ui, &self.rt, self.provider.clone(), &agent, header);
+                self.apply_header_action(action);
             });
 
         egui::CentralPanel::default().show(ui, |ui| {

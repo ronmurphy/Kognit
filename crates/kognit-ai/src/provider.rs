@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 use tokio::sync::mpsc;
 
-use crate::types::{Message, StopReason, ToolSpec};
+use crate::types::{Message, ModelInfo, StopReason, ToolSpec};
 use crate::Result;
 
 /// Fine-grained events emitted while a response streams in.
@@ -65,4 +65,11 @@ pub trait Provider: Send + Sync {
         request: ChatRequest,
         events: Option<mpsc::UnboundedSender<StreamEvent>>,
     ) -> Result<ChatResponse>;
+
+    /// Models this provider can run. Default: none known (the UI then shows
+    /// only the configured model). A default method body in a trait is how
+    /// Rust lets implementors opt out of a feature.
+    async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+        Ok(Vec::new())
+    }
 }

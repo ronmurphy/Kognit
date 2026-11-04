@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 
 use crate::agent::INVALID_JSON_KEY;
 use crate::provider::{ChatRequest, ChatResponse, Provider, StreamEvent};
-use crate::types::{ContentBlock, Message, Role, StopReason};
+use crate::types::{ContentBlock, Message, ModelInfo, Role, StopReason};
 use crate::{AiError, Result};
 
 pub const DEFAULT_MODEL: &str = "claude-opus-5-5";
@@ -112,10 +112,46 @@ impl AnthropicProvider {
     }
 }
 
+/// Parse the body of `GET /v1/models`: `{"data": [{"id": .., "display_name": ..}, ..]}`.
+pub fn parse_models(body: &Value) -> Vec<ModelInfo> {
+    body["data"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|m| serde_json::from_value::<ModelInfo>(m.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[async_trait]
 impl Provider for AnthropicProvider {
     fn display_name(&self) -> String {
         format!("Claude ({})", self.config.model)
+    }
+
+    async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+        let url = format!(
+            "{}/v1/models?limit=100",
+            self.config.base_url.trim_end_matches('/')
+        );
+        let resp = self
+            .http
+            .get(&url)
+            .header("x-api-key", &self.config.api_key)
+            .header("anthropic-version", API_VERSION)
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(AiError::Api {
+                status: status.as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        let body: Value = resp.json().await?;
+        Ok(parse_models(&body))
     }
 
     async fn stream(
@@ -481,6 +517,19 @@ mod tests {
         let resp = a.finish().unwrap();
         let (_, _, input) = resp.message.tool_uses().next().unwrap();
         assert!(input.get(INVALID_JSON_KEY).is_some());
+    }
+
+    #[test]
+    fn parses_model_list() {
+        let body = json!({"data": [
+            {"id": "claude-opus-5-5", "display_name": "Claude Opus 5.5", "type": "model"},
+            {"id": "claude-haiku-5-5"}
+        ], "has_more": false});
+        let models = parse_models(&body);
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].display_name, "Claude Opus 5.5");
+        assert_eq!(models[1].id, "claude-haiku-5-5");
+        assert!(parse_models(&json!({})).is_empty());
     }
 
     #[test]

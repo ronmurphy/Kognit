@@ -32,6 +32,7 @@ layer can be understood on its own.
   hunk, then apply. Applied changes are one undo step. When several files
   changed, they are reviewed one at a time. (Reviews can be turned off in
   Settings if you prefer edits to land immediately.)
+- Model and effort pickers in the chat header, fed from the live model list.
 - Settings window for API key, model, effort level, thinking display, review
   mode, and API base URL.
 

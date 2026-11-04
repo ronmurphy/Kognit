@@ -108,6 +108,14 @@ pub enum StopReason {
     Other,
 }
 
+/// One entry from the provider's model list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    pub id: String,
+    #[serde(default)]
+    pub display_name: String,
+}
+
 /// A tool the model may call. `input_schema` is JSON Schema.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolSpec {

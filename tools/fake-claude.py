@@ -30,6 +30,23 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # quieter log
         sys.stderr.write("fake-claude: " + fmt % args + "\n")
 
+    def do_GET(self):
+        """GET /v1/models: a small fixed list so the model picker has entries."""
+        if not self.path.startswith("/v1/models"):
+            self.send_error(404)
+            return
+        body = json.dumps({"data": [
+            {"id": "claude-opus-5-5", "display_name": "Claude Opus 5.5", "type": "model"},
+            {"id": "claude-sonnet-5-5", "display_name": "Claude Sonnet 5.5", "type": "model"},
+            {"id": "claude-haiku-5-5", "display_name": "Claude Haiku 5.5", "type": "model"},
+            {"id": "fake-claude", "display_name": "Fake Claude (this server)", "type": "model"},
+        ], "has_more": False}).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_POST(self):
         if self.path != "/v1/messages":
             self.send_error(404)
