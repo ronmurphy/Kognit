@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 
 use std::path::PathBuf;
 
-use crate::doc_tools::{CaretInfo, DocKey, FileChange, WorkspaceTools};
+use crate::doc_tools::{CaretInfo, DocKey, FileChange, FsEvent, WorkspaceTools};
 
 /// Everything the background task can tell the UI.
 pub enum UiEvent {
@@ -27,6 +27,7 @@ pub enum UiEvent {
     Finished {
         changes: Vec<FileChange>,
         active: DocKey,
+        fs_events: Vec<FsEvent>,
     },
 }
 
@@ -72,6 +73,8 @@ pub struct ChatActions {
     pub changes: Vec<FileChange>,
     /// `Some` when a run finished: the document the editor should show.
     pub active: Option<DocKey>,
+    /// Renames, deletes and commands the run performed on disk.
+    pub fs_events: Vec<FsEvent>,
 }
 
 pub struct ChatPanel {
@@ -285,9 +288,14 @@ impl ChatPanel {
         while let Ok(ev) = rx.try_recv() {
             match ev {
                 UiEvent::Agent(ev) => self.handle_agent_event(ev),
-                UiEvent::Finished { changes, active } => {
+                UiEvent::Finished {
+                    changes,
+                    active,
+                    fs_events,
+                } => {
                     actions.changes = changes;
                     actions.active = Some(active);
+                    actions.fs_events = fs_events;
                     self.busy = false;
                     self.interact_rx = None;
                     self.pending_request = None;
@@ -445,8 +453,12 @@ impl ChatPanel {
             if let Err(e) = &result {
                 tracing::warn!("agent run failed: {e}");
             }
-            let (changes, active) = executor.into_changes();
-            let _ = tx.send(UiEvent::Finished { changes, active });
+            let outcome = executor.into_outcome();
+            let _ = tx.send(UiEvent::Finished {
+                changes: outcome.changes,
+                active: outcome.active,
+                fs_events: outcome.fs_events,
+            });
             // Wake the UI so it redraws even if the mouse is still.
             ctx.request_repaint();
         });
@@ -644,6 +656,8 @@ fn system_prompt(agent: &AgentContext) -> String {
          after the user approves it; get_diagnostics compile-checks the project \
          (call it after code changes in a Cargo or TypeScript project); ask_user \
          pauses to ask the user when something is genuinely ambiguous. \
+         git_status, git_diff and git_log are read-only; rename_file and \
+         delete_file need the user's approval. \
          open_file makes another workspace file \
          the active document and switches the editor to it; use it whenever the \
          user names a file other than `{title}`, and pass create: true for a file \
@@ -682,6 +696,12 @@ fn summarize_tool_input(name: &str, input: &serde_json::Value) -> String {
             truncate(c, 60)
         }
         "ask_user" => truncate(input["question"].as_str().unwrap_or(""), 60),
+        "rename_file" => format!(
+            "{} -> {}",
+            input["from"].as_str().unwrap_or(""),
+            input["to"].as_str().unwrap_or("")
+        ),
+        "delete_file" | "git_diff" | "git_log" => input["path"].as_str().unwrap_or("").to_owned(),
         "insert_at_cursor" => {
             let n = input["text"]
                 .as_str()
@@ -772,6 +792,7 @@ mod tests {
                 after: "ab".into(),
             }],
             active: None,
+            fs_events: vec![],
         })
         .unwrap();
 
@@ -829,6 +850,7 @@ mod tests {
         tx.send(UiEvent::Finished {
             changes: vec![],
             active: None,
+            fs_events: vec![],
         })
         .unwrap();
 

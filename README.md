@@ -25,6 +25,9 @@ layer can be understood on its own.
   show an approval card with the exact command; nothing runs until you click
   Allow. Secrets are stripped from the command's environment. `ask_user` lets
   Claude pause and ask you a question instead of guessing.
+- Git awareness: `git_status`, `git_diff`, and `git_log` are read-only and
+  need no approval. `rename_file` and `delete_file` ask first, and the editor
+  follows a rename of the open file.
 - Review Claude's changes as a diff before they land: accept or reject each
   hunk, then apply. Applied changes are one undo step. When several files
   changed, they are reviewed one at a time. (Reviews can be turned off in

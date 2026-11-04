@@ -21,7 +21,7 @@ use kognit_ai::{require_str, ToolExecutor, ToolOutcome, ToolSpec};
 use kognit_core::{Document, Edit};
 use serde_json::{json, Value};
 
-use crate::shell::{detect_checker, parse_diagnostics, run_shell};
+use crate::shell::{detect_checker, parse_diagnostics, run_shell, shell_quote};
 
 use crate::workspace::{
     display_rel, list_files, read_text_file, resolve_path, search_files, MAX_HITS_PER_FILE,
@@ -59,6 +59,28 @@ pub struct FileChange {
     pub after: String,
 }
 
+/// Something the model did to the filesystem directly (after approval),
+/// which the GUI needs to mirror: follow a rename of the open file, drop a
+/// deleted one, refresh the tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FsEvent {
+    Renamed {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    Deleted(PathBuf),
+    /// A shell command ran; anything may have changed.
+    CommandRan,
+}
+
+/// Everything the GUI needs when a run ends.
+#[derive(Debug, Default)]
+pub struct RunOutcome {
+    pub changes: Vec<FileChange>,
+    pub active: DocKey,
+    pub fs_events: Vec<FsEvent>,
+}
+
 struct WorkDoc {
     original: String,
     doc: Document,
@@ -78,7 +100,10 @@ pub struct WorkspaceTools {
     /// Channel to the GUI for approvals and questions. `None` (tests) means
     /// every approval is denied.
     interact: Option<InteractSender>,
+    fs_events: Vec<FsEvent>,
 }
+
+const MAX_GIT_LOG: u64 = 50;
 
 const DEFAULT_COMMAND_TIMEOUT: u64 = 120;
 const MAX_COMMAND_TIMEOUT: u64 = 600;
@@ -108,6 +133,7 @@ impl WorkspaceTools {
             editor_key: editor_path,
             caret,
             interact: None,
+            fs_events: Vec::new(),
         }
     }
 
@@ -125,10 +151,16 @@ impl WorkspaceTools {
     }
 
     /// Everything that changed, plus which document should be active in the
-    /// editor afterwards.
-    pub fn into_changes(mut self) -> (Vec<FileChange>, DocKey) {
+    /// editor afterwards. (The app uses `into_outcome`; tests use this.)
+    #[cfg(test)]
+    pub fn into_changes(self) -> (Vec<FileChange>, DocKey) {
+        let out = self.into_outcome();
+        (out.changes, out.active)
+    }
+
+    pub fn into_outcome(mut self) -> RunOutcome {
         let mut changes = Vec::new();
-        for key in self.order {
+        for key in std::mem::take(&mut self.order) {
             if let Some(wd) = self.docs.remove(&key) {
                 if wd.doc.text() != wd.original {
                     changes.push(FileChange {
@@ -139,7 +171,38 @@ impl WorkspaceTools {
                 }
             }
         }
-        (changes, self.active)
+        RunOutcome {
+            changes,
+            active: self.active,
+            fs_events: self.fs_events,
+        }
+    }
+
+    /// Run a read-only git command in the workspace. No approval needed.
+    async fn git(&self, args: &str) -> ToolOutcome {
+        let root = match self.root() {
+            Ok(r) => r.to_path_buf(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        match run_shell(&root, &format!("git {args}"), Duration::from_secs(60)).await {
+            Ok(r) if r.exit_code == Some(0) => ToolOutcome::Ok(if r.output.trim().is_empty() {
+                "(no output)".to_owned()
+            } else {
+                r.output
+            }),
+            Ok(r) => ToolOutcome::Err(format!("git {args} failed: {}", r.output.trim())),
+            Err(e) => ToolOutcome::Err(e),
+        }
+    }
+
+    /// Resolve a model-supplied path and quote it for the shell.
+    fn quoted_rel(&self, input: &Value, field: &str) -> Result<Option<String>, String> {
+        let Some(rel) = input.get(field).and_then(Value::as_str) else {
+            return Ok(None);
+        };
+        let root = self.root()?;
+        let abs = resolve_path(root, rel)?;
+        Ok(Some(shell_quote(&display_rel(root, &abs))))
     }
 
     fn active_label(&self) -> String {
@@ -430,6 +493,7 @@ impl WorkspaceTools {
                 "The user did not allow this command. Ask them, or try another approach.".into(),
             );
         }
+        self.fs_events.push(FsEvent::CommandRan);
         match run_shell(&root, &command, Duration::from_secs(secs)).await {
             Ok(r) => {
                 let status = match (r.timed_out, r.exit_code) {
@@ -486,6 +550,146 @@ impl WorkspaceTools {
             lines.push(format!("... {} more", diags.len() - MAX_DIAGNOSTICS));
         }
         ToolOutcome::Ok(lines.join("\n"))
+    }
+
+    async fn git_status(&self) -> ToolOutcome {
+        self.git("status --porcelain=v1 --branch").await
+    }
+
+    async fn git_diff(&self, input: &Value) -> ToolOutcome {
+        let staged = input
+            .get("staged")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let path = match self.quoted_rel(input, "path") {
+            Ok(p) => p,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let mut args = String::from("diff --no-color");
+        if staged {
+            args.push_str(" --staged");
+        }
+        if let Some(p) = path {
+            args.push_str(" -- ");
+            args.push_str(&p);
+        }
+        self.git(&args).await
+    }
+
+    async fn git_log(&self, input: &Value) -> ToolOutcome {
+        let count = input
+            .get("count")
+            .and_then(Value::as_u64)
+            .unwrap_or(10)
+            .clamp(1, MAX_GIT_LOG);
+        let path = match self.quoted_rel(input, "path") {
+            Ok(p) => p,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let mut args = format!("log --no-color --oneline --decorate -n {count}");
+        if let Some(p) = path {
+            args.push_str(" -- ");
+            args.push_str(&p);
+        }
+        self.git(&args).await
+    }
+
+    async fn rename_file(&mut self, input: &Value) -> ToolOutcome {
+        let (from_rel, to_rel) = match (require_str(input, "from"), require_str(input, "to")) {
+            (Ok(a), Ok(b)) => (a.to_owned(), b.to_owned()),
+            (Err(e), _) | (_, Err(e)) => return ToolOutcome::Err(e),
+        };
+        let root = match self.root() {
+            Ok(r) => r.to_path_buf(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let (from, to) = match (resolve_path(&root, &from_rel), resolve_path(&root, &to_rel)) {
+            (Ok(a), Ok(b)) => (a, b),
+            (Err(e), _) | (_, Err(e)) => return ToolOutcome::Err(e),
+        };
+        if !from.exists() {
+            return ToolOutcome::Err(format!("`{from_rel}` does not exist"));
+        }
+        if to.exists() {
+            return ToolOutcome::Err(format!(
+                "`{to_rel}` already exists; delete it first if you mean to replace it"
+            ));
+        }
+        if !self
+            .approved("Rename file", &format!("{from_rel} -> {to_rel}"))
+            .await
+        {
+            return ToolOutcome::Err("The user did not allow the rename.".into());
+        }
+        if let Some(parent) = to.parent() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                return ToolOutcome::Err(format!("could not create folder: {e}"));
+            }
+        }
+        if let Err(e) = std::fs::rename(&from, &to) {
+            return ToolOutcome::Err(format!("rename failed: {e}"));
+        }
+        // Keep any snapshot of the file under its new name.
+        let (old_key, new_key) = (Some(from.clone()), Some(to.clone()));
+        if let Some(wd) = self.docs.remove(&old_key) {
+            self.docs.insert(new_key.clone(), wd);
+            for k in self.order.iter_mut() {
+                if *k == old_key {
+                    *k = new_key.clone();
+                }
+            }
+        }
+        if self.active == old_key {
+            self.active = new_key.clone();
+        }
+        if self.editor_key == old_key {
+            self.editor_key = new_key;
+        }
+        self.fs_events.push(FsEvent::Renamed { from, to });
+        ToolOutcome::Ok(format!("Renamed {from_rel} to {to_rel}."))
+    }
+
+    async fn delete_file(&mut self, input: &Value) -> ToolOutcome {
+        let rel = match require_str(input, "path") {
+            Ok(s) => s.to_owned(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let root = match self.root() {
+            Ok(r) => r.to_path_buf(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let path = match resolve_path(&root, &rel) {
+            Ok(p) => p,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        if !path.is_file() {
+            return ToolOutcome::Err(format!("`{rel}` is not a file (folders cannot be deleted)"));
+        }
+        if !self.approved("Delete file", &rel).await {
+            return ToolOutcome::Err("The user did not allow the delete.".into());
+        }
+        if let Err(e) = std::fs::remove_file(&path) {
+            return ToolOutcome::Err(format!("delete failed: {e}"));
+        }
+        let key = Some(path.clone());
+        self.docs.remove(&key);
+        self.order.retain(|k| *k != key);
+        if self.active == key {
+            // Fall back to the editor's document, or the untitled buffer.
+            self.active = if self.editor_key != key {
+                self.editor_key.clone()
+            } else {
+                None
+            };
+            self.docs
+                .entry(self.active.clone())
+                .or_insert_with(|| WorkDoc {
+                    original: String::new(),
+                    doc: Document::new(),
+                });
+        }
+        self.fs_events.push(FsEvent::Deleted(path));
+        ToolOutcome::Ok(format!("Deleted {rel}."))
     }
 
     async fn ask_user(&self, input: &Value) -> ToolOutcome {
@@ -661,6 +865,63 @@ impl ToolExecutor for WorkspaceTools {
                 json!({ "type": "object", "properties": {}, "additionalProperties": false }),
             ),
             ToolSpec::new(
+                "git_status",
+                "Show the git status of the workspace (branch and changed files, \
+                 porcelain format). Read-only.",
+                json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+            ),
+            ToolSpec::new(
+                "git_diff",
+                "Show uncommitted changes as a unified diff, optionally for one path or \
+                 only staged changes. Read-only. Use it to review what the user has \
+                 changed before suggesting edits or a commit message.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Limit to this file or folder (workspace-relative)." },
+                        "staged": { "type": "boolean", "description": "Show staged changes instead of the working tree." }
+                    },
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
+                "git_log",
+                "Show recent commits (one line each), optionally for one path. Read-only.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "count": { "type": "integer", "description": "Default 10, max 50." },
+                        "path": { "type": "string", "description": "Limit to this file or folder." }
+                    },
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
+                "rename_file",
+                "Rename or move a file inside the workspace. The user must approve. The \
+                 editor follows the rename if the file is open.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "from": { "type": "string" },
+                        "to": { "type": "string" }
+                    },
+                    "required": ["from", "to"],
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
+                "delete_file",
+                "Delete a file inside the workspace. The user must approve. Folders \
+                 cannot be deleted.",
+                json!({
+                    "type": "object",
+                    "properties": { "path": { "type": "string" } },
+                    "required": ["path"],
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
                 "ask_user",
                 "Pause and ask the user a question when the request is ambiguous or a \
                  decision is theirs to make. Offer short options when there are natural \
@@ -692,6 +953,11 @@ impl ToolExecutor for WorkspaceTools {
             "run_command" => self.run_command(input).await,
             "get_diagnostics" => self.get_diagnostics().await,
             "ask_user" => self.ask_user(input).await,
+            "git_status" => self.git_status().await,
+            "git_diff" => self.git_diff(input).await,
+            "git_log" => self.git_log(input).await,
+            "rename_file" => self.rename_file(input).await,
+            "delete_file" => self.delete_file(input).await,
             other => ToolOutcome::Err(format!("unknown tool `{other}`")),
         }
     }
@@ -906,6 +1172,69 @@ mod tests {
             out.contains("[exit code 0]") && out.contains("hi\n"),
             "{out}"
         );
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[tokio::test]
+    async fn rename_and_delete_need_approval_and_report_fs_events() {
+        let ws = temp_ws();
+        let readme = ws.join("README.md");
+        // Without a GUI: denied, nothing happens.
+        let mut t = WorkspaceTools::new(
+            Some(ws.clone()),
+            Some(readme.clone()),
+            "# Title\n",
+            CaretInfo::default(),
+        );
+        let out = t
+            .execute(
+                "rename_file",
+                &json!({"from": "README.md", "to": "docs/intro.md"}),
+            )
+            .await;
+        assert!(matches!(out, ToolOutcome::Err(_)));
+        assert!(readme.exists());
+
+        // With an approving GUI: renamed, snapshot follows, event recorded.
+        let (tx, mut rx) = interact::channel();
+        let mut t = WorkspaceTools::new(
+            Some(ws.clone()),
+            Some(readme.clone()),
+            "# Title\n",
+            CaretInfo::default(),
+        )
+        .with_interact(tx);
+        let approver = tokio::spawn(async move {
+            while let Some(req) = rx.recv().await {
+                req.reply(UserReply::Approved(true));
+            }
+        });
+        let out = t
+            .execute(
+                "rename_file",
+                &json!({"from": "README.md", "to": "docs/intro.md"}),
+            )
+            .await;
+        assert!(matches!(out, ToolOutcome::Ok(_)), "{out:?}");
+        assert!(!readme.exists() && ws.join("docs/intro.md").exists());
+        t.execute(
+            "edit_document",
+            &json!({"old_text": "Title", "new_text": "Intro"}),
+        )
+        .await;
+        let out = t
+            .execute("delete_file", &json!({"path": "docs/../README.md"}))
+            .await;
+        assert!(
+            matches!(out, ToolOutcome::Err(_)),
+            "path escape rejected: {out:?}"
+        );
+        let outcome = t.into_outcome();
+        drop(approver);
+        assert_eq!(outcome.active, Some(ws.join("docs/intro.md")));
+        assert_eq!(outcome.changes.len(), 1);
+        assert_eq!(outcome.changes[0].path, Some(ws.join("docs/intro.md")));
+        assert!(matches!(outcome.fs_events[0], FsEvent::Renamed { .. }));
         let _ = std::fs::remove_dir_all(&ws);
     }
 

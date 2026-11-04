@@ -9,7 +9,19 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-05
 
-### Commands with approval, diagnostics, ask_user - commit: pending
+### Git tools, rename and delete - commit: pending
+- `git_status`, `git_diff` (optional path, staged), `git_log` (count, path):
+  read-only, no approval, run through the shell runner.
+- `rename_file` and `delete_file`: approval-gated; the editor follows a rename
+  of the open file, a deleted open file becomes an untitled buffer with its
+  text kept, and the file tree refreshes after any run that touched the disk
+  (`FsEvent` in `doc_tools.rs`, applied in `app.rs`).
+- `Document::save` creates missing parent folders; `Document::set_path`,
+  `mark_dirty` added.
+- Files: `crates/kognit-app/src/{doc_tools,shell,chat,app}.rs`,
+  `crates/kognit-core/src/document.rs`.
+
+### Commands with approval, diagnostics, ask_user - commit 304dc6e
 - `ToolExecutor::execute` is now `async`, so a tool can wait on a subprocess
   or on the user without blocking the runtime.
 - `kognit-ai/src/interact.rs`: request/reply channel for mid-run questions

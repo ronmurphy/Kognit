@@ -128,6 +128,8 @@ the trait in `doc_tools.rs` as `WorkspaceTools`, which exposes six tools:
 | `run_command` | shell | `sh -c` in the workspace root; **approval required** |
 | `get_diagnostics` | shell | `cargo check` / `tsc` parsed to file:line; **approval required** |
 | `ask_user` | user | pause with a question and optional answers |
+| `git_status` / `git_diff` / `git_log` | shell | read-only git, no approval |
+| `rename_file` / `delete_file` | filesystem | **approval required**; reported back as `FsEvent`s |
 
 ### Approvals and questions mid-run
 
@@ -140,6 +142,11 @@ card sits there, and the agent loop simply has not received the tool result
 yet. "Always allow this exact command this session" is a `HashSet<String>`
 of command strings in the chat panel; matching requests are answered
 without a card.
+
+Tools that change the disk directly (rename, delete, and any shell command)
+record an `FsEvent`. When the run ends the app replays them: a renamed open
+file keeps its editor state under the new path, a deleted open file turns
+into an untitled buffer with its text intact, and the file tree refreshes.
 
 Commands run through `shell::run_shell`: `sh -c "( cmd ) 2>&1"` so output
 order is preserved, `current_dir` = workspace root, `env_clear` then only

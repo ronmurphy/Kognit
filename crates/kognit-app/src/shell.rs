@@ -69,6 +69,11 @@ pub async fn run_shell(
     }
 }
 
+/// Quote a string for `sh` so a path with spaces or quotes stays one word.
+pub fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
 pub fn is_secret_name(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     SECRET_MARKERS.iter().any(|m| upper.contains(m))
@@ -161,6 +166,13 @@ pub fn parse_diagnostics(output: &str) -> Vec<Diagnostic> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quoting() {
+        assert_eq!(shell_quote("plain"), "'plain'");
+        assert_eq!(shell_quote("it's"), "'it'\\''s'");
+        assert_eq!(shell_quote("a b"), "'a b'");
+    }
 
     #[test]
     fn secret_names_are_filtered() {

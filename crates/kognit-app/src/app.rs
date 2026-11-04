@@ -16,7 +16,7 @@ use kognit_core::{Decision, DiffReview, Document, Edit};
 
 use crate::chat::{AgentContext, ChatPanel};
 use crate::config::Settings;
-use crate::doc_tools::{CaretInfo, DocKey, FileChange, SelectionInfo};
+use crate::doc_tools::{CaretInfo, DocKey, FileChange, FsEvent, SelectionInfo};
 use crate::editor::EditorPane;
 use crate::file_tree::FileTree;
 use crate::review::{review_ui, ReviewAction};
@@ -422,6 +422,39 @@ impl KognitApp {
         }
     }
 
+    /// Mirror what the model did to the disk: follow renames, drop deleted
+    /// files, and refresh the tree after anything that may have changed it.
+    fn apply_fs_events(&mut self, events: &[FsEvent]) {
+        if events.is_empty() {
+            return;
+        }
+        for ev in events {
+            match ev {
+                FsEvent::Renamed { from, to } => {
+                    if self.current_doc_key().as_deref() == Some(from.as_path()) {
+                        self.editor.doc.set_path(to);
+                        self.status = format!("Renamed to {}", to.display());
+                    }
+                }
+                FsEvent::Deleted(path) => {
+                    if self.current_doc_key().as_deref() == Some(path.as_path()) {
+                        // The file is gone; keep the text on screen as an
+                        // untitled buffer so nothing is lost.
+                        let text = self.editor.doc.text().to_owned();
+                        let mut doc = Document::from_text(text);
+                        doc.mark_dirty();
+                        self.editor.set_document(doc);
+                        self.chat.info(
+                            "The open file was deleted; its text is kept as an untitled buffer.",
+                        );
+                    }
+                }
+                FsEvent::CommandRan => {}
+            }
+        }
+        self.files.refresh();
+    }
+
     /// Claude finished. Queue every changed document for review, and make
     /// sure the editor ends up on the document Claude was working in.
     fn on_agent_finished(&mut self, changes: Vec<FileChange>, active: DocKey) {
@@ -565,6 +598,7 @@ impl eframe::App for KognitApp {
         // 1. Absorb anything the background agent produced since last frame.
         let actions = self.chat.poll_events();
         if let Some(active) = actions.active {
+            self.apply_fs_events(&actions.fs_events);
             self.on_agent_finished(actions.changes, active);
         }
 

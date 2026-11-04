@@ -58,11 +58,22 @@ impl Document {
         })
     }
 
-    /// Write to the document's path. Errors if it has no path yet.
+    /// Change where the document will be saved (e.g. after a rename on disk).
+    pub fn set_path(&mut self, path: impl Into<PathBuf>) {
+        self.path = Some(path.into());
+    }
+
+    /// Write to the document's path. Errors if it has no path yet. Creates
+    /// missing parent folders, so a new file in a new folder just works.
     pub fn save(&mut self) -> std::io::Result<()> {
         let path = self.path.clone().ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::InvalidInput, "document has no path")
         })?;
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
         std::fs::write(&path, &self.content)?;
         self.dirty = false;
         Ok(())
@@ -158,6 +169,11 @@ impl Document {
     /// Mark the current text as the on-disk version (e.g. after loading).
     pub fn mark_clean(&mut self) {
         self.dirty = false;
+    }
+
+    /// Mark the document as having unsaved content (e.g. its file vanished).
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
     }
 
     pub fn undo(&mut self) -> bool {

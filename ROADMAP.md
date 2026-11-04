@@ -25,7 +25,8 @@ history. See `ARCHITECTURE.md` for how things are built.
 - **Cost meter.** Session totals of tokens and dollars, priced per model.
 - **Saved conversations** per workspace under `.kognit/`, resumable later.
 - **Image attachments** in chat (paste a screenshot, ask about it).
-- **Git awareness.** Modified markers in the file tree.
+- **Git awareness in the UI.** Modified markers in the file tree (the model
+  side is done).
 - **Command palette** (Ctrl+Shift+P) once there are enough commands.
 
 ## Tool backlog for the AI
@@ -57,8 +58,8 @@ the same rules:
 
 ### Changing things
 
-- `create_file`, `rename_file`, `delete_file` - the last two approval-gated.
-  (`open_file` with `create: true` already covers plain creation.)
+- ~~`rename_file`, `delete_file`~~ done (approval-gated). `open_file` with
+  `create: true` covers creation.
 - ~~`insert_at_cursor`~~ done.
 - `format_document` - run the project formatter (rustfmt, prettier) and show
   the result as a review hunk like any other edit.
@@ -70,7 +71,7 @@ the same rules:
 - ~~`run_command`~~ done (approval card, timeout, secret scrubbing). Still
   to do: a bottom output panel and presets; long-running commands with
   streamed output.
-- `git_status`, `git_diff`, `git_log` - read-only, no approval.
+- ~~`git_status`, `git_diff`, `git_log`~~ done.
 - `git_commit` - approval-gated, shows the message and file list first.
 
 ### Talking to the user and remembering
