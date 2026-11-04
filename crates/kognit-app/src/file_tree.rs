@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 /// Directories that are noise in almost every project.
-const SKIP_DIRS: &[&str] = &[
+pub const SKIP_DIRS: &[&str] = &[
     "target",
     "node_modules",
     ".git",

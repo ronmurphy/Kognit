@@ -12,16 +12,30 @@ use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use kognit_ai::{AgentConfig, AgentEvent, Message, Provider, StreamEvent};
 use tokio::sync::mpsc;
 
-use crate::doc_tools::DocumentTools;
+use std::path::PathBuf;
+
+use crate::doc_tools::{DocKey, FileChange, WorkspaceTools};
 
 /// Everything the background task can tell the UI.
 pub enum UiEvent {
     Agent(AgentEvent),
-    /// The task is completely finished (success or not). If the model changed
-    /// its snapshot, `change` is `(before, after)` for the app to review.
+    /// The task is completely finished (success or not). `changes` lists
+    /// every document the model altered, for review; `active` is the document
+    /// the editor should show afterwards.
     Finished {
-        change: Option<(String, String)>,
+        changes: Vec<FileChange>,
+        active: DocKey,
     },
+}
+
+/// What the agent needs to know about the editor when a prompt is sent.
+#[derive(Clone)]
+pub struct AgentContext {
+    pub workspace_root: Option<PathBuf>,
+    pub doc_path: DocKey,
+    pub doc_text: String,
+    pub doc_title: String,
+    pub show_thinking: bool,
 }
 
 // This `From` impl is what lets `run_agent` send straight into our channel.
@@ -50,8 +64,10 @@ enum Entry {
 /// What the chat asks the rest of the app to do after polling.
 #[derive(Default)]
 pub struct ChatActions {
-    /// `(before, after)` document text to put in front of the user for review.
-    pub review: Option<(String, String)>,
+    /// Documents the model changed, to put in front of the user for review.
+    pub changes: Vec<FileChange>,
+    /// `Some` when a run finished: the document the editor should show.
+    pub active: Option<DocKey>,
 }
 
 pub struct ChatPanel {
@@ -138,8 +154,9 @@ impl ChatPanel {
         while let Ok(ev) = rx.try_recv() {
             match ev {
                 UiEvent::Agent(ev) => self.handle_agent_event(ev),
-                UiEvent::Finished { change } => {
-                    actions.review = change;
+                UiEvent::Finished { changes, active } => {
+                    actions.changes = changes;
+                    actions.active = Some(active);
                     self.busy = false;
                     finished = true;
                     break;
@@ -216,34 +233,21 @@ impl ChatPanel {
         ctx: &egui::Context,
         rt: &tokio::runtime::Runtime,
         provider: Option<Arc<dyn Provider>>,
-        doc_text: &str,
-        doc_title: &str,
-        show_thinking: bool,
+        agent: &AgentContext,
     ) {
         let prompt = std::mem::take(&mut self.input);
-        self.submit(
-            ctx,
-            rt,
-            provider,
-            doc_text,
-            doc_title,
-            show_thinking,
-            prompt,
-        );
+        self.submit(ctx, rt, provider, agent, prompt);
     }
 
     /// Kick off a request for `prompt`. `provider` is `None` when no API key
     /// is configured. Public so the app can submit a prompt programmatically
     /// (see `KOGNIT_DEV_PROMPT` in `app.rs`).
-    #[allow(clippy::too_many_arguments)]
     pub fn submit(
         &mut self,
         ctx: &egui::Context,
         rt: &tokio::runtime::Runtime,
         provider: Option<Arc<dyn Provider>>,
-        doc_text: &str,
-        doc_title: &str,
-        show_thinking: bool,
+        agent: &AgentContext,
         prompt: String,
     ) {
         let prompt = prompt.trim().to_owned();
@@ -256,7 +260,7 @@ impl ChatPanel {
             ));
             return;
         };
-        self.show_thinking = show_thinking;
+        self.show_thinking = agent.show_thinking;
         self.entries.push(Entry::User(prompt.clone()));
         // The note is for the model, not the transcript, so it only goes
         // into the API message.
@@ -271,11 +275,15 @@ impl ChatPanel {
         self.rx = Some(rx);
 
         let config = AgentConfig {
-            system: Some(system_prompt(doc_title)),
-            max_turns: 24,
+            system: Some(system_prompt(agent)),
+            max_turns: 32,
         };
         let history = self.history.clone();
-        let mut executor = DocumentTools::new(doc_text, doc_title);
+        let mut executor = WorkspaceTools::new(
+            agent.workspace_root.clone(),
+            agent.doc_path.clone(),
+            &agent.doc_text,
+        );
         let ctx = ctx.clone();
 
         // The whole agent run happens inside this task. `move` hands ownership
@@ -286,9 +294,8 @@ impl ChatPanel {
             if let Err(e) = &result {
                 tracing::warn!("agent run failed: {e}");
             }
-            let _ = tx.send(UiEvent::Finished {
-                change: executor.into_change(),
-            });
+            let (changes, active) = executor.into_changes();
+            let _ = tx.send(UiEvent::Finished { changes, active });
             // Wake the UI so it redraws even if the mouse is still.
             ctx.request_repaint();
         });
@@ -299,9 +306,7 @@ impl ChatPanel {
         ui: &mut egui::Ui,
         rt: &tokio::runtime::Runtime,
         provider: Option<Arc<dyn Provider>>,
-        doc_text: &str,
-        doc_title: &str,
-        show_thinking: bool,
+        agent: &AgentContext,
     ) {
         ui.horizontal(|ui| {
             ui.heading("Chat");
@@ -345,14 +350,7 @@ impl ChatPanel {
                     }
                     if send || ctrl_enter {
                         let ctx = ui.ctx().clone();
-                        self.send(
-                            &ctx,
-                            rt,
-                            provider.clone(),
-                            doc_text,
-                            doc_title,
-                            show_thinking,
-                        );
+                        self.send(&ctx, rt, provider.clone(), agent);
                     }
                 });
                 ui.add_space(4.0);
@@ -388,7 +386,11 @@ impl ChatPanel {
                         });
                 }
                 Entry::Assistant { text, thinking } => {
-                    ui.label(egui::RichText::new("Claude").strong().small());
+                    // Tool-call turns often carry no prose, just reasoning;
+                    // don't print an empty "Claude" heading for those.
+                    if !text.trim().is_empty() {
+                        ui.label(egui::RichText::new("Claude").strong().small());
+                    }
                     if show_thinking && !thinking.trim().is_empty() {
                         egui::CollapsingHeader::new(egui::RichText::new("thinking").weak().small())
                             .id_salt(("thinking", i))
@@ -452,18 +454,31 @@ impl ChatPanel {
     }
 }
 
-fn system_prompt(doc_title: &str) -> String {
+fn system_prompt(agent: &AgentContext) -> String {
+    let workspace = match &agent.workspace_root {
+        Some(r) => format!("The workspace folder is `{}`.", r.display()),
+        None => {
+            "No workspace folder is open, so only the current document is available.".to_owned()
+        }
+    };
     format!(
         "You are the assistant inside Kognit, a desktop text and code editor. \
-         The user has a document open: `{doc_title}`. You can read it with \
-         read_document and change it with edit_document (preferred: small, exact, \
-         unique replacements) or write_document (whole-file replacement, only for \
-         new or tiny documents or when asked for a full rewrite). Edits apply \
-         immediately to the user's editor and can be undone, so just make them \
-         rather than asking for permission for routine changes. If the user's \
-         request is about the document, read it first unless you have already \
-         seen the current text this conversation. Keep chat replies short; the \
-         work should land in the document, not in the chat. Use Markdown in replies."
+         {workspace} The document open in the editor is `{title}`; it is the \
+         active document.\n\n\
+         Tools: read_document, edit_document (preferred: small, exact, unique \
+         replacements) and write_document (whole-file replacement, only for new or \
+         tiny documents or a requested full rewrite) act on the active document. \
+         list_files and read_file let you look around the workspace without \
+         changing the active document. open_file makes another workspace file \
+         the active document and switches the editor to it; use it whenever the \
+         user names a file other than `{title}`, and pass create: true for a file \
+         that should be new.\n\n\
+         Edits are shown to the user as a diff to accept or reject, so make them \
+         directly rather than asking permission for routine changes. If the \
+         request is about a document, read it first unless you have already seen \
+         its current text this conversation. Keep chat replies short; the work \
+         should land in the document, not in the chat. Use Markdown in replies.",
+        title = agent.doc_title,
     )
 }
 
@@ -485,6 +500,8 @@ fn summarize_tool_input(name: &str, input: &serde_json::Value) -> String {
                 .unwrap_or(0);
             format!("({n} lines)")
         }
+        "open_file" | "read_file" => input["path"].as_str().unwrap_or("").to_owned(),
+        "list_files" => input["directory"].as_str().unwrap_or("").to_owned(),
         _ => String::new(),
     }
 }
@@ -561,13 +578,20 @@ mod tests {
             tx.send(UiEvent::Agent(ev)).unwrap();
         }
         tx.send(UiEvent::Finished {
-            change: Some(("a".into(), "ab".into())),
+            changes: vec![FileChange {
+                path: None,
+                before: "a".into(),
+                after: "ab".into(),
+            }],
+            active: None,
         })
         .unwrap();
 
         let actions = panel.poll_events();
 
-        assert_eq!(actions.review, Some(("a".to_owned(), "ab".to_owned())));
+        assert_eq!(actions.changes.len(), 1);
+        assert_eq!(actions.changes[0].after, "ab");
+        assert_eq!(actions.active, Some(None));
         assert!(!panel.busy);
         assert!(panel.rx.is_none(), "receiver is dropped once finished");
         assert_eq!(panel.history.len(), 2);
@@ -614,7 +638,11 @@ mod tests {
             history: dangling,
         }))
         .unwrap();
-        tx.send(UiEvent::Finished { change: None }).unwrap();
+        tx.send(UiEvent::Finished {
+            changes: vec![],
+            active: None,
+        })
+        .unwrap();
 
         panel.poll_events();
 

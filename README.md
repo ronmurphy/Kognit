@@ -14,10 +14,13 @@ layer can be understood on its own.
 - Preview Markdown, including images referenced relative to the file.
 - Chat with Claude about the open document. Replies stream in as they are written.
 - Let Claude edit the document through tools (`read_document`, `edit_document`,
-  `write_document`).
+  `write_document`), and work across the workspace with `list_files`,
+  `read_file`, and `open_file`. Ask about any file by name; Claude will find
+  it, switch the editor to it, and edit it there.
 - Review Claude's changes as a diff before they land: accept or reject each
-  hunk, then apply. Applied changes are one undo step. (Reviews can be turned
-  off in Settings if you prefer edits to land immediately.)
+  hunk, then apply. Applied changes are one undo step. When several files
+  changed, they are reviewed one at a time. (Reviews can be turned off in
+  Settings if you prefer edits to land immediately.)
 - Settings window for API key, model, effort level, thinking display, review
   mode, and API base URL.
 
@@ -74,12 +77,20 @@ RUST_LOG=kognit_ai=debug cargo run -p kognit-app   # verbose logging
 ### Working on the UI without spending credits
 
 `tools/fake-claude.py` is a stand-in for the Anthropic API that streams a
-scripted reply with two `edit_document` calls, so the whole chat, tool, and
-review pipeline runs for real with no network. Start it, then point Kognit at
-it in **File ▸ Settings ▸ API base URL** (`http://127.0.0.1:8787`, any key):
+scripted conversation: two edits to the open document, an `open_file` of
+`main.rs`, an edit there, and a closing message. The whole chat, tool, and
+multi-file review pipeline runs for real with no network. Start it, then point
+Kognit at it in **File ▸ Settings ▸ API base URL** (`http://127.0.0.1:8787`,
+any key). `tools/demo-workspace.sh` creates a folder with the files the script
+expects:
 
 ```bash
+./tools/demo-workspace.sh
 python3 tools/fake-claude.py
+```
+
+```bash
+cargo run -p kognit-app -- demo-workspace/notes.md
 ```
 
 `KOGNIT_DEV_PROMPT="some prompt" cargo run -p kognit-app -- notes.md` sends
@@ -92,11 +103,12 @@ Rough order, subject to change:
 
 1. ~~Workspace, editor, Markdown preview, streaming chat, tool-based edits~~ (done)
 2. ~~Diff view: show what Claude changed, accept or reject per hunk~~ (done)
-3. Agent Client Protocol client, so external agents (Claude Code first) can drive the editor
-4. Multiple open files (tabs) and tools that let Claude read other files in the workspace
-5. Find and replace, go to line, basic editor niceties
-6. A second API provider (OpenAI-compatible endpoint, which covers Ollama and friends)
-7. A proper text view with a rope buffer, replacing egui's stock text widget
+3. ~~Workspace tools: Claude can list, read, open and create files anywhere in the folder~~ (done)
+4. Agent Client Protocol client, so external agents (Claude Code first) can drive the editor
+5. Multiple open files (tabs)
+6. Find and replace, go to line, basic editor niceties
+7. A second API provider (OpenAI-compatible endpoint, which covers Ollama and friends)
+8. A proper text view with a rope buffer, replacing egui's stock text widget
 
 ## License
 

@@ -9,3 +9,6 @@
 key.txt
 *.key
 .env
+
+# Throwaway folder made by tools/demo-workspace.sh
+demo-workspace/

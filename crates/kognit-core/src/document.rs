@@ -38,6 +38,15 @@ impl Document {
         }
     }
 
+    /// An empty document that will be saved to `path`. Used for files that
+    /// don't exist yet (nothing is written until `save`).
+    pub fn with_path(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: Some(path.into()),
+            ..Self::default()
+        }
+    }
+
     /// Read a file from disk into a new document.
     pub fn open(path: impl AsRef<Path>) -> std::io::Result<Self> {
         let path = path.as_ref();

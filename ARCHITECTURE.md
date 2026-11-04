@@ -112,7 +112,19 @@ loop sends straight into the GUI's channel. No adapter task needed.
 
 `ToolExecutor` is a trait with two methods: `specs()` (what to advertise) and
 `execute(name, input)`. The AI crate never sees a document. The app implements
-the trait in `doc_tools.rs`.
+the trait in `doc_tools.rs` as `WorkspaceTools`, which exposes six tools:
+
+| Tool | Acts on | Purpose |
+|---|---|---|
+| `read_document` | active snapshot | see the current text |
+| `edit_document` | active snapshot | replace one unique occurrence |
+| `write_document` | active snapshot | replace everything (new/tiny files) |
+| `list_files` | workspace | discover files (noise dirs skipped) |
+| `read_file` | workspace | look at a file without switching |
+| `open_file` | workspace | make another file the active snapshot |
+
+Paths from the model go through `workspace::resolve_path`, which rejects
+absolute paths and `..`, so a prompt-injected path cannot leave the folder.
 
 ## kognit-app: the GUI
 
@@ -133,11 +145,13 @@ even if the mouse is still.
 ### Snapshot editing and review
 
 The background task cannot touch the live `Document` (it is owned by the GUI
-thread and egui is not thread-safe). Instead, `DocumentTools` is built from a
-*snapshot* of the text when you press Send. The model's edits are applied to
-the snapshot, so it sees its own changes if it reads again. When the task
-finishes, the GUI receives `(before, after)`: the snapshot as it started and
-as it ended.
+thread and egui is not thread-safe). Instead, `WorkspaceTools` starts with a
+*snapshot* of the editor's text when you press Send, and `open_file` adds
+snapshots of other files loaded from disk. The model's edits are applied to
+the active snapshot, so it sees its own changes if it reads again. Nothing is
+written to disk by the tools. When the task finishes, the GUI receives one
+`FileChange { path, before, after }` per snapshot that changed, plus which
+file should be active in the editor.
 
 For this to be correct the two copies must not diverge, so the editor is
 read-only while the agent is running. That is the "Claude is editing…" state.
@@ -148,6 +162,14 @@ three lines of context like `git diff`. The review pane (`review.rs`) draws
 each hunk with Accept and Reject. `merged_text()` rebuilds the document with
 only the accepted hunks, and that is applied as a single `Edit::replace_all`,
 so one Undo reverts the whole review.
+
+Changes to several files are reviewed one at a time through a queue in
+`app.rs` (`advance_review`). The file already on screen goes first. Moving to
+the next file means opening it in the editor, and if the current one has
+unsaved changes the usual Save/Discard/Cancel dialog appears first, with a
+line explaining that Claude also changed the next file. Cancel drops the rest
+of the queue. This is the single-document model showing its limits; tabs will
+remove the interruption.
 
 One subtlety: the model's tool results already said "replaced", so after a
 partial rejection the model's picture of the document is stale. The chat
@@ -175,7 +197,7 @@ submits a prompt on the first frame so a run can be fully scripted.
 
 ## Things that are intentionally not here yet
 
-- **Multiple documents.** One at a time keeps the snapshot model trivial.
+- **Multiple documents at once (tabs).** One at a time keeps the snapshot model trivial.
 - **Prompt caching.** The system prompt is small; worth adding once tools can
   read many files and the conversation gets long.
 - **Tree-sitter.** Highlighting uses syntect through `egui_extras`, which is

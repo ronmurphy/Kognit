@@ -7,14 +7,16 @@
 //! ├──────────────────────── status bar ──────────────────────┤
 //! ```
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use kognit_ai::{AnthropicProvider, Provider};
 use kognit_core::{Decision, DiffReview, Document, Edit};
 
-use crate::chat::ChatPanel;
+use crate::chat::{AgentContext, ChatPanel};
 use crate::config::Settings;
+use crate::doc_tools::{DocKey, FileChange};
 use crate::editor::EditorPane;
 use crate::file_tree::FileTree;
 use crate::review::{review_ui, ReviewAction};
@@ -32,8 +34,10 @@ pub struct KognitApp {
     show_settings: bool,
     /// A file the user asked to open while the current one had unsaved changes.
     pending_open: Option<PathBuf>,
-    /// Changes Claude proposed that are waiting for Accept/Reject.
-    review: Option<DiffReview>,
+    /// The change currently on screen for Accept/Reject, and which document it is for.
+    review: Option<(DocKey, DiffReview)>,
+    /// Further changed documents waiting their turn.
+    review_queue: VecDeque<FileChange>,
     /// Development aid: a prompt from `KOGNIT_DEV_PROMPT` to send on the
     /// first frame, so the chat pipeline can be exercised without typing
     /// (pair it with `tools/fake-claude.py`). Consumed once.
@@ -60,6 +64,7 @@ impl KognitApp {
             show_settings: false,
             pending_open: None,
             review: None,
+            review_queue: VecDeque::new(),
             dev_prompt: std::env::var("KOGNIT_DEV_PROMPT")
                 .ok()
                 .filter(|p| !p.is_empty()),
@@ -111,12 +116,34 @@ impl KognitApp {
     }
 
     fn open_file(&mut self, path: PathBuf) {
+        // Canonical paths make "is this the same file?" a plain comparison.
+        let path = std::fs::canonicalize(&path).unwrap_or(path);
+        if !path.exists() {
+            // A file Claude asked to create: empty until saved.
+            self.editor.set_document(Document::with_path(&path));
+            self.status = format!("New file {}", path.display());
+            return;
+        }
         match Document::open(&path) {
             Ok(doc) => {
                 self.editor.set_document(doc);
                 self.status = format!("Opened {}", path.display());
             }
             Err(e) => self.status = format!("Could not open {}: {e}", path.display()),
+        }
+    }
+
+    fn current_doc_key(&self) -> DocKey {
+        self.editor.doc.path().map(PathBuf::from)
+    }
+
+    fn agent_context(&self) -> AgentContext {
+        AgentContext {
+            workspace_root: self.files.root().map(PathBuf::from),
+            doc_path: self.current_doc_key(),
+            doc_text: self.editor.doc.text().to_owned(),
+            doc_title: self.editor.doc.title(),
+            show_thinking: self.settings.show_thinking,
         }
     }
 
@@ -183,7 +210,15 @@ impl KognitApp {
                     }
                 });
                 ui.menu_button("View", |ui| {
-                    egui::widgets::global_theme_preference_buttons(ui);
+                    ui.label(egui::RichText::new("Theme").weak().small());
+                    let mut pref = ctx.options(|o| o.theme_preference);
+                    let before = pref;
+                    ui.radio_value(&mut pref, egui::ThemePreference::System, "Follow system");
+                    ui.radio_value(&mut pref, egui::ThemePreference::Dark, "Dark");
+                    ui.radio_value(&mut pref, egui::ThemePreference::Light, "Light");
+                    if pref != before {
+                        ctx.set_theme(pref);
+                    }
                 });
             });
         });
@@ -312,6 +347,17 @@ impl KognitApp {
                     "“{}” has unsaved changes.",
                     self.editor.doc.title()
                 ));
+                if let Some(next) = self.review_queue.front() {
+                    let next_name = next
+                        .path
+                        .as_deref()
+                        .and_then(|p| p.file_name())
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "another file".to_owned());
+                    ui.weak(format!(
+                        "Claude also changed {next_name}. Save this file to continue reviewing."
+                    ));
+                }
                 ui.horizontal(|ui| {
                     if ui.button("Save and open").clicked() {
                         self.editor.save();
@@ -329,45 +375,114 @@ impl KognitApp {
             Some(true) => {
                 self.pending_open = None;
                 self.open_file(path);
+                self.advance_review();
             }
-            Some(false) => self.pending_open = None,
+            Some(false) => {
+                self.pending_open = None;
+                if !self.review_queue.is_empty() {
+                    let n = self.review_queue.len();
+                    self.review_queue.clear();
+                    self.chat
+                        .info(format!("Skipped review of {n} changed file(s)."));
+                }
+            }
             None => {}
         }
     }
 
-    /// Claude finished and changed the document snapshot. Either queue a
-    /// review or, if the user turned reviews off, apply everything now.
-    fn start_review(&mut self, before: String, after: String) {
-        if self.editor.doc.text() != before {
+    /// Claude finished. Queue every changed document for review, and make
+    /// sure the editor ends up on the document Claude was working in.
+    fn on_agent_finished(&mut self, changes: Vec<FileChange>, active: DocKey) {
+        let total: usize = changes.len();
+        if total == 0 {
+            // No edits, but Claude may have navigated with open_file.
+            if active != self.current_doc_key() {
+                if let Some(path) = active {
+                    self.request_open_file(path);
+                }
+            }
+            return;
+        }
+        // Review the document that is already on screen first.
+        let current = self.current_doc_key();
+        let (mut first, rest): (Vec<_>, Vec<_>) =
+            changes.into_iter().partition(|c| c.path == current);
+        first.extend(rest);
+        self.review_queue = first.into();
+        if total > 1 {
+            self.chat.info(format!(
+                "Claude changed {total} files. Reviewing them one at a time."
+            ));
+        }
+        self.advance_review();
+    }
+
+    /// Pull the next changed document off the queue and put it on screen,
+    /// opening it in the editor first if needed.
+    fn advance_review(&mut self) {
+        while let Some(front) = self.review_queue.front() {
+            if front.path != self.current_doc_key() {
+                let Some(path) = front.path.clone() else {
+                    // An untitled buffer that is no longer on screen can't be
+                    // reviewed meaningfully; drop it.
+                    self.review_queue.pop_front();
+                    self.chat
+                        .info("Skipped changes to the untitled buffer (it was replaced).");
+                    continue;
+                };
+                if self.editor.doc.is_dirty() {
+                    // Ask Save/Discard/Cancel; the dialog calls back into advance_review.
+                    self.pending_open = Some(path);
+                    return;
+                }
+                self.open_file(path);
+                continue; // re-check: the front now matches the editor
+            }
+            let change = self.review_queue.pop_front().expect("front exists");
+            if self.start_review(change) {
+                return;
+            }
+        }
+    }
+
+    /// Show `change` for the document on screen. Returns false if there was
+    /// nothing to review (so the caller moves on).
+    fn start_review(&mut self, change: FileChange) -> bool {
+        if self.editor.doc.text() != change.before {
             // Should be impossible (the editor is locked while Claude works),
             // but never silently clobber the user's text.
             self.status =
                 "Document changed while Claude was working; its edits were not applied".into();
-            self.chat
-                .info("Edits dropped: the document changed during the request.");
-            return;
+            self.chat.info(format!(
+                "Edits to {} dropped: the file changed during the request.",
+                self.editor.doc.title()
+            ));
+            return false;
         }
-        let mut review = DiffReview::new(before, after);
+        let mut review = DiffReview::new(change.before, change.after);
         if review.is_empty() {
-            return;
+            return false;
         }
         let n = review.hunks.len();
         if self.settings.review_edits {
             self.chat.info(format!(
-                "Claude proposes {n} change{}. Review them in the editor pane.",
-                if n == 1 { "" } else { "s" }
+                "Claude proposes {n} change{} to {}. Review them in the editor pane.",
+                if n == 1 { "" } else { "s" },
+                self.editor.doc.title()
             ));
-            self.review = Some(review);
+            self.review = Some((change.path, review));
         } else {
             review.set_all(Decision::Accepted);
-            self.review = Some(review);
+            self.review = Some((change.path, review));
             self.finish_review(true);
         }
+        true
     }
 
-    /// Apply the accepted hunks (or none, on discard) as a single undo step.
+    /// Apply the accepted hunks (or none, on discard) as a single undo step,
+    /// then move on to the next queued document.
     fn finish_review(&mut self, apply: bool) {
-        let Some(review) = self.review.take() else {
+        let Some((_, review)) = self.review.take() else {
             return;
         };
         let accepted = if apply {
@@ -388,10 +503,12 @@ impl KognitApp {
                 self.editor.sync_from_doc();
             }
         }
+        let title = self.editor.doc.title();
         self.chat
-            .info(format!("Applied {accepted}, rejected {rejected}."));
+            .info(format!("{title}: applied {accepted}, rejected {rejected}."));
         self.chat.note_review_outcome(accepted, rejected);
-        self.status = format!("Applied {accepted} change(s), rejected {rejected}");
+        self.status = format!("{title}: applied {accepted} change(s), rejected {rejected}");
+        self.advance_review();
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
@@ -415,24 +532,16 @@ impl eframe::App for KognitApp {
         let ctx = &ctx;
         // 1. Absorb anything the background agent produced since last frame.
         let actions = self.chat.poll_events();
-        if let Some((before, after)) = actions.review {
-            self.start_review(before, after);
+        if let Some(active) = actions.active {
+            self.on_agent_finished(actions.changes, active);
         }
 
         self.handle_shortcuts(ctx);
 
         if let Some(prompt) = self.dev_prompt.take() {
-            let doc_text = self.editor.doc.text().to_owned();
-            let doc_title = self.editor.doc.title();
-            self.chat.submit(
-                ctx,
-                &self.rt,
-                self.provider.clone(),
-                &doc_text,
-                &doc_title,
-                self.settings.show_thinking,
-                prompt,
-            );
+            let agent = self.agent_context();
+            self.chat
+                .submit(ctx, &self.rt, self.provider.clone(), &agent, prompt);
         }
 
         // 2. Lay out the window.
@@ -464,20 +573,12 @@ impl eframe::App for KognitApp {
             .resizable(true)
             .default_size(420.0)
             .show(ui, |ui| {
-                let doc_text = self.editor.doc.text().to_owned();
-                let doc_title = self.editor.doc.title();
-                self.chat.ui(
-                    ui,
-                    &self.rt,
-                    self.provider.clone(),
-                    &doc_text,
-                    &doc_title,
-                    self.settings.show_thinking,
-                );
+                let agent = self.agent_context();
+                self.chat.ui(ui, &self.rt, self.provider.clone(), &agent);
             });
 
         egui::CentralPanel::default().show(ui, |ui| {
-            if let Some(review) = &mut self.review {
+            if let Some((_, review)) = &mut self.review {
                 match review_ui(ui, review) {
                     ReviewAction::None => {}
                     ReviewAction::Apply => self.finish_review(true),

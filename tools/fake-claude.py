@@ -9,12 +9,11 @@ without spending API credits or needing a network.
 Then in Kognit: File > Settings > API base URL = http://127.0.0.1:8787
 (any non-empty API key works).
 
-Behaviour: on the first request of a conversation it streams a short text
-reply and an `edit_document` tool call that changes the first line of the
-document. When it receives the tool result it streams a closing message.
-If the document is empty it uses `write_document` instead. It speaks the
-same Server-Sent Events format as the real API, so the whole Kognit
-pipeline (streaming, tool loop, diff review) runs for real.
+Behaviour, scripted over three turns: edit the open document twice and
+call open_file("main.rs"); then edit main.rs; then a closing message. It
+speaks the same Server-Sent Events format as the real API, so the whole
+Kognit pipeline (streaming, tool loop, multi-file diff review) runs for
+real. Works best with the demo folder created by tools/demo-workspace.sh.
 """
 import json
 import sys
@@ -38,12 +37,15 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("content-length", 0))
         body = json.loads(self.rfile.read(length) or b"{}")
         messages = body.get("messages", [])
-        last = messages[-1] if messages else {}
-        content = last.get("content", "")
 
-        # Did the client just send us tool results?
-        has_tool_result = isinstance(content, list) and any(
-            b.get("type") == "tool_result" for b in content
+        # How far into the scripted conversation are we? Count the user
+        # messages that carry tool results.
+        rounds = sum(
+            1
+            for m in messages
+            if m.get("role") == "user"
+            and isinstance(m.get("content"), list)
+            and any(b.get("type") == "tool_result" for b in m["content"])
         )
 
         self.send_response(200)
@@ -51,10 +53,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("cache-control", "no-cache")
         self.end_headers()
 
-        if has_tool_result:
-            self.stream_text("Done. I changed the first line and added a note at the end. Let me know if you want it different.", stop="end_turn")
+        tools = {t["name"] for t in body.get("tools", [])}
+        if rounds == 0:
+            self.turn_edit_current_and_open_other(tools)
+        elif rounds == 1 and "open_file" in tools:
+            self.turn_edit_other()
         else:
-            self.stream_edit_turn(body)
+            self.stream_text(
+                "Done. I updated the heading here and the doc comment in main.rs. "
+                "Let me know if you want it different.",
+                stop="end_turn",
+            )
 
     def emit(self, chunk):
         self.wfile.write(chunk)
@@ -78,39 +87,39 @@ class Handler(BaseHTTPRequestHandler):
             self.emit(sse("message_delta", {"delta": {"stop_reason": stop, "stop_sequence": None}, "usage": {"output_tokens": 42}}))
             self.emit(sse("message_stop", {}))
 
-    def stream_edit_turn(self, body):
-        # Find the document text the client told us about, if any, by
-        # looking for a system prompt mention; otherwise make a generic edit.
-        self.stream_text("Sure, I'll make that change now.", stop=None, index=0, finish=False)
-
-        tools = {t["name"] for t in body.get("tools", [])}
-        if "edit_document" in tools:
-            # We can't see the document without calling read_document, so this
-            # fake simply proposes replacing the whole document with a known
-            # text when it's empty, or a targeted edit otherwise. Kognit's
-            # tool layer will report an error if old_text doesn't match, which
-            # is also a useful path to exercise.
-            tool_input = {"old_text": "# Kitten intake notes", "new_text": "# Kitten intake notes (reviewed)"}
-            name = "edit_document"
-        else:
-            tool_input = {"content": "Hello from fake Claude.\n"}
-            name = "write_document"
-
-        self.emit(sse("content_block_start", {"index": 1, "content_block": {"type": "tool_use", "id": "toolu_fake1", "name": name, "input": {}}}))
+    def tool_call(self, index, tool_id, name, tool_input, chunk=12):
+        """Stream one tool_use block, with the JSON input in fragments."""
+        self.emit(sse("content_block_start", {"index": index, "content_block": {"type": "tool_use", "id": tool_id, "name": name, "input": {}}}))
         raw = json.dumps(tool_input)
-        for i in range(0, len(raw), 12):
-            self.emit(sse("content_block_delta", {"index": 1, "delta": {"type": "input_json_delta", "partial_json": raw[i:i + 12]}}))
+        for i in range(0, len(raw), chunk):
+            self.emit(sse("content_block_delta", {"index": index, "delta": {"type": "input_json_delta", "partial_json": raw[i:i + chunk]}}))
             time.sleep(0.02)
-        self.emit(sse("content_block_stop", {"index": 1}))
+        self.emit(sse("content_block_stop", {"index": index}))
 
-        # Second tool call in the same turn: append a line at the end.
-        self.emit(sse("content_block_start", {"index": 2, "content_block": {"type": "tool_use", "id": "toolu_fake2", "name": "edit_document", "input": {}}}))
-        raw = json.dumps({"old_text": "```\n", "new_text": "```\n\n_Reviewed by fake Claude._\n"})
-        self.emit(sse("content_block_delta", {"index": 2, "delta": {"type": "input_json_delta", "partial_json": raw}}))
-        self.emit(sse("content_block_stop", {"index": 2}))
-
-        self.emit(sse("message_delta", {"delta": {"stop_reason": "tool_use", "stop_sequence": None}, "usage": {"output_tokens": 77}}))
+    def end_turn(self, stop):
+        self.emit(sse("message_delta", {"delta": {"stop_reason": stop, "stop_sequence": None}, "usage": {"output_tokens": 77}}))
         self.emit(sse("message_stop", {}))
+
+    def turn_edit_current_and_open_other(self, tools):
+        """Turn 1: edit the open document, then switch to main.rs."""
+        self.stream_text("Sure, I'll tidy the heading here and then fix main.rs.", stop=None, index=0, finish=False)
+        if "edit_document" in tools:
+            self.tool_call(1, "toolu_fake1", "edit_document",
+                           {"old_text": "# Kitten intake notes", "new_text": "# Kitten intake notes (reviewed)"})
+            self.tool_call(2, "toolu_fake2", "edit_document",
+                           {"old_text": "```\n", "new_text": "```\n\n_Reviewed by fake Claude._\n"})
+        else:
+            self.tool_call(1, "toolu_fake1", "write_document", {"content": "Hello from fake Claude.\n"})
+        if "open_file" in tools:
+            self.tool_call(3, "toolu_fake3", "open_file", {"path": "main.rs"})
+        self.end_turn("tool_use")
+
+    def turn_edit_other(self):
+        """Turn 2: edit the file we just opened."""
+        self.start_message()
+        self.tool_call(0, "toolu_fake4", "edit_document",
+                       {"old_text": "//! Demo file for the editor.", "new_text": "//! Demo file for the editor (reviewed)."})
+        self.end_turn("tool_use")
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ mod doc_tools;
 mod editor;
 mod file_tree;
 mod review;
+mod workspace;
 
 use std::path::PathBuf;
 
