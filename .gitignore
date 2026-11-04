@@ -1,0 +1,7 @@
+/target
+**/*.rs.bk
+*.pdb
+.vscode/
+.idea/
+# Never commit API keys. The app reads ANTHROPIC_API_KEY or ~/.config/kognit/config.toml
+.env

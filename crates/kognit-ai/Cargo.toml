@@ -1,0 +1,26 @@
+[package]
+name = "kognit-ai"
+description = "LLM layer for Kognit: provider trait, Claude (Anthropic Messages API) client, tool-driven agent loop."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kognit-core = { path = "../kognit-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+# `async-trait` lets a trait have `async fn` methods *and* be used as
+# `dyn Provider`. Native async-fn-in-trait exists in Rust but is not yet
+# object-safe, so this crate is still the standard answer.
+async-trait = "0.1"
+# HTTP client. rustls = pure-Rust TLS, no OpenSSL headers needed to build.
+# `stream` gives us the response body as an async stream of byte chunks,
+# which is how we read Server-Sent Events as they arrive.
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls", "charset", "http2"] }
+futures-util = "0.3"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt"] }

@@ -1,0 +1,166 @@
+# Architecture
+
+This document explains the shape of Kognit and the reasoning behind it. It is
+written for someone learning Rust alongside the project, so it leans on the
+"why" more than a typical design doc.
+
+## The three crates
+
+```
+kognit-app ──► kognit-ai ──► kognit-core
+   (GUI)         (LLM)       (document model)
+```
+
+Arrows mean "depends on". Nothing points the other way. `kognit-core` knows
+nothing about Claude or egui; `kognit-ai` knows nothing about egui. This is the
+single most important rule in the codebase, because it means:
+
+- The document logic is testable with plain `cargo test` and no window.
+- The AI layer is testable with a fake provider (see `agent.rs` tests).
+- The GUI could be swapped (for Qt via cxx-qt, say) without touching the rest.
+
+## kognit-core: documents and edits
+
+`Edit { start, end, text }` is the atom. "Replace chars `start..end` with
+`text`." Insertions and deletions are just special cases. Applying an edit
+returns its *inverse*, which is what makes undo work: undo applies the inverse,
+redo applies the inverse of that.
+
+Indices are **char** indices, never byte indices. Rust strings are UTF-8, and a
+byte index can point into the middle of a character. Char indices are also what
+a human or an LLM would naturally count.
+
+`Document` wraps a `String` plus the undo and redo stacks. The `String` is a
+conscious shortcut. Serious editors use a *rope* (a tree of string chunks, so
+inserting in the middle of a large file is cheap). egui's stock text widget
+needs a plain `&str`, so a rope would be converted to a string every frame and
+buy nothing. When Kognit gets its own text view, the `String` becomes a rope
+and only this crate changes.
+
+Typing produces one `set_text` per keystroke. Those are merged into one undo
+entry until the user pauses (`end_edit_group`), so Undo steps back a word or a
+line rather than a letter.
+
+## kognit-ai: talking to the model
+
+### Types mirror the wire format
+
+`Message`, `ContentBlock`, `ToolSpec` and friends in `types.rs` serialise to
+exactly the JSON the Anthropic Messages API expects. That is a deliberate
+choice: Claude is the first target and it keeps the client thin. A second
+provider would convert at its own boundary.
+
+### Provider trait
+
+```rust
+#[async_trait]
+pub trait Provider: Send + Sync {
+    fn display_name(&self) -> String;
+    async fn stream(&self, request: ChatRequest,
+                    events: Option<UnboundedSender<StreamEvent>>) -> Result<ChatResponse>;
+}
+```
+
+One method. Send the conversation, get events while it streams, get the full
+message at the end. `async_trait` is needed so the trait can be used as
+`Arc<dyn Provider>`; Rust's native `async fn` in traits is not yet usable
+through `dyn`.
+
+### The Claude client is raw HTTP
+
+There is no official Rust SDK, so `anthropic.rs` builds the JSON body with
+`serde_json::json!`, POSTs it with `reqwest`, and parses Server-Sent Events by
+hand. SSE is just text: `data: {...}` lines separated by blank lines. We buffer
+bytes until we see `\n\n`, because a network chunk can split anywhere.
+
+`MessageAssembler` rebuilds the final message from the deltas. Content blocks
+arrive by index: `content_block_start` opens one, deltas append, `message_stop`
+ends the whole thing. Thinking blocks are kept (including their signature)
+because the API expects them echoed back on later turns.
+
+Things worth knowing about the current API that the code handles:
+
+- Thinking is always on for current Opus models. We only choose whether to
+  *display* a summary of it. `output_config.effort` is the knob for depth.
+- We set `eager_input_streaming: true` on tools so a large edit streams in as
+  it is generated. The trade-off is the server no longer validates the JSON, so
+  we parse strictly and, if it fails, send the model an error result instead of
+  guessing.
+- `fallbacks: "default"` plus its beta header opts in to server-side retry on
+  another model if a safety classifier declines. It is a setting; turn it off
+  if you prefer.
+- `stop_reason: "refusal"` is a real outcome and is surfaced as an error rather
+  than an empty reply.
+
+### The agent loop
+
+`agent.rs` is the heart of "Claude can edit":
+
+1. Send the conversation.
+2. If the reply's `stop_reason` is `tool_use`, run every requested tool via the
+   `ToolExecutor`, collect the results into **one** user message, and go to 1.
+3. Otherwise, done.
+
+All results for one turn go back in a single message. Splitting them is a
+protocol error and also teaches the model to stop calling tools in parallel.
+
+`run_agent` is generic over the event type: `E: From<AgentEvent>`. The GUI
+defines its own `UiEvent` enum, implements `From<AgentEvent>` for it, and the
+loop sends straight into the GUI's channel. No adapter task needed.
+
+### Tools
+
+`ToolExecutor` is a trait with two methods: `specs()` (what to advertise) and
+`execute(name, input)`. The AI crate never sees a document. The app implements
+the trait in `doc_tools.rs`.
+
+## kognit-app: the GUI
+
+### Threads
+
+egui is immediate mode: `KognitApp::ui` runs every frame, redraws everything,
+and must return quickly. Network calls cannot happen there. So:
+
+- A tokio runtime lives in the app struct.
+- Pressing Send spawns a task on it that runs the whole agent loop.
+- The task sends `UiEvent`s through an unbounded channel.
+- Each frame, `ChatPanel::poll_events` drains the channel with `try_recv`
+  (non-blocking) and updates what is drawn.
+
+The task calls `ctx.request_repaint()` when it finishes so the window wakes up
+even if the mouse is still.
+
+### Snapshot editing
+
+The background task cannot touch the live `Document` (it is owned by the GUI
+thread and egui is not thread-safe). Instead, `DocumentTools` is built from a
+*snapshot* of the text when you press Send. The model's edits are applied to
+the snapshot, so it sees its own changes if it reads again, and each `Edit` is
+recorded. When the task finishes, the GUI replays the recorded edits against
+the real document in order.
+
+For this to be correct the two copies must not diverge, so the editor is
+read-only while the agent is running. That is the "Claude is editing…" state.
+
+### Markdown and images
+
+`egui_commonmark` renders Markdown. Image paths in Markdown are relative to the
+*file*, but egui's image loader resolves them relative to the *process*. 
+`absolutize_image_links` rewrites `![x](img/a.png)` to a `file://` URI next to
+the document before rendering.
+
+### Settings
+
+Plain TOML in the platform config directory. `#[serde(default)]` on the struct
+means new fields can be added without breaking old config files.
+
+## Things that are intentionally not here yet
+
+- **Diff / accept-reject.** Edits apply directly and rely on Undo. A proper diff
+  view is the next feature.
+- **Multiple documents.** One at a time keeps the snapshot model trivial.
+- **Prompt caching.** The system prompt is small; worth adding once tools can
+  read many files and the conversation gets long.
+- **Tree-sitter.** Highlighting uses syntect through `egui_extras`, which is
+  fine for display. Tree-sitter earns its place when we need structure
+  (folding, symbol navigation, smarter edit targets).

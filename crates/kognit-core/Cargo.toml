@@ -1,0 +1,10 @@
+[package]
+name = "kognit-core"
+description = "Editor core for Kognit: documents, edits, undo history. No UI, no network."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror = { workspace = true }
+serde = { workspace = true }

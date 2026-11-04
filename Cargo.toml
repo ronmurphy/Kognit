@@ -1,0 +1,38 @@
+# A Cargo *workspace*: one repo, several crates that build together and share
+# one Cargo.lock and one `target/` directory. `cargo build` at the root builds
+# everything; `cargo run -p kognit-app` runs the GUI.
+[workspace]
+resolver = "2"
+members = [
+    "crates/kognit-core",
+    "crates/kognit-ai",
+    "crates/kognit-app",
+]
+
+# Dependencies declared once here, then referenced from each crate with
+# `foo = { workspace = true }`. Keeps versions in sync across crates.
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tracing = "0.1"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/ronmurphy/Kognit"
+
+# Release builds optimise for speed; debug builds for compile time. egui is
+# noticeably smoother in release mode, so `cargo run --release` is worth it
+# once things are stable.
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+# Make dependencies optimised even in debug builds. Your own code still
+# compiles fast and keeps debug info, but egui/image decoding stays snappy.
+[profile.dev.package."*"]
+opt-level = 2

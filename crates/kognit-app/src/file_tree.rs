@@ -1,0 +1,131 @@
+//! Workspace file tree: a folder shown as collapsible nodes.
+
+use std::path::{Path, PathBuf};
+
+/// Directories that are noise in almost every project.
+const SKIP_DIRS: &[&str] = &[
+    "target",
+    "node_modules",
+    ".git",
+    "dist",
+    "build",
+    "__pycache__",
+];
+const MAX_DEPTH: usize = 12;
+
+#[derive(Debug)]
+struct Node {
+    name: String,
+    path: PathBuf,
+    /// `Some` for a directory (possibly empty), `None` for a file.
+    children: Option<Vec<Node>>,
+}
+
+#[derive(Debug, Default)]
+pub struct FileTree {
+    root: Option<PathBuf>,
+    tree: Option<Node>,
+}
+
+impl FileTree {
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
+    pub fn set_root(&mut self, root: PathBuf) {
+        self.tree = Some(read_dir_tree(&root, 0));
+        self.root = Some(root);
+    }
+
+    pub fn refresh(&mut self) {
+        if let Some(root) = self.root.clone() {
+            self.set_root(root);
+        }
+    }
+
+    /// Draw the tree. Returns the file the user clicked, if any.
+    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<PathBuf> {
+        let Some(tree) = &self.tree else {
+            ui.weak("No folder open.\nFile ▸ Open Folder…");
+            return None;
+        };
+        let mut clicked = None;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if let Some(children) = &tree.children {
+                    for child in children {
+                        show_node(ui, child, &mut clicked);
+                    }
+                }
+            });
+        clicked
+    }
+}
+
+fn show_node(ui: &mut egui::Ui, node: &Node, clicked: &mut Option<PathBuf>) {
+    match &node.children {
+        Some(children) => {
+            // `id_salt` keeps two folders with the same name from sharing
+            // open/closed state: egui identifies widgets by a hash.
+            egui::CollapsingHeader::new(node.name.clone())
+                .id_salt(&node.path)
+                .show(ui, |ui| {
+                    for child in children {
+                        show_node(ui, child, clicked);
+                    }
+                });
+        }
+        None => {
+            if ui
+                .selectable_label(false, format!("  {}", node.name))
+                .clicked()
+            {
+                *clicked = Some(node.path.clone());
+            }
+        }
+    }
+}
+
+fn read_dir_tree(dir: &Path, depth: usize) -> Node {
+    let name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| dir.display().to_string());
+
+    let mut children = Vec::new();
+    if depth < MAX_DEPTH {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let fname = entry.file_name().to_string_lossy().into_owned();
+                let is_dir = path.is_dir();
+                if is_dir && (SKIP_DIRS.contains(&fname.as_str()) || fname.starts_with('.')) {
+                    continue;
+                }
+                if is_dir {
+                    children.push(read_dir_tree(&path, depth + 1));
+                } else {
+                    children.push(Node {
+                        name: fname,
+                        path,
+                        children: None,
+                    });
+                }
+            }
+        }
+    }
+    // Folders first, then files, each alphabetical (case-insensitive).
+    children.sort_by(|a, b| {
+        b.children
+            .is_some()
+            .cmp(&a.children.is_some())
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+
+    Node {
+        name,
+        path: dir.to_path_buf(),
+        children: Some(children),
+    }
+}

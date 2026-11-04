@@ -1,2 +1,73 @@
 # Kognit
-a KDE / Rust test editor with LLM abilities built in.
+
+A native desktop text and code editor with Claude built in. Written in Rust
+with [egui](https://github.com/emilk/egui). Not a browser in a box.
+
+Kognit is deliberately small. It is being built in the open as a learning
+project: the code is commented for a reader who is new to Rust, and every
+layer can be understood on its own.
+
+## What it does today
+
+- Open a folder and browse it in a collapsible file tree.
+- Edit files with syntax highlighting (Rust, JS, TS, Python, Markdown, TOML, JSON, HTML, CSS, and more).
+- Preview Markdown, including images referenced relative to the file.
+- Chat with Claude about the open document. Replies stream in as they are written.
+- Let Claude edit the document through tools (`read_document`, `edit_document`,
+  `write_document`). Edits land in the editor immediately and are undoable.
+- Settings window for API key, model, effort level, and thinking display.
+
+## Running it
+
+You need a Rust toolchain (<https://rustup.rs>) and an Anthropic API key.
+
+```bash
+export ANTHROPIC_API_KEY=sk-ant-...
+cargo run --release -p kognit-app -- /path/to/a/folder
+```
+
+Or put the key in **File ▸ Settings** instead of the environment. Settings are
+saved to `~/.config/kognit/config.toml` on Linux.
+
+On Linux, the native file dialogs use the XDG desktop portal, which every
+modern desktop (KDE, GNOME, etc.) provides.
+
+### Just the Claude client, no GUI
+
+```bash
+ANTHROPIC_API_KEY=sk-ant-... cargo run -p kognit-ai --example ask -- "Say hi in five words"
+```
+
+## Layout
+
+| Crate | What it is |
+|---|---|
+| `crates/kognit-core` | Document model: text, edits, undo/redo. No UI, no network. |
+| `crates/kognit-ai` | `Provider` trait, Claude client (streaming over raw HTTP), agent loop, tool interface. |
+| `crates/kognit-app` | The egui application: panels, chat, editor, settings. |
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit and why.
+
+## Development
+
+```bash
+cargo test            # unit tests across all crates
+cargo clippy          # lints
+RUST_LOG=kognit_ai=debug cargo run -p kognit-app   # verbose logging
+```
+
+## Roadmap
+
+Rough order, subject to change:
+
+1. ~~Workspace, editor, Markdown preview, streaming chat, tool-based edits~~ (done)
+2. Diff view: show what Claude changed, accept or reject per hunk
+3. Multiple open files (tabs) and tools that let Claude read other files in the workspace
+4. Find and replace, go to line, basic editor niceties
+5. A second provider (OpenAI-compatible endpoint, which covers Ollama and friends)
+6. Agent Client Protocol so external agents (Claude Code and others) can drive the editor
+7. A proper text view with a rope buffer, replacing egui's stock text widget
+
+## License
+
+MIT
