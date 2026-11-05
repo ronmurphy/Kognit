@@ -38,6 +38,36 @@ pub fn load_memory(root: &Path) -> Option<String> {
     (!trimmed.is_empty()).then(|| clamp_text(trimmed, MAX_MEMORY_BYTES))
 }
 
+/// Remove every note (bullet) containing `needle`, case-insensitively.
+/// Returns how many were removed.
+pub fn remove_memory(root: &Path, needle: &str) -> Result<usize, String> {
+    let path = root.join(MEMORY_FILE);
+    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    let needle = needle.to_lowercase();
+    let mut kept = String::new();
+    let mut removed = 0;
+    let mut skipping = false; // inside a multi-line bullet being removed
+    for line in existing.lines() {
+        if line.starts_with("- ") {
+            skipping = line.to_lowercase().contains(&needle);
+            if skipping {
+                removed += 1;
+                continue;
+            }
+        } else if skipping && line.starts_with("  ") {
+            continue; // continuation line of a removed bullet
+        } else {
+            skipping = false;
+        }
+        kept.push_str(line);
+        kept.push('\n');
+    }
+    if removed > 0 {
+        std::fs::write(&path, kept).map_err(|e| e.to_string())?;
+    }
+    Ok(removed)
+}
+
 /// Append one note as a Markdown bullet. Creates `.kognit/` on first use.
 pub fn append_memory(root: &Path, note: &str) -> Result<usize, String> {
     let path = root.join(MEMORY_FILE);
@@ -92,15 +122,47 @@ pub fn resolve_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
             "`{rel}` is absolute; use a path relative to the workspace"
         ));
     }
+    // Resolve the path lexically (no filesystem access): "a/../b" is "b",
+    // and ".." is allowed as long as the final path is still under `root`.
+    // So "../Kognit/src/x.rs" from a workspace called Kognit is fine, while
+    // "../other/x.rs" is refused.
     let mut out = root.to_path_buf();
     for c in p.components() {
         match c {
             Component::Normal(part) => out.push(part),
             Component::CurDir => {} // "./foo" is just "foo"
+            Component::ParentDir => {
+                out.pop();
+            }
             _ => return Err(format!("`{rel}` leaves the workspace folder")),
         }
     }
+    if !out.starts_with(root) {
+        return Err(format!("`{rel}` leaves the workspace folder"));
+    }
     Ok(out)
+}
+
+/// Add every matching line of `text` to `hits`. Returns true if a cap was hit.
+fn search_text(re: &regex::Regex, label: &str, text: &str, hits: &mut Vec<SearchHit>) -> bool {
+    let mut in_file = 0;
+    for (i, line) in text.lines().enumerate() {
+        if re.is_match(line) {
+            if hits.len() >= MAX_SEARCH_HITS {
+                return true;
+            }
+            hits.push(SearchHit {
+                path: label.to_owned(),
+                line: i + 1,
+                text: line.trim_end().chars().take(200).collect(),
+            });
+            in_file += 1;
+            if in_file >= MAX_HITS_PER_FILE {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// `path` relative to `root`, with forward slashes, for showing to the model.
@@ -165,6 +227,7 @@ pub fn search_files(
     glob: Option<&str>,
     case_insensitive: bool,
     override_text: &dyn Fn(&Path) -> Option<String>,
+    extra_docs: &[(String, String)],
 ) -> Result<(Vec<SearchHit>, bool), String> {
     let re = regex::RegexBuilder::new(pattern)
         .case_insensitive(case_insensitive)
@@ -190,24 +253,26 @@ pub fn search_files(
                 Err(_) => continue,
             },
         };
-        let mut in_file = 0;
-        for (i, line) in text.lines().enumerate() {
-            if re.is_match(line) {
-                if hits.len() >= MAX_SEARCH_HITS {
-                    truncated = true;
-                    break 'files;
-                }
-                hits.push(SearchHit {
-                    path: rel.clone(),
-                    line: i + 1,
-                    text: line.trim_end().chars().take(200).collect(),
-                });
-                in_file += 1;
-                if in_file >= MAX_HITS_PER_FILE {
-                    truncated = true;
-                    break;
-                }
+        if search_text(&re, &rel, &text, &mut hits) {
+            truncated = true;
+            if hits.len() >= MAX_SEARCH_HITS {
+                break 'files;
             }
+        }
+    }
+    // Buffers that are not on disk yet (new files, the untitled document).
+    for (label, text) in extra_docs {
+        if hits.len() >= MAX_SEARCH_HITS {
+            truncated = true;
+            break;
+        }
+        if let Some(g) = &glob_re {
+            if !g.is_match(label) {
+                continue;
+            }
+        }
+        if search_text(&re, label, text, &mut hits) {
+            truncated = true;
         }
     }
     Ok((hits, truncated))
@@ -328,6 +393,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn resolve_path_normalises_dotdot_but_stays_inside() {
+        let root = Path::new("/ws/Kognit");
+        assert_eq!(
+            resolve_path(root, "../Kognit/src/x.rs").unwrap(),
+            PathBuf::from("/ws/Kognit/src/x.rs")
+        );
+        assert_eq!(
+            resolve_path(root, "src/../README.md").unwrap(),
+            PathBuf::from("/ws/Kognit/README.md")
+        );
+        assert!(resolve_path(root, "../other/x.rs").is_err());
+        assert!(resolve_path(root, "..").is_err());
+        assert!(resolve_path(root, "/etc/passwd").is_err());
+    }
+
+    #[test]
     fn rejects_paths_that_escape_the_root() {
         let root = Path::new("/ws");
         assert!(resolve_path(root, "../etc/passwd").is_err());
@@ -371,26 +452,26 @@ mod tests {
 
         // search_files: disk text, glob filter, and an in-memory override.
         let none = |_: &Path| None;
-        let (hits, truncated) = search_files(&dir, "fn main", None, false, &none).unwrap();
+        let (hits, truncated) = search_files(&dir, "fn main", None, false, &none, &[]).unwrap();
         assert!(!truncated);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].path, "src/main.rs");
         assert_eq!(hits[0].line, 1);
 
-        let (hits, _) = search_files(&dir, "hi|main", Some("*.md"), false, &none).unwrap();
+        let (hits, _) = search_files(&dir, "hi|main", Some("*.md"), false, &none, &[]).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].path, "README.md");
 
-        let (hits, _) = search_files(&dir, "FN MAIN", None, true, &none).unwrap();
+        let (hits, _) = search_files(&dir, "FN MAIN", None, true, &none, &[]).unwrap();
         assert_eq!(hits.len(), 1, "case-insensitive");
 
         let readme = dir.join("README.md");
         let over = move |p: &Path| (p == readme).then(|| "unsaved text here\n".to_owned());
-        let (hits, _) = search_files(&dir, "unsaved", None, false, &over).unwrap();
+        let (hits, _) = search_files(&dir, "unsaved", None, false, &over, &[]).unwrap();
         assert_eq!(hits.len(), 1, "open documents are searched from memory");
 
         assert!(
-            search_files(&dir, "(", None, false, &none).is_err(),
+            search_files(&dir, "(", None, false, &none, &[]).is_err(),
             "bad regex is an error"
         );
         let _ = std::fs::remove_dir_all(&dir);

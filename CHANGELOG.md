@@ -9,7 +9,25 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-05
 
-### Review edits Claude Code makes with its own tools; real clipboard - commit: pending
+### Tool fixes from the model's own test report - commit: pending
+- `search_files` now also searches buffers that are not on disk (files made
+  with `open_file create: true`, the untitled document), as its description
+  promised. `list_files` ends with a list of such unsaved buffers.
+- `open_file("untitled")` returns to the untitled document, so the model can
+  get back to the cursor's document; `insert_at_cursor`'s error names the
+  exact call to make. Descriptions of `open_file`, `get_selection`,
+  `insert_at_cursor` and `search_files` now say what really happens: open_file
+  changes the document the tools act on, not the cursor, and the editor
+  switches after the turn.
+- Paths are normalised before the workspace check, so `../Kognit/src/x.rs`
+  from a workspace called Kognit is accepted and `../other` still refused.
+- `delete_file` on a missing file says "does not exist"; on a folder it says
+  so and suggests `rmdir`.
+- New: `edit_document` `replace_all`, `read_file` `start_line`/`end_line`
+  (numbered lines), and a `forget` tool that removes memory notes.
+- Files: `crates/kognit-app/src/{doc_tools,workspace}.rs`.
+
+### Review edits Claude Code makes with its own tools; real clipboard - commit 8c037ea
 - Claude Code's ACP adapter never calls Kognit's file or terminal methods: it
   reads, edits and runs commands itself, so its edits used to land on disk
   with no review. Now, when a tool call or permission request names files

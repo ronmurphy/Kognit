@@ -31,8 +31,8 @@ layer can be understood on its own.
   follows a rename of the open file.
 - Project context: a `KOGNIT.md` (or `CLAUDE.md`) in the folder root is read
   into Claude's instructions, and Claude can keep notes between sessions in
-  `.kognit/memory.md` with `remember` and `recall`. Commit that file or
-  ignore it, your choice.
+  `.kognit/memory.md` with `remember`, `forget` and `recall`. Commit that
+  file or ignore it, your choice.
 - Review Claude's changes as a diff before they land: accept or reject each
   hunk, then apply. Applied changes are one undo step. When several files
   changed, they are reviewed one at a time. (Reviews can be turned off in

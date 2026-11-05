@@ -121,12 +121,12 @@ the trait in `doc_tools.rs` as `WorkspaceTools`, which exposes six tools:
 | Tool | Acts on | Purpose |
 |---|---|---|
 | `read_document` | active snapshot | see the current text |
-| `edit_document` | active snapshot | replace one unique occurrence |
+| `edit_document` | active snapshot | replace one unique occurrence, or every one with `replace_all` |
 | `write_document` | active snapshot | replace everything (new/tiny files) |
 | `list_files` | workspace | discover files (noise dirs skipped) |
-| `search_files` | workspace | regex search, `path:line: text`, capped; open docs searched from memory |
-| `read_file` | workspace | look at a file without switching |
-| `open_file` | workspace | make another file the active snapshot |
+| `search_files` | workspace | regex search, `path:line: text`, capped; open docs searched from memory, unsaved buffers included |
+| `read_file` | workspace | look at a file without switching; optional line range |
+| `open_file` | workspace | make another file (or `untitled`) the active snapshot |
 | `get_selection` | editor | what the user highlighted, with line numbers |
 | `insert_at_cursor` | editor snapshot | add text at the user's cursor |
 | `run_command` | shell | `sh -c` in the workspace root; **approval required** |
@@ -134,7 +134,7 @@ the trait in `doc_tools.rs` as `WorkspaceTools`, which exposes six tools:
 | `ask_user` | user | pause with a question and optional answers |
 | `git_status` / `git_diff` / `git_log` | shell | read-only git, no approval |
 | `rename_file` / `delete_file` | filesystem | **approval required**; reported back as `FsEvent`s |
-| `remember` / `recall` | `.kognit/memory.md` | append a note; read the notes |
+| `remember` / `forget` / `recall` | `.kognit/memory.md` | append a note; remove notes; read the notes |
 
 ### System prompt and caching
 

@@ -53,7 +53,7 @@ the same rules:
 
 ### Looking around
 
-- ~~`search_files`~~ done.
+- ~~`search_files`~~ done. Context lines (`-C 2`) would save a `read_file`.
 - ~~`get_selection`~~ done; `get_cursor_context` (a few lines around the
   cursor) could follow.
 - `list_symbols` - functions, types, headings in a file. Tree-sitter can do
@@ -66,7 +66,13 @@ the same rules:
 ### Changing things
 
 - ~~`rename_file`, `delete_file`~~ done (approval-gated). `open_file` with
-  `create: true` covers creation.
+  `create: true` covers creation. Still missing (from the model's own tool
+  test): deleting an empty folder, `list_buffers` for what is open but
+  unsaved (today `list_files` appends them), and `save_document` /
+  `close_document` so scratch work can be cleaned up without the user. The
+  last two need a GUI round trip like `ask_user`, because closing may hit
+  the Save/Discard dialog. Related option: save a reviewed file to disk on
+  accept, so the next `run_command` sees the change.
 - ~~`insert_at_cursor`~~ done.
 - `format_document` - run the project formatter (rustfmt, prettier) and show
   the result as a review hunk like any other edit.
@@ -84,8 +90,8 @@ the same rules:
 ### Talking to the user and remembering
 
 - ~~`ask_user`~~ done.
-- ~~`remember` / `recall`~~ done (`.kognit/memory.md`, loaded into the
-  system prompt). A UI to view and prune the notes would help.
+- ~~`remember` / `recall` / `forget`~~ done (`.kognit/memory.md`, loaded
+  into the system prompt). A UI to view and prune the notes would help.
 - `write_plan` - the model keeps a short checklist for long tasks; the UI
   shows it and ticks items off as the run progresses.
 

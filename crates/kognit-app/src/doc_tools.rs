@@ -24,8 +24,8 @@ use serde_json::{json, Value};
 use crate::shell::{detect_checker, parse_diagnostics, run_shell, shell_quote};
 
 use crate::workspace::{
-    append_memory, display_rel, list_files, load_memory, read_text_file, resolve_path,
-    search_files, MAX_HITS_PER_FILE, MAX_SEARCH_HITS, MEMORY_FILE,
+    append_memory, display_rel, list_files, load_memory, read_text_file, remove_memory,
+    resolve_path, search_files, MAX_HITS_PER_FILE, MAX_SEARCH_HITS, MEMORY_FILE,
 };
 
 /// `None` means the untitled buffer.
@@ -233,6 +233,27 @@ impl WorkspaceTools {
         }
     }
 
+    fn label_of(&self, key: &DocKey) -> String {
+        match (key, &self.root) {
+            (Some(p), Some(root)) => display_rel(root, p),
+            (Some(p), None) => p.display().to_string(),
+            (None, _) => "untitled".to_owned(),
+        }
+    }
+
+    /// Snapshots that exist only in memory: the untitled document and files
+    /// created this run that have not been saved. `(label, text)` pairs.
+    fn unsaved_buffers(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = self
+            .docs
+            .iter()
+            .filter(|(k, _)| k.as_ref().is_none_or(|p| !p.exists()))
+            .map(|(k, wd)| (self.label_of(k), wd.doc.text().to_owned()))
+            .collect();
+        out.sort();
+        out
+    }
+
     fn active_doc(&mut self) -> &mut WorkDoc {
         self.docs
             .get_mut(&self.active)
@@ -267,13 +288,39 @@ impl WorkspaceTools {
             Ok(s) => s,
             Err(e) => return ToolOutcome::Err(e),
         };
+        let replace_all = input
+            .get("replace_all")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let wd = self.active_doc();
+        if replace_all {
+            if old.is_empty() {
+                return ToolOutcome::Err("old_text is empty".into());
+            }
+            let count = wd.doc.text().matches(old).count();
+            if count == 0 {
+                return ToolOutcome::Err(
+                    "old_text was not found. Call read_document to see the current text.".into(),
+                );
+            }
+            // One whole-document edit, so a single undo removes all of them.
+            let replaced = wd.doc.text().replace(old, new);
+            let edit = Edit::replace_all(wd.doc.char_len(), replaced);
+            if let Err(e) = wd.doc.apply(&edit) {
+                return ToolOutcome::Err(e.to_string());
+            }
+            return ToolOutcome::Ok(format!(
+                "Replaced {count} occurrence(s). Document is now {} lines.",
+                wd.doc.text().lines().count()
+            ));
+        }
         let edit = match wd.doc.find_replace_edit(old, new) {
             Ok(e) => e,
             Err(e) => {
                 return ToolOutcome::Err(format!(
                     "{e}. Call read_document to see the current text, then pass a \
-                     larger, unique old_text."
+                     larger, unique old_text (or replace_all: true to change every \
+                     occurrence)."
                 ))
             }
         };
@@ -312,11 +359,20 @@ impl WorkspaceTools {
             Err(e) => return ToolOutcome::Err(e),
         };
         let subdir = input.get("directory").and_then(Value::as_str);
-        match list_files(root, subdir) {
-            Ok(files) if files.is_empty() => ToolOutcome::Ok("(no files)".into()),
-            Ok(files) => ToolOutcome::Ok(files.join("\n")),
-            Err(e) => ToolOutcome::Err(e),
+        let mut files = match list_files(root, subdir) {
+            Ok(files) if files.is_empty() => vec!["(no files)".to_owned()],
+            Ok(files) => files,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        // Mention buffers the user has not saved, so the model knows they
+        // can be opened by name even though they are not on disk.
+        let unsaved = self.unsaved_buffers();
+        if !unsaved.is_empty() {
+            files.push(String::new());
+            files.push("Open but not saved to disk yet (open_file works on these):".to_owned());
+            files.extend(unsaved.into_iter().map(|(label, _)| format!("  {label}")));
         }
+        ToolOutcome::Ok(files.join("\n"))
     }
 
     fn read_file(&self, input: &Value) -> ToolOutcome {
@@ -334,16 +390,47 @@ impl WorkspaceTools {
         };
         // If we already hold a snapshot (possibly edited), show that, so the
         // model sees a consistent picture of its own work.
-        if let Some(wd) = self.docs.get(&Some(path.clone())) {
-            return ToolOutcome::Ok(format!(
-                "File: {rel} (open, may include your unsaved edits)\n-----\n{}",
-                wd.doc.text()
+        let (text, note) = match self.docs.get(&Some(path.clone())) {
+            Some(wd) => (
+                wd.doc.text().to_owned(),
+                " (open, may include your unsaved edits)",
+            ),
+            None => match read_text_file(&path) {
+                Ok(text) => (text, ""),
+                Err(e) => return ToolOutcome::Err(e),
+            },
+        };
+        // Optional 1-based inclusive line range, for big files.
+        let total = text.lines().count();
+        let start = input
+            .get("start_line")
+            .and_then(Value::as_u64)
+            .map(|n| n.max(1) as usize);
+        let end = input
+            .get("end_line")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize);
+        if start.is_none() && end.is_none() {
+            return ToolOutcome::Ok(format!("File: {rel}{note}\n-----\n{text}"));
+        }
+        let start = start.unwrap_or(1);
+        let end = end.unwrap_or(total).min(total);
+        if start > end {
+            return ToolOutcome::Err(format!(
+                "start_line {start} is past the end (the file has {total} lines)"
             ));
         }
-        match read_text_file(&path) {
-            Ok(text) => ToolOutcome::Ok(format!("File: {rel}\n-----\n{text}")),
-            Err(e) => ToolOutcome::Err(e),
-        }
+        let body: Vec<String> = text
+            .lines()
+            .enumerate()
+            .skip(start - 1)
+            .take(end + 1 - start)
+            .map(|(i, l)| format!("{:>5}| {l}", i + 1))
+            .collect();
+        ToolOutcome::Ok(format!(
+            "File: {rel}{note}, lines {start}-{end} of {total}\n-----\n{}",
+            body.join("\n")
+        ))
     }
 
     fn open_file(&mut self, input: &Value) -> ToolOutcome {
@@ -355,6 +442,15 @@ impl WorkspaceTools {
             .get("create")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        // The untitled buffer has no path; let the model get back to it.
+        if rel.trim() == "untitled" && self.docs.contains_key(&None) {
+            self.active = None;
+            let lines = self.active_doc().doc.text().lines().count();
+            return ToolOutcome::Ok(format!(
+                "Now editing the untitled document ({lines} lines). read_document / \
+                 edit_document / write_document apply to it."
+            ));
+        }
         let root = match self.root() {
             Ok(r) => r.to_path_buf(),
             Err(e) => return ToolOutcome::Err(e),
@@ -375,7 +471,8 @@ impl WorkspaceTools {
                 String::new()
             } else {
                 return ToolOutcome::Err(format!(
-                    "`{rel}` does not exist. Pass create: true to start a new file."
+                    "`{rel}` does not exist on disk and is not an open buffer. Pass \
+                     create: true to start a new file."
                 ));
             };
             self.docs.insert(
@@ -389,9 +486,14 @@ impl WorkspaceTools {
         }
         self.active = key;
         let wd = self.active_doc();
+        let on_disk = if path.exists() {
+            ""
+        } else {
+            " It exists only as a buffer until the user saves it."
+        };
         ToolOutcome::Ok(format!(
             "Now editing {rel} ({} lines). read_document / edit_document / \
-             write_document apply to it.",
+             write_document apply to it.{on_disk}",
             wd.doc.text().lines().count()
         ))
     }
@@ -418,7 +520,8 @@ impl WorkspaceTools {
                 .get(&Some(p.to_path_buf()))
                 .map(|wd| wd.doc.text().to_owned())
         };
-        match search_files(root, pattern, glob, ci, &override_text) {
+        let unsaved = self.unsaved_buffers();
+        match search_files(root, pattern, glob, ci, &override_text, &unsaved) {
             Ok((hits, _)) if hits.is_empty() => ToolOutcome::Ok("No matches.".into()),
             Ok((hits, truncated)) => {
                 let mut out: Vec<String> = hits
@@ -461,11 +564,13 @@ impl WorkspaceTools {
             Err(e) => return ToolOutcome::Err(e),
         };
         if self.active != self.editor_key {
-            return ToolOutcome::Err(
-                "The cursor is in the editor's original document, but the active document \
-                 is a different file. Use edit_document, or open_file the original first."
-                    .into(),
-            );
+            let editor = self.label_of(&self.editor_key);
+            return ToolOutcome::Err(format!(
+                "The cursor is in `{editor}` (the document that was in the editor when \
+                 this request started), but the active document is `{}`. Use edit_document \
+                 on the active document, or call open_file(\"{editor}\") first to go back.",
+                self.active_label()
+            ));
         }
         let at = self.caret.cursor;
         let wd = self.active_doc();
@@ -687,8 +792,14 @@ impl WorkspaceTools {
             Ok(p) => p,
             Err(e) => return ToolOutcome::Err(e),
         };
+        if path.is_dir() {
+            return ToolOutcome::Err(format!(
+                "`{rel}` is a folder; this tool only deletes files (use run_command with \
+                 rmdir for an empty folder)"
+            ));
+        }
         if !path.is_file() {
-            return ToolOutcome::Err(format!("`{rel}` is not a file (folders cannot be deleted)"));
+            return ToolOutcome::Err(format!("`{rel}` does not exist"));
         }
         if !self.approved("Delete file", &rel).await {
             return ToolOutcome::Err("The user did not allow the delete.".into());
@@ -731,6 +842,25 @@ impl WorkspaceTools {
         };
         match append_memory(root, note) {
             Ok(n) => ToolOutcome::Ok(format!("Saved to {MEMORY_FILE} ({n} notes).")),
+            Err(e) => ToolOutcome::Err(e),
+        }
+    }
+
+    fn forget(&self, input: &Value) -> ToolOutcome {
+        let needle = match require_str(input, "contains") {
+            Ok(s) => s.trim(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        if needle.is_empty() {
+            return ToolOutcome::Err("contains is empty".into());
+        }
+        let root = match self.root() {
+            Ok(r) => r,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        match remove_memory(root, needle) {
+            Ok(0) => ToolOutcome::Ok(format!("No note in {MEMORY_FILE} contains `{needle}`.")),
+            Ok(n) => ToolOutcome::Ok(format!("Removed {n} note(s) from {MEMORY_FILE}.")),
             Err(e) => ToolOutcome::Err(e),
         }
     }
@@ -790,8 +920,9 @@ impl ToolExecutor for WorkspaceTools {
                 json!({
                     "type": "object",
                     "properties": {
-                        "old_text": { "type": "string", "description": "Exact text to find. Must occur exactly once." },
-                        "new_text": { "type": "string", "description": "Replacement text. May be empty to delete." }
+                        "old_text": { "type": "string", "description": "Exact text to find. Must occur exactly once unless replace_all is true." },
+                        "new_text": { "type": "string", "description": "Replacement text. May be empty to delete." },
+                        "replace_all": { "type": "boolean", "description": "Replace every occurrence of old_text (a rename, say). Default false." }
                     },
                     "required": ["old_text", "new_text"],
                     "additionalProperties": false
@@ -829,11 +960,14 @@ impl ToolExecutor for WorkspaceTools {
                 "read_file",
                 "Read a file in the workspace WITHOUT making it the active document. \
                  Use it to look things up (another module, a config file). To edit a \
-                 file, use open_file instead.",
+                 file, use open_file instead. For a big file pass start_line/end_line \
+                 to read a slice (returned with line numbers).",
                 json!({
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "Path relative to the workspace root, e.g. src/main.rs" }
+                        "path": { "type": "string", "description": "Path relative to the workspace root, e.g. src/main.rs" },
+                        "start_line": { "type": "integer", "description": "First line to return (1-based). Default 1." },
+                        "end_line": { "type": "integer", "description": "Last line to return, inclusive. Default: end of file." }
                     },
                     "required": ["path"],
                     "additionalProperties": false
@@ -841,10 +975,15 @@ impl ToolExecutor for WorkspaceTools {
             ),
             ToolSpec::new(
                 "open_file",
-                "Make a workspace file the active document so you can read and edit it; \
-                 the editor will switch to it. Call this when the user asks you to \
-                 change a file other than the one currently open. Set create: true to \
-                 start a new file that does not exist yet.",
+                "Make a workspace file the active document: the one read_document, \
+                 edit_document and write_document act on. It does NOT move the user's \
+                 cursor (get_selection and insert_at_cursor stay with the document that \
+                 was in the editor when the request started); the editor itself switches \
+                 to the file after this request ends, when the user reviews your edits. \
+                 Call it when the user asks you to change a file other than the one \
+                 open. Pass \"untitled\" to return to the unsaved untitled document. Set \
+                 create: true to start a new file; it exists only as an editor buffer \
+                 until the user saves it.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -860,7 +999,8 @@ impl ToolExecutor for WorkspaceTools {
                 "Search file contents across the workspace with a regular expression. \
                  Returns `path:line: text` lines. Use this to find where something is \
                  defined or used before reading whole files. Open documents are searched \
-                 with their unsaved edits.",
+                 with their unsaved edits, including new files and the untitled document \
+                 that are not on disk yet.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -877,14 +1017,16 @@ impl ToolExecutor for WorkspaceTools {
                 "Return the text the user currently has highlighted in the editor, with \
                  its file and line numbers, or the cursor line if nothing is selected. \
                  Call this when the user says 'this', 'here', 'the selected code' or \
-                 similar.",
+                 similar. The selection always belongs to the document that was in the \
+                 editor when the request started, whatever open_file has done since.",
                 json!({ "type": "object", "properties": {}, "additionalProperties": false }),
             ),
             ToolSpec::new(
                 "insert_at_cursor",
-                "Insert text at the user's cursor position in the editor's document. Use \
-                 it when the user asks to add something 'here'. For changes elsewhere \
-                 use edit_document.",
+                "Insert text at the user's cursor position. Works only while the active \
+                 document is the one that was in the editor when the request started \
+                 (open_file that document again to go back). Use it when the user asks \
+                 to add something 'here'. For changes elsewhere use edit_document.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -967,7 +1109,7 @@ impl ToolExecutor for WorkspaceTools {
             ToolSpec::new(
                 "delete_file",
                 "Delete a file inside the workspace. The user must approve. Folders \
-                 cannot be deleted.",
+                 cannot be deleted (use run_command with rmdir for an empty one).",
                 json!({
                     "type": "object",
                     "properties": { "path": { "type": "string" } },
@@ -985,6 +1127,20 @@ impl ToolExecutor for WorkspaceTools {
                     "type": "object",
                     "properties": { "note": { "type": "string" } },
                     "required": ["note"],
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
+                "forget",
+                "Remove notes from the project memory (.kognit/memory.md): every note \
+                 containing `contains` is deleted. Use it when a remembered fact is \
+                 wrong or out of date.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "contains": { "type": "string", "description": "Text the note(s) to remove contain (case-insensitive)." }
+                    },
+                    "required": ["contains"],
                     "additionalProperties": false
                 }),
             ),
@@ -1028,6 +1184,7 @@ impl ToolExecutor for WorkspaceTools {
             "get_diagnostics" => self.get_diagnostics().await,
             "ask_user" => self.ask_user(input).await,
             "remember" => self.remember(input),
+            "forget" => self.forget(input),
             "recall" => self.recall(),
             "git_status" => self.git_status().await,
             "git_diff" => self.git_diff(input).await,
@@ -1311,6 +1468,114 @@ mod tests {
         assert_eq!(outcome.changes.len(), 1);
         assert_eq!(outcome.changes[0].path, Some(ws.join("docs/intro.md")));
         assert!(matches!(outcome.fs_events[0], FsEvent::Renamed { .. }));
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[tokio::test]
+    async fn search_finds_unsaved_buffers_and_untitled_can_be_reopened() {
+        let ws = temp_ws();
+        std::fs::write(ws.join("README.md"), "# Title\n").unwrap();
+        let mut t = WorkspaceTools::new(
+            Some(ws.clone()),
+            None,
+            "gamma line in untitled\n",
+            CaretInfo::default(),
+        );
+        // A new file that only exists as a buffer.
+        t.execute(
+            "open_file",
+            &json!({"path": "scratch/new.md", "create": true}),
+        )
+        .await;
+        t.execute(
+            "write_document",
+            &json!({"content": "gamma line in new file\n"}),
+        )
+        .await;
+        let ToolOutcome::Ok(out) = t
+            .execute("search_files", &json!({"pattern": "gamma line"}))
+            .await
+        else {
+            panic!()
+        };
+        assert!(out.contains("scratch/new.md:1:"), "{out}");
+        assert!(out.contains("untitled:1:"), "{out}");
+        // list_files mentions the unsaved buffers.
+        let ToolOutcome::Ok(out) = t.execute("list_files", &json!({})).await else {
+            panic!()
+        };
+        assert!(
+            out.contains("not saved") && out.contains("scratch/new.md"),
+            "{out}"
+        );
+        // insert_at_cursor names the way back, and open_file("untitled") is it.
+        let ToolOutcome::Err(e) = t.execute("insert_at_cursor", &json!({"text": "x"})).await else {
+            panic!()
+        };
+        assert!(e.contains("open_file(\"untitled\")"), "{e}");
+        let out = t.execute("open_file", &json!({"path": "untitled"})).await;
+        assert!(matches!(out, ToolOutcome::Ok(_)), "{out:?}");
+        let out = t.execute("insert_at_cursor", &json!({"text": "x"})).await;
+        assert!(matches!(out, ToolOutcome::Ok(_)), "{out:?}");
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[tokio::test]
+    async fn replace_all_line_ranges_and_forget() {
+        let ws = temp_ws();
+        std::fs::write(ws.join("a.txt"), "l1\nl2\nl3\nl4\n").unwrap();
+        let mut t = WorkspaceTools::new(
+            Some(ws.clone()),
+            None,
+            "foo foo foo\n",
+            CaretInfo::default(),
+        );
+        let out = t
+            .execute(
+                "edit_document",
+                &json!({"old_text": "foo", "new_text": "bar", "replace_all": true}),
+            )
+            .await;
+        assert!(
+            matches!(out, ToolOutcome::Ok(ref s) if s.contains("3 occurrence")),
+            "{out:?}"
+        );
+        let ToolOutcome::Ok(out) = t
+            .execute(
+                "read_file",
+                &json!({"path": "a.txt", "start_line": 2, "end_line": 3}),
+            )
+            .await
+        else {
+            panic!()
+        };
+        assert!(
+            out.contains("lines 2-3 of 4") && out.contains("2| l2") && !out.contains("l4"),
+            "{out}"
+        );
+        t.execute("remember", &json!({"note": "the build uses fish"}))
+            .await;
+        t.execute("remember", &json!({"note": "tests live in tests/"}))
+            .await;
+        let ToolOutcome::Ok(out) = t.execute("forget", &json!({"contains": "FISH"})).await else {
+            panic!()
+        };
+        assert!(out.starts_with("Removed 1"), "{out}");
+        let ToolOutcome::Ok(mem) = t.execute("recall", &json!({})).await else {
+            panic!()
+        };
+        assert!(!mem.contains("fish") && mem.contains("tests/"), "{mem}");
+        // delete_file tells a missing file from a folder.
+        std::fs::create_dir(ws.join("sub")).unwrap();
+        let ToolOutcome::Err(e) = t.execute("delete_file", &json!({"path": "nope.txt"})).await
+        else {
+            panic!()
+        };
+        assert!(e.contains("does not exist"), "{e}");
+        let ToolOutcome::Err(e) = t.execute("delete_file", &json!({"path": "sub"})).await else {
+            panic!()
+        };
+        assert!(e.contains("folder"), "{e}");
         let _ = std::fs::remove_dir_all(&ws);
     }
 
