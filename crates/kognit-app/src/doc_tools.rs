@@ -11,7 +11,7 @@
 //! The editor is read-only while the agent runs, so the editor's text cannot
 //! drift from the snapshot taken from it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -25,7 +25,7 @@ use crate::shell::{detect_checker, parse_diagnostics, run_shell, shell_quote};
 
 use crate::workspace::{
     append_memory, display_rel, list_files, load_memory, read_text_file, remove_memory,
-    resolve_path, search_files, MAX_HITS_PER_FILE, MAX_SEARCH_HITS, MEMORY_FILE,
+    resolve_path, search_files, write_file, MEMORY_FILE,
 };
 
 /// `None` means the untitled buffer.
@@ -107,6 +107,10 @@ pub struct WorkspaceTools {
     fs_events: Vec<FsEvent>,
     /// Where to mirror command output for the user (the terminal panel).
     output_log: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    /// Documents whose pending edits were written to disk so a command or
+    /// checker could see them. Their final text is written again when the
+    /// run ends and they are reviewed in keep-or-revert (applied) mode.
+    flushed: HashSet<DocKey>,
 }
 
 const MAX_GIT_LOG: u64 = 50;
@@ -141,6 +145,7 @@ impl WorkspaceTools {
             interact: None,
             fs_events: Vec::new(),
             output_log: None,
+            flushed: HashSet::new(),
         }
     }
 
@@ -182,11 +187,20 @@ impl WorkspaceTools {
         for key in std::mem::take(&mut self.order) {
             if let Some(wd) = self.docs.remove(&key) {
                 if wd.doc.text() != wd.original {
+                    // A flushed document is already on disk (possibly in an
+                    // older state if the model kept editing): write the final
+                    // text so disk, editor and review all agree.
+                    let applied = self.flushed.contains(&key);
+                    if applied {
+                        if let Some(path) = &key {
+                            let _ = write_file(path, wd.doc.text());
+                        }
+                    }
                     changes.push(FileChange {
                         path: key,
                         before: wd.original,
                         after: wd.doc.text().to_owned(),
-                        applied: false,
+                        applied,
                     });
                 }
             }
@@ -196,6 +210,76 @@ impl WorkspaceTools {
             active: self.active,
             fs_events: self.fs_events,
         }
+    }
+
+    /// Documents (with a path) whose snapshot differs from what the run
+    /// started with and is not yet on disk. Labels for messages.
+    fn pending_edits(&self) -> Vec<(DocKey, String)> {
+        let mut out: Vec<(DocKey, String)> = self
+            .order
+            .iter()
+            .filter(|k| k.is_some() && !self.flushed.contains(*k))
+            .filter(|k| {
+                self.docs
+                    .get(*k)
+                    .is_some_and(|wd| wd.doc.text() != wd.original)
+            })
+            .map(|k| (k.clone(), self.label_of(k)))
+            .collect();
+        out.sort_by(|a, b| a.1.cmp(&b.1));
+        out
+    }
+
+    /// Ask the user to run `command`, writing any pending edits to disk first
+    /// so the command sees them. Returns the note to put at the top of the
+    /// tool result, or `Err` when the user declined.
+    async fn approve_command(&mut self, action: &str, command: &str) -> Result<String, String> {
+        let pending = self.pending_edits();
+        let detail = if pending.is_empty() {
+            command.to_owned()
+        } else {
+            let names: Vec<&str> = pending.iter().map(|(_, l)| l.as_str()).collect();
+            format!(
+                "{command}\n\nWrites Claude's pending edits to disk first so the command sees \
+                 them (still reviewable afterwards): {}",
+                names.join(", ")
+            )
+        };
+        if !self.approved(action, &detail).await {
+            return Err(format!(
+                "The user did not allow this {}. Ask them, or try another approach.",
+                action.to_lowercase()
+            ));
+        }
+        let mut note = String::new();
+        for (key, label) in pending {
+            let Some(path) = &key else { continue };
+            let text = self.docs[&key].doc.text().to_owned();
+            match write_file(path, &text) {
+                Ok(()) => {
+                    self.flushed.insert(key.clone());
+                    if note.is_empty() {
+                        note.push_str("Wrote pending edits to disk first: ");
+                    } else {
+                        note.push_str(", ");
+                    }
+                    note.push_str(&label);
+                }
+                Err(e) => return Err(format!("could not write {label} before running: {e}")),
+            }
+        }
+        if !note.is_empty() {
+            note.push_str(".\n");
+        }
+        // The untitled document has no path, so nothing on disk can see it.
+        if self
+            .docs
+            .get(&None)
+            .is_some_and(|wd| wd.doc.text() != wd.original)
+        {
+            note.push_str("Note: edits to the untitled document are not on disk.\n");
+        }
+        Ok(note)
     }
 
     /// Run a read-only git command in the workspace. No approval needed.
@@ -514,6 +598,7 @@ impl WorkspaceTools {
             .get("case_insensitive")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let offset = input.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
         // Open documents are searched from memory so unsaved edits count.
         let override_text = |p: &Path| {
             self.docs
@@ -521,17 +606,29 @@ impl WorkspaceTools {
                 .map(|wd| wd.doc.text().to_owned())
         };
         let unsaved = self.unsaved_buffers();
-        match search_files(root, pattern, glob, ci, &override_text, &unsaved) {
-            Ok((hits, _)) if hits.is_empty() => ToolOutcome::Ok("No matches.".into()),
-            Ok((hits, truncated)) => {
-                let mut out: Vec<String> = hits
+        match search_files(root, pattern, glob, ci, offset, &override_text, &unsaved) {
+            Ok(r) if r.files_searched == 0 && glob.is_some() => ToolOutcome::Ok(format!(
+                "No files match the glob `{}` (globs take *, ?, ** and {{a,b}}).",
+                glob.unwrap_or_default()
+            )),
+            Ok(r) if r.hits.is_empty() && offset == 0 => {
+                ToolOutcome::Ok(format!("No matches in {} files.", r.files_searched))
+            }
+            Ok(r) if r.hits.is_empty() => {
+                ToolOutcome::Ok(format!("No more matches past offset {offset}."))
+            }
+            Ok(r) => {
+                let mut out: Vec<String> = r
+                    .hits
                     .iter()
                     .map(|h| format!("{}:{}: {}", h.path, h.line, h.text))
                     .collect();
-                if truncated {
+                if r.truncated {
                     out.push(format!(
-                        "... (capped at {MAX_HITS_PER_FILE} per file / {MAX_SEARCH_HITS} total; \
-                         narrow the pattern or add a glob)"
+                        "... (showing {} of more; pass offset: {} for the next page, or \
+                         narrow the pattern / add a glob)",
+                        r.hits.len(),
+                        offset + r.hits.len()
                     ));
                 }
                 ToolOutcome::Ok(out.join("\n"))
@@ -613,11 +710,10 @@ impl WorkspaceTools {
             .unwrap_or(DEFAULT_COMMAND_TIMEOUT)
             .clamp(1, MAX_COMMAND_TIMEOUT);
 
-        if !self.approved("Run command", &command).await {
-            return ToolOutcome::Err(
-                "The user did not allow this command. Ask them, or try another approach.".into(),
-            );
-        }
+        let note = match self.approve_command("Run command", &command).await {
+            Ok(n) => n,
+            Err(e) => return ToolOutcome::Err(e),
+        };
         self.fs_events.push(FsEvent::CommandRan);
         match run_shell(&root, &command, Duration::from_secs(secs)).await {
             Ok(r) => {
@@ -627,7 +723,7 @@ impl WorkspaceTools {
                     (false, None) => "killed by signal".to_owned(),
                 };
                 self.log_output(format!("$ {command}\n{}\n[{status}]\n\n", r.output));
-                ToolOutcome::Ok(format!("$ {command}\n[{status}]\n{}", r.output))
+                ToolOutcome::Ok(format!("{note}$ {command}\n[{status}]\n{}", r.output))
             }
             Err(e) => ToolOutcome::Err(e),
         }
@@ -645,9 +741,10 @@ impl WorkspaceTools {
                     .into(),
             );
         };
-        if !self.approved("Check the project", &command).await {
-            return ToolOutcome::Err("The user did not allow running the checker.".into());
-        }
+        let note = match self.approve_command("Check the project", &command).await {
+            Ok(n) => n,
+            Err(e) => return ToolOutcome::Err(e),
+        };
         let result =
             match run_shell(&root, &command, Duration::from_secs(MAX_COMMAND_TIMEOUT)).await {
                 Ok(r) => r,
@@ -662,7 +759,7 @@ impl WorkspaceTools {
         let warnings = diags.len() - errors;
         if diags.is_empty() {
             return ToolOutcome::Ok(match result.exit_code {
-                Some(0) => format!("{kind}: no errors or warnings."),
+                Some(0) => format!("{note}{kind}: no errors or warnings."),
                 _ => format!(
                     "{kind} exited with {:?} but produced no parseable diagnostics. Raw output:\n{}",
                     result.exit_code, result.output
@@ -682,8 +779,18 @@ impl WorkspaceTools {
         ToolOutcome::Ok(lines.join("\n"))
     }
 
-    async fn git_status(&self) -> ToolOutcome {
-        self.git("status --porcelain=v1 --branch").await
+    async fn git_status(&self, input: &Value) -> ToolOutcome {
+        let ignored = input
+            .get("ignored")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if ignored {
+            // `!!` lines are ignored paths, so the model can confirm a secret
+            // file is ignored without reading it or running a shell command.
+            self.git("status --porcelain=v1 --branch --ignored").await
+        } else {
+            self.git("status --porcelain=v1 --branch").await
+        }
     }
 
     async fn git_diff(&self, input: &Value) -> ToolOutcome {
@@ -1005,8 +1112,9 @@ impl ToolExecutor for WorkspaceTools {
                     "type": "object",
                     "properties": {
                         "pattern": { "type": "string", "description": "Rust-flavoured regex, e.g. fn\\s+main or TODO" },
-                        "glob": { "type": "string", "description": "Optional file filter like *.rs or src/**/*.md" },
-                        "case_insensitive": { "type": "boolean", "description": "Default false." }
+                        "glob": { "type": "string", "description": "Optional file filter like *.rs, src/**/*.md or src/{a,b}.rs" },
+                        "case_insensitive": { "type": "boolean", "description": "Default false." },
+                        "offset": { "type": "integer", "description": "Skip this many matches (paging when a result was capped). Default 0." }
                     },
                     "required": ["pattern"],
                     "additionalProperties": false
@@ -1040,7 +1148,10 @@ impl ToolExecutor for WorkspaceTools {
                 "run_command",
                 "Run a shell command in the workspace folder and return its output and \
                  exit code. The user must approve each command before it runs, so keep \
-                 commands purposeful (build, test, list, grep). Never use it to read or \
+                 commands purposeful (build, test, list, grep). If you have pending edits \
+                 (edit_document / write_document), approving the command writes them to \
+                 disk first so the command sees them; the user still reviews them after. \
+                 Never use it to read or \
                  send secrets. Prefer get_diagnostics for compile errors.",
                 json!({
                     "type": "object",
@@ -1056,15 +1167,25 @@ impl ToolExecutor for WorkspaceTools {
                 "get_diagnostics",
                 "Compile-check the project and return errors and warnings as \
                  file:line:col: level: message. Detects Cargo (cargo check) or \
-                 TypeScript (tsc) projects. Call it after making code changes to \
+                 TypeScript (tsc) projects. Your pending edits are written to disk \
+                 first (with the user's approval) so the check covers them. Call it \
+                 after making code changes to \
                  confirm they compile, and when the user asks to fix the build.",
                 json!({ "type": "object", "properties": {}, "additionalProperties": false }),
             ),
             ToolSpec::new(
                 "git_status",
                 "Show the git status of the workspace (branch and changed files, \
-                 porcelain format). Read-only.",
-                json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+                 porcelain format). Read-only. With ignored: true, ignored paths are \
+                 listed too (as `!!` lines), e.g. to confirm a secrets file is ignored \
+                 without reading it.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "ignored": { "type": "boolean", "description": "Also list ignored files. Default false." }
+                    },
+                    "additionalProperties": false
+                }),
             ),
             ToolSpec::new(
                 "git_diff",
@@ -1186,7 +1307,7 @@ impl ToolExecutor for WorkspaceTools {
             "remember" => self.remember(input),
             "forget" => self.forget(input),
             "recall" => self.recall(),
-            "git_status" => self.git_status().await,
+            "git_status" => self.git_status(input).await,
             "git_diff" => self.git_diff(input).await,
             "git_log" => self.git_log(input).await,
             "rename_file" => self.rename_file(input).await,
@@ -1333,7 +1454,7 @@ mod tests {
         else {
             panic!()
         };
-        assert_eq!(out, "No matches.");
+        assert!(out.starts_with("No matches in"), "{out}");
         let _ = std::fs::remove_dir_all(&ws);
     }
 
@@ -1576,6 +1697,100 @@ mod tests {
             panic!()
         };
         assert!(e.contains("folder"), "{e}");
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// Approve everything, like the auto-approve switch.
+    fn auto_yes() -> InteractSender {
+        let (tx, mut rx) = kognit_ai::interact::channel();
+        tokio::spawn(async move {
+            while let Some(req) = rx.recv().await {
+                req.reply(UserReply::Approved(true));
+            }
+        });
+        tx
+    }
+
+    #[tokio::test]
+    async fn commands_see_pending_edits_and_the_review_is_keep_or_revert() {
+        let ws = temp_ws();
+        let path = ws.join("note.txt");
+        std::fs::write(&path, "old\n").unwrap();
+        let mut t = WorkspaceTools::new(
+            Some(ws.clone()),
+            Some(path.clone()),
+            "old\n",
+            CaretInfo::default(),
+        )
+        .with_interact(auto_yes());
+        t.execute("write_document", &json!({"content": "new\n"}))
+            .await;
+        // Also a brand-new file in a folder that does not exist yet.
+        t.execute(
+            "open_file",
+            &json!({"path": "scratch/x.txt", "create": true}),
+        )
+        .await;
+        t.execute("write_document", &json!({"content": "x\n"}))
+            .await;
+        let ToolOutcome::Ok(out) = t
+            .execute(
+                "run_command",
+                &json!({"command": "cat note.txt scratch/x.txt"}),
+            )
+            .await
+        else {
+            panic!()
+        };
+        assert!(
+            out.starts_with("Wrote pending edits to disk first: note.txt, scratch/x.txt"),
+            "{out}"
+        );
+        assert!(out.contains("new\nx\n"), "{out}");
+        // Keep editing after the flush: the final text must reach the disk.
+        t.execute("open_file", &json!({"path": "note.txt"})).await;
+        t.execute("write_document", &json!({"content": "newer\n"}))
+            .await;
+        let (changes, _) = t.into_changes();
+        assert!(changes.iter().all(|c| c.applied));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "newer\n");
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[tokio::test]
+    async fn search_paging_and_brace_globs() {
+        let ws = temp_ws();
+        std::fs::write(ws.join("a.rs"), "hit\nhit\n").unwrap();
+        std::fs::write(ws.join("b.rs"), "hit\n").unwrap();
+        std::fs::write(ws.join("c.md"), "hit\n").unwrap();
+        let mut t = WorkspaceTools::new(Some(ws.clone()), None, "", CaretInfo::default());
+        let ToolOutcome::Ok(out) = t
+            .execute(
+                "search_files",
+                &json!({"pattern": "hit", "glob": "{a,b}.rs"}),
+            )
+            .await
+        else {
+            panic!()
+        };
+        assert_eq!(out.lines().count(), 3, "{out}");
+        let ToolOutcome::Ok(out) = t
+            .execute(
+                "search_files",
+                &json!({"pattern": "hit", "glob": "{a,b}.rs", "offset": 2}),
+            )
+            .await
+        else {
+            panic!()
+        };
+        assert_eq!(out, "b.rs:1: hit");
+        let ToolOutcome::Ok(out) = t
+            .execute("search_files", &json!({"pattern": "hit", "glob": "*.py"}))
+            .await
+        else {
+            panic!()
+        };
+        assert!(out.starts_with("No files match the glob"), "{out}");
         let _ = std::fs::remove_dir_all(&ws);
     }
 

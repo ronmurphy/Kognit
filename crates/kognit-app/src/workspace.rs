@@ -38,6 +38,33 @@ pub fn load_memory(root: &Path) -> Option<String> {
     (!trimmed.is_empty()).then(|| clamp_text(trimmed, MAX_MEMORY_BYTES))
 }
 
+/// Write `text` to `path`, creating parent folders as needed.
+pub fn write_file(path: &Path, text: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(path, text).map_err(|e| e.to_string())
+}
+
+/// Today's date as `YYYY-MM-DD` (UTC), without pulling in a date crate.
+/// Uses the civil-from-days algorithm by Howard Hinnant.
+pub fn today() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let z = (secs / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
 /// Remove every note (bullet) containing `needle`, case-insensitively.
 /// Returns how many were removed.
 pub fn remove_memory(root: &Path, needle: &str) -> Result<usize, String> {
@@ -87,9 +114,9 @@ pub fn append_memory(root: &Path, note: &str) -> Result<usize, String> {
     } else if !out.ends_with('\n') {
         out.push('\n');
     }
-    // Keep multi-line notes as one bullet.
+    // Keep multi-line notes as one bullet, dated so stale ones stand out.
     let body = note.trim().replace('\n', "\n  ");
-    out.push_str(&format!("- {body}\n"));
+    out.push_str(&format!("- {}: {body}\n", today()));
     std::fs::write(&path, &out).map_err(|e| e.to_string())?;
     Ok(out.lines().filter(|l| l.starts_with("- ")).count())
 }
@@ -143,11 +170,31 @@ pub fn resolve_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
     Ok(out)
 }
 
-/// Add every matching line of `text` to `hits`. Returns true if a cap was hit.
-fn search_text(re: &regex::Regex, label: &str, text: &str, hits: &mut Vec<SearchHit>) -> bool {
+/// What a search produced: the hits, whether a cap cut them short, and how
+/// many files were looked at (0 tells the model its glob matched nothing).
+#[derive(Debug, Default)]
+pub struct SearchResult {
+    pub hits: Vec<SearchHit>,
+    pub truncated: bool,
+    pub files_searched: usize,
+}
+
+/// Add every matching line of `text` to `hits`, skipping the first `*skip`
+/// matches overall (paging). Returns true if a cap was hit.
+fn search_text(
+    re: &regex::Regex,
+    label: &str,
+    text: &str,
+    skip: &mut usize,
+    hits: &mut Vec<SearchHit>,
+) -> bool {
     let mut in_file = 0;
     for (i, line) in text.lines().enumerate() {
         if re.is_match(line) {
+            if *skip > 0 {
+                *skip -= 1;
+                continue;
+            }
             if hits.len() >= MAX_SEARCH_HITS {
                 return true;
             }
@@ -226,9 +273,10 @@ pub fn search_files(
     pattern: &str,
     glob: Option<&str>,
     case_insensitive: bool,
+    offset: usize,
     override_text: &dyn Fn(&Path) -> Option<String>,
     extra_docs: &[(String, String)],
-) -> Result<(Vec<SearchHit>, bool), String> {
+) -> Result<SearchResult, String> {
     let re = regex::RegexBuilder::new(pattern)
         .case_insensitive(case_insensitive)
         .build()
@@ -237,6 +285,8 @@ pub fn search_files(
 
     let mut hits = Vec::new();
     let mut truncated = false;
+    let mut files_searched = 0;
+    let mut skip = offset;
     'files: for path in walk_files(root) {
         let rel = display_rel(root, &path);
         if let Some(g) = &glob_re {
@@ -244,6 +294,7 @@ pub fn search_files(
                 continue;
             }
         }
+        files_searched += 1;
         // Prefer the editor's copy; otherwise read from disk, skipping files
         // that are too big or not text.
         let text = match override_text(&path) {
@@ -253,7 +304,7 @@ pub fn search_files(
                 Err(_) => continue,
             },
         };
-        if search_text(&re, &rel, &text, &mut hits) {
+        if search_text(&re, &rel, &text, &mut skip, &mut hits) {
             truncated = true;
             if hits.len() >= MAX_SEARCH_HITS {
                 break 'files;
@@ -271,11 +322,16 @@ pub fn search_files(
                 continue;
             }
         }
-        if search_text(&re, label, text, &mut hits) {
+        files_searched += 1;
+        if search_text(&re, label, text, &mut skip, &mut hits) {
             truncated = true;
         }
     }
-    Ok((hits, truncated))
+    Ok(SearchResult {
+        hits,
+        truncated,
+        files_searched,
+    })
 }
 
 /// Turn a shell-style glob into a regex over forward-slash paths.
@@ -303,6 +359,10 @@ fn glob_to_regex(glob: &str) -> Result<regex::Regex, String> {
             }
             '*' => re.push_str("[^/]*"),
             '?' => re.push_str("[^/]"),
+            // `{a,b}` is an alternation: `src/{x,y}.rs` matches both files.
+            '{' => re.push_str("(?:"),
+            ',' => re.push('|'),
+            '}' => re.push(')'),
             c => re.push_str(&regex::escape(&c.to_string())),
         }
         i += 1;
@@ -452,26 +512,33 @@ mod tests {
 
         // search_files: disk text, glob filter, and an in-memory override.
         let none = |_: &Path| None;
-        let (hits, truncated) = search_files(&dir, "fn main", None, false, &none, &[]).unwrap();
+        let r = search_files(&dir, "fn main", None, false, 0, &none, &[]).unwrap();
+        let (hits, truncated) = (r.hits, r.truncated);
         assert!(!truncated);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].path, "src/main.rs");
         assert_eq!(hits[0].line, 1);
 
-        let (hits, _) = search_files(&dir, "hi|main", Some("*.md"), false, &none, &[]).unwrap();
+        let hits = search_files(&dir, "hi|main", Some("*.md"), false, 0, &none, &[])
+            .unwrap()
+            .hits;
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].path, "README.md");
 
-        let (hits, _) = search_files(&dir, "FN MAIN", None, true, &none, &[]).unwrap();
+        let hits = search_files(&dir, "FN MAIN", None, true, 0, &none, &[])
+            .unwrap()
+            .hits;
         assert_eq!(hits.len(), 1, "case-insensitive");
 
         let readme = dir.join("README.md");
         let over = move |p: &Path| (p == readme).then(|| "unsaved text here\n".to_owned());
-        let (hits, _) = search_files(&dir, "unsaved", None, false, &over, &[]).unwrap();
+        let hits = search_files(&dir, "unsaved", None, false, 0, &over, &[])
+            .unwrap()
+            .hits;
         assert_eq!(hits.len(), 1, "open documents are searched from memory");
 
         assert!(
-            search_files(&dir, "(", None, false, &none, &[]).is_err(),
+            search_files(&dir, "(", None, false, 0, &none, &[]).is_err(),
             "bad regex is an error"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -496,7 +563,12 @@ mod tests {
         assert_eq!(append_memory(&dir, "uses tabs").unwrap(), 1);
         assert_eq!(append_memory(&dir, "two\nlines").unwrap(), 2);
         let mem = load_memory(&dir).unwrap();
-        assert!(mem.contains("- uses tabs\n- two\n  lines"), "{mem}");
+        let today = today();
+        assert_eq!(today.len(), 10, "{today}");
+        assert!(
+            mem.contains(&format!("- {today}: uses tabs\n- {today}: two\n  lines")),
+            "{mem}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

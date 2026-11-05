@@ -58,6 +58,9 @@ the same rules:
   cursor) could follow.
 - `list_symbols` - functions, types, headings in a file. Tree-sitter can do
   this cheaply; a language server does it better later.
+- **Language-server queries** (find references, go to definition, rename)
+  via rust-analyzer / tsserver. Asked for by both test models for multi-file
+  refactors; the biggest single item on their lists.
 - `read_image` - look at a PNG/JPEG/SVG in the workspace (the model is
   multimodal), useful for mockups and screenshots in docs.
 - ~~`get_diagnostics`~~ done (cargo, tsc). More checkers (eslint, clippy,
@@ -78,14 +81,35 @@ the same rules:
   the result as a review hunk like any other edit.
 - `apply_patch` - accept a unified diff for larger multi-hunk edits in one
   call. Reuses `DiffReview` directly.
+- **Multi-file edit sets reviewed as one change** (a rename across crates as
+  one diff rather than 15 reviews), and workspace-wide find-and-replace
+  with a preview. Needs tabs or a review list first.
+- **Scratch copy / git worktree** for risky refactors, so the user's tree
+  stays untouched until the result is accepted.
+- `screenshot_app` - launch the GUI (or any command) and return a PNG the
+  model can look at, for UI changes unit tests cannot check.
 
 ### Running things
 
-- ~~`run_command`~~ done (approval card, timeout, secret scrubbing). Still
-  to do: a bottom output panel and presets; long-running commands with
-  streamed output.
-- ~~`git_status`, `git_diff`, `git_log`~~ done.
+- ~~`run_command`~~ done (approval card, timeout, secret scrubbing, pending
+  edits flushed to disk first). Still to do: presets; long-running commands
+  in the background with output read later (`start_command` /
+  `read_command_output`), which both test models asked for.
+- `run_tests` - a structured test runner: which tests passed or failed and
+  each failure's assertion, with a filter to rerun one test. Both test
+  models ranked this first for bigger tasks. Cargo's JSON output
+  (`--format json`, nightly) or parsing the plain output.
+- Richer `get_diagnostics`: rustc notes, suggestions and a few lines of
+  context around each error, and a `package`/`path` scope so the loop
+  stays fast on a workspace.
+- ~~`git_status`, `git_diff`, `git_log`~~ done. `git_show` / `git_blame`
+  for a line range next (regression hunting).
 - `git_commit` - approval-gated, shows the message and file list first.
+- **Expose Kognit's tools to ACP agents.** Claude Code over ACP has no
+  `get_diagnostics`, `get_selection` or review-aware editing; it had to read
+  our source to find the checker command. The adapter accepts MCP servers in
+  `session/new`, so Kognit could serve its own tools over MCP (HTTP on
+  localhost) and hand the URL to the agent.
 
 ### Talking to the user and remembering
 

@@ -24,8 +24,10 @@ layer can be understood on its own.
 - Let Claude run commands and check the build. `run_command` and
   `get_diagnostics` (cargo check or tsc, parsed into file:line errors) each
   show an approval card with the exact command; nothing runs until you click
-  Allow. Secrets are stripped from the command's environment. `ask_user` lets
-  Claude pause and ask you a question instead of guessing.
+  Allow. If Claude has edits waiting, the card says so and approving writes
+  them to disk first so the check covers them; you still review them after
+  (reject reverts). Secrets are stripped from the command's environment.
+  `ask_user` lets Claude pause and ask you a question instead of guessing.
 - Git awareness: `git_status`, `git_diff`, and `git_log` are read-only and
   need no approval. `rename_file` and `delete_file` ask first, and the editor
   follows a rename of the open file.

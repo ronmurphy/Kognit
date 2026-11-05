@@ -9,7 +9,26 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-05
 
-### Tool fixes from the model's own test report - commit: pending
+### Commands see pending edits; search paging and brace globs; git ignored - commit: pending
+- `run_command` and `get_diagnostics` used to run against the disk while the
+  model's edits were still waiting in the review, so a "no errors" result
+  said nothing about the new code. Now the approval card lists the files
+  with pending edits and approving writes them to disk first; the tool
+  result starts with "Wrote pending edits to disk first: ...". Such files are
+  reviewed afterwards in keep-or-revert mode, exactly like ACP edits, and
+  their final text is written when the run ends. Declining writes nothing.
+  New files land in folders that are created as needed.
+- `search_files`: `{a,b}` globs, an `offset` for paging past the cap, a
+  clear "No files match the glob" message, and "No matches in N files".
+- `git_status` takes `ignored: true` to list ignored paths, so the model can
+  confirm `key.txt` is ignored without a shell command.
+- Memory notes are dated (`- 2026-11-05: ...`) so stale ones stand out.
+- Roadmap: the wish lists from both test runs (structured test runner,
+  language-server queries, background commands, multi-file review, exposing
+  Kognit's tools to ACP agents over MCP, screenshots).
+- Files: `crates/kognit-app/src/{doc_tools,workspace,app}.rs`.
+
+### Tool fixes from the model's own test report - commit 0462829
 - `search_files` now also searches buffers that are not on disk (files made
   with `open_file create: true`, the untitled document), as its description
   promised. `list_files` ends with a list of such unsaved buffers.

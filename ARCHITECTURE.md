@@ -124,15 +124,15 @@ the trait in `doc_tools.rs` as `WorkspaceTools`, which exposes six tools:
 | `edit_document` | active snapshot | replace one unique occurrence, or every one with `replace_all` |
 | `write_document` | active snapshot | replace everything (new/tiny files) |
 | `list_files` | workspace | discover files (noise dirs skipped) |
-| `search_files` | workspace | regex search, `path:line: text`, capped; open docs searched from memory, unsaved buffers included |
+| `search_files` | workspace | regex search, `path:line: text`, capped with `offset` paging; `{a,b}` globs; open docs searched from memory, unsaved buffers included |
 | `read_file` | workspace | look at a file without switching; optional line range |
 | `open_file` | workspace | make another file (or `untitled`) the active snapshot |
 | `get_selection` | editor | what the user highlighted, with line numbers |
 | `insert_at_cursor` | editor snapshot | add text at the user's cursor |
-| `run_command` | shell | `sh -c` in the workspace root; **approval required** |
-| `get_diagnostics` | shell | `cargo check` / `tsc` parsed to file:line; **approval required** |
+| `run_command` | shell | `sh -c` in the workspace root; **approval required**; pending edits are flushed to disk first |
+| `get_diagnostics` | shell | `cargo check` / `tsc` parsed to file:line; **approval required**; same flush |
 | `ask_user` | user | pause with a question and optional answers |
-| `git_status` / `git_diff` / `git_log` | shell | read-only git, no approval |
+| `git_status` / `git_diff` / `git_log` | shell | read-only git, no approval; `git_status` can list ignored paths |
 | `rename_file` / `delete_file` | filesystem | **approval required**; reported back as `FsEvent`s |
 | `remember` / `forget` / `recall` | `.kognit/memory.md` | append a note; remove notes; read the notes |
 
@@ -202,10 +202,18 @@ The background task cannot touch the live `Document` (it is owned by the GUI
 thread and egui is not thread-safe). Instead, `WorkspaceTools` starts with a
 *snapshot* of the editor's text when you press Send, and `open_file` adds
 snapshots of other files loaded from disk. The model's edits are applied to
-the active snapshot, so it sees its own changes if it reads again. Nothing is
-written to disk by the tools. When the task finishes, the GUI receives one
-`FileChange { path, before, after }` per snapshot that changed, plus which
-file should be active in the editor.
+the active snapshot, so it sees its own changes if it reads again. The tools
+write nothing to disk on their own. When the task finishes, the GUI receives
+one `FileChange { path, before, after }` per snapshot that changed, plus
+which file should be active in the editor.
+
+One exception, because a check that cannot see the edits is useless: when the
+model asks to run a command or `get_diagnostics` while it has pending edits,
+the approval card says which files will be written first, and approving it
+flushes those snapshots to disk (`approve_command`, `flushed`). Such a file is
+then reviewed in keep-or-revert mode like an ACP edit (`FileChange::applied`),
+its final text is written again when the run ends, and the editor reloads it
+from disk before the review opens. Declining the command writes nothing.
 
 For this to be correct the two copies must not diverge, so the editor is
 read-only while the agent is running. That is the "Claude is editing…" state.

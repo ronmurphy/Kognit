@@ -1051,6 +1051,18 @@ impl KognitApp {
         } else {
             &change.before
         };
+        if applied && self.editor.doc.text() != *expected {
+            // The file was written behind the editor's back (an ACP agent, or
+            // the API tools flushing edits so a command could see them). If
+            // the disk holds exactly `after`, reload it and carry on.
+            if let Some(path) = &change.path {
+                if let Ok(doc) = Document::open(path) {
+                    if doc.text() == change.after {
+                        self.editor.set_document(doc);
+                    }
+                }
+            }
+        }
         if self.editor.doc.text() != *expected {
             // Should be impossible (the editor is locked while Claude works),
             // but never silently clobber the user's text.
