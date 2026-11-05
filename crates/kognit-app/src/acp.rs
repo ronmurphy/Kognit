@@ -119,6 +119,10 @@ pub enum AcpEvent {
         id: String,
         code: Option<i64>,
     },
+    /// The agent is about to touch these files with its *own* tools (seen in
+    /// a tool call's locations or a permission request's diff). Kognit
+    /// snapshots them so it can review the result after the turn.
+    FilesMayChange(Vec<PathBuf>),
     PromptDone {
         stop_reason: String,
     },
@@ -275,6 +279,24 @@ fn text_of(block: &ContentBlock) -> String {
 
 /// Flatten tool-call content into something showable: text as is, diffs as a
 /// one-line summary (the full diff is reviewed after the turn).
+/// Paths a tool call names: its `locations`, plus any `Diff` content paths.
+/// Claude Code reports the file it is about to edit this way even though it
+/// writes the file with its own tools rather than through Kognit.
+fn touched_paths(
+    locations: &[agent_client_protocol::v1::schema::ToolCallLocation],
+    content: &[ToolCallContent],
+) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = locations.iter().map(|l| l.path.clone()).collect();
+    for c in content {
+        if let ToolCallContent::Diff(d) = c {
+            out.push(d.path.clone());
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 fn tool_content_text(items: &[ToolCallContent]) -> String {
     items
         .iter()
@@ -376,6 +398,10 @@ async fn run(
                     SessionUpdate::AgentThoughtChunk(c) => AcpEvent::Thought(text_of(&c.content)),
                     SessionUpdate::ToolCall(t) => {
                         terminal_meta_events(t.meta.as_ref(), Some(&t.title), &mut extra);
+                        let paths = touched_paths(&t.locations, &t.content);
+                        if !paths.is_empty() {
+                            extra.push(AcpEvent::FilesMayChange(paths));
+                        }
                         AcpEvent::ToolCall {
                             id: t.tool_call_id.0.to_string(),
                             title: t.title,
@@ -390,6 +416,13 @@ async fn run(
                             u.fields.title.as_deref(),
                             &mut extra,
                         );
+                        let paths = touched_paths(
+                            u.fields.locations.as_deref().unwrap_or(&[]),
+                            u.fields.content.as_deref().unwrap_or(&[]),
+                        );
+                        if !paths.is_empty() {
+                            extra.push(AcpEvent::FilesMayChange(paths));
+                        }
                         AcpEvent::ToolUpdate {
                             id: u.tool_call_id.0.to_string(),
                             status: u.fields.status.map(lower_debug),
@@ -414,6 +447,15 @@ async fn run(
         // answer with the agent's own "allow once" / "reject once" option.
         .on_receive_request(
             async move |req: RequestPermissionRequest, responder, _cx| {
+                // Snapshot the files this call will touch *before* answering,
+                // so the agent cannot write them first.
+                let paths = touched_paths(
+                    req.tool_call.fields.locations.as_deref().unwrap_or(&[]),
+                    req.tool_call.fields.content.as_deref().unwrap_or(&[]),
+                );
+                if !paths.is_empty() {
+                    let _ = ev_perm.send(AcpEvent::FilesMayChange(paths));
+                }
                 let title = req
                     .tool_call
                     .fields

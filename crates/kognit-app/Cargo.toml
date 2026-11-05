@@ -21,7 +21,11 @@ tracing = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # GUI. eframe = egui + a native window (winit) + a renderer (glow/OpenGL).
-eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+# "clipboard" is what connects egui's copy/paste to the real system clipboard
+# (arboard on X11, smithay-clipboard on Wayland). Without it egui falls back to
+# a private in-app clipboard, so Ctrl+C in the chat never reaches KDE/GNOME.
+# "links" makes clicked hyperlinks open in the browser.
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "clipboard", "links"] }
 egui = "0.37"
 # syntect: syntax highlighting. all_loaders: lets egui show PNG/JPEG/SVG images.
 egui_extras = { version = "0.37", features = ["syntect", "all_loaders"] }
@@ -38,7 +42,8 @@ regex = "1"
 # emulator that turns the byte stream into a grid of styled cells.
 portable-pty = "0.9"
 vt100 = "0.18"
-# Read the system clipboard for Edit > Paste (copy goes through egui itself).
+# Read the system clipboard for Edit > Paste from a menu click (egui only
+# exposes paste as a keyboard event, so the menu item reads arboard itself).
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 # Agent Client Protocol: talk to external coding agents (Claude Code via an
 # adapter, Gemini CLI, ...) as JSON-RPC subprocesses. `process` = spawning.

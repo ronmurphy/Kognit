@@ -303,8 +303,11 @@ impl ChatPanel {
         while let Ok(ev) = rx.try_recv() {
             match ev {
                 AcpEvent::Ready { agent } => {
-                    self.entries
-                        .push(Entry::Info(format!("Connected to {agent}.")));
+                    self.entries.push(Entry::Info(format!(
+                        "Connected to {agent}. Offered: file access, terminal, command \
+                         output mirroring. Whether the agent uses them is up to it; edits \
+                         it makes with its own tools are still reviewed after each turn."
+                    )));
                     self.acp_agent_name = Some(agent);
                     self.acp_ready = true;
                     if let (Some(text), Some(h)) = (self.acp_queued_prompt.take(), &self.acp) {
@@ -387,7 +390,8 @@ impl ChatPanel {
                 | AcpEvent::TerminalKill { .. }
                 | AcpEvent::TerminalRelease { .. }
                 | AcpEvent::TerminalText { .. }
-                | AcpEvent::TerminalExited { .. }) => actions.acp_terminal.push(ev),
+                | AcpEvent::TerminalExited { .. }
+                | AcpEvent::FilesMayChange(_)) => actions.acp_terminal.push(ev),
                 AcpEvent::PromptDone { stop_reason } => {
                     self.flush_streaming();
                     if stop_reason != "endturn" {

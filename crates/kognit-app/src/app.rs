@@ -51,6 +51,10 @@ pub struct KognitApp {
     /// one header in the "Agent output" tab.
     acp_term_logs: std::collections::HashMap<String, u64>,
     acp_terminal_seq: u64,
+    /// Files the agent said it would touch with its own tools this turn,
+    /// keyed by resolved path, holding the text *before* it did. Diffed
+    /// against the disk when the turn ends so the user still gets a review.
+    acp_native_before: std::collections::HashMap<PathBuf, String>,
     /// Agents waiting for a command to finish.
     acp_waiters: Vec<(
         u64,
@@ -97,6 +101,7 @@ impl KognitApp {
             acp_terminals: std::collections::HashMap::new(),
             acp_term_logs: std::collections::HashMap::new(),
             acp_terminal_seq: 0,
+            acp_native_before: std::collections::HashMap::new(),
             acp_waiters: Vec::new(),
             output_log_tx,
             output_log_rx,
@@ -687,6 +692,41 @@ impl KognitApp {
         }
     }
 
+    /// The agent edited files with its own tools, not through Kognit. Compare
+    /// the disk with the snapshots taken when it announced those files, turn
+    /// each difference into an already-applied change for review, and reload
+    /// the open document if it was one of them.
+    fn collect_native_edits(&mut self) {
+        let snapshots = std::mem::take(&mut self.acp_native_before);
+        for (path, before) in snapshots {
+            // A deleted file reads as "" here, which the review shows as
+            // every line removed; rejecting it recreates the file.
+            let after = std::fs::read_to_string(&path).unwrap_or_default();
+            if after == before {
+                continue;
+            }
+            let key: DocKey = Some(path.clone());
+            if self.current_doc_key() == key {
+                // Bring the editor in line with the disk so the review's
+                // "expected text" check passes and nothing is overwritten.
+                if let Ok(doc) = Document::open(&path) {
+                    self.editor.set_document(doc);
+                }
+            }
+            // A write that *did* come through Kognit already has a change
+            // entry; just make sure its "after" is the final disk text.
+            match self.acp_changes.iter_mut().find(|c| c.path == key) {
+                Some(c) => c.after = after,
+                None => self.acp_changes.push(FileChange {
+                    path: key,
+                    before,
+                    after,
+                    applied: true,
+                }),
+            }
+        }
+    }
+
     /// Serve one `terminal/*` request from an ACP agent using the terminal panel.
     fn handle_acp_terminal(&mut self, ev: crate::acp::AcpEvent, ctx: &egui::Context) {
         use crate::acp::{AcpEvent, ExitInfo, TerminalSnapshot};
@@ -774,6 +814,24 @@ impl KognitApp {
                 }
                 self.terminal.log_agent_output(&data);
                 self.settings.terminal_open = true;
+            }
+            AcpEvent::FilesMayChange(paths) => {
+                for p in paths {
+                    // Only files inside the workspace; the first sighting in
+                    // a turn wins, so a second edit does not erase the original.
+                    let Ok(resolved) = self.acp_path_allowed(&p) else {
+                        continue;
+                    };
+                    if self.acp_native_before.contains_key(&resolved) {
+                        continue;
+                    }
+                    let before = if self.current_doc_key().as_deref() == Some(resolved.as_path()) {
+                        self.editor.doc.text().to_owned()
+                    } else {
+                        std::fs::read_to_string(&resolved).unwrap_or_default()
+                    };
+                    self.acp_native_before.insert(resolved, before);
+                }
             }
             AcpEvent::TerminalExited { id, code } => {
                 if self.acp_term_logs.remove(&id).is_some() {
@@ -1124,6 +1182,7 @@ impl eframe::App for KognitApp {
         }
         self.resolve_acp_waiters();
         if actions.acp_turn_done {
+            self.collect_native_edits();
             let changes = std::mem::take(&mut self.acp_changes);
             if !changes.is_empty() {
                 self.files.refresh();

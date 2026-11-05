@@ -9,7 +9,26 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-05
 
-### One "Agent output" tab for all mirrored command output - commit: pending
+### Review edits Claude Code makes with its own tools; real clipboard - commit: pending
+- Claude Code's ACP adapter never calls Kognit's file or terminal methods: it
+  reads, edits and runs commands itself, so its edits used to land on disk
+  with no review. Now, when a tool call or permission request names files
+  (`locations` or a diff), Kognit snapshots them before answering; when the
+  turn ends it diffs the disk against the snapshots and opens the usual
+  keep-or-revert review, reloading the file if it is the one open in the
+  editor. Verified with `tools/fake-acp-agent.py --native`, which edits the
+  file directly like Claude Code does.
+- The "Connected to ..." line says what Kognit offered the agent and that
+  native edits are still reviewed.
+- Fixed: copy and paste between Kognit and other apps. eframe was built
+  without its `clipboard` feature, so egui had only a private in-app
+  clipboard; "Copy message", Ctrl+C in the chat and pasting from KDE into the
+  chat box all silently did nothing (Edit > Paste in the editor worked
+  because it reads arboard itself). Enabled `clipboard` and `links`.
+- Files: `crates/kognit-app/Cargo.toml`, `crates/kognit-app/src/{acp,chat,app}.rs`,
+  `tools/fake-acp-agent.py`.
+
+### One "Agent output" tab for all mirrored command output - commit cbabd4c
 - Output mirrored from commands the agent ran itself (Claude API tools and
   Claude Code's terminal-output extension) now all goes to the single
   "Agent output" tab, each command under a `$ command` header with its exit

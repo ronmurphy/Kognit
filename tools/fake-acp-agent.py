@@ -15,6 +15,11 @@ agent. Scripted behaviour on each prompt:
 
 Use it from Kognit by setting the ACP agent command to:
     python3 /full/path/to/tools/fake-acp-agent.py
+
+With --native the agent writes notes.md itself (like Claude Code does, which
+never calls the client's fs/terminal methods) instead of asking Kognit to, so
+you can test the "review what the agent changed behind our back" path:
+    python3 /full/path/to/tools/fake-acp-agent.py --native
 """
 import json
 import sys
@@ -142,7 +147,12 @@ def handle_prompt(req_id, params):
                 "sessionUpdate": "tool_call_update", "toolCallId": "call_cmd", "status": "completed",
                 "content": [{"type": "content", "content": {"type": "text", "text": summary}}]}})
             new_content += f"\n_{summary}_\n"
-        request("fs/write_text_file", {"sessionId": sid, "path": path, "content": new_content})
+        if NATIVE_WRITES:
+            # Behave like Claude Code: edit the file directly on disk.
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(new_content)
+        else:
+            request("fs/write_text_file", {"sessionId": sid, "path": path, "content": new_content})
         notify("session/update", {"sessionId": sid, "update": {
             "sessionUpdate": "tool_call_update", "toolCallId": "call_edit", "status": "completed"}})
         chunk(sid, "Done. I added a line at the end of notes.md.")
@@ -153,6 +163,9 @@ def handle_prompt(req_id, params):
         chunk(sid, "Okay, I left notes.md alone.")
 
     respond(req_id, {"stopReason": "end_turn"})
+
+
+NATIVE_WRITES = "--native" in sys.argv[1:]
 
 
 def main():

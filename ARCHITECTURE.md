@@ -296,6 +296,20 @@ permission before each edit, so this is a second look, not the only gate.
 
 Kognit's own tools are not offered in this mode; the agent brings its own.
 
+Claude Code's adapter goes one step further: it never calls `fs/*` at all.
+Its Read, Edit and Write tools touch the disk directly, and Kognit only hears
+about it through tool-call notifications and permission requests, which name
+the files in `locations` and in `diff` content. So `acp.rs` emits
+`AcpEvent::FilesMayChange(paths)` from those (the permission one *before*
+answering, so the write cannot race it). The app snapshots each named file
+the first time it is seen in a turn (editor text if open, else disk,
+`acp_native_before`). When the turn ends, `collect_native_edits` reads each
+file back, and every difference becomes an applied `FileChange` for the same
+review; if the file is open, the editor is reloaded from disk first so the
+review's "editor holds `after`" check passes. Files the agent edits without
+announcing them (a shell `sed`, say) are still invisible; a file watcher is
+the eventual answer to that.
+
 Kognit advertises the ACP terminal capability. `terminal/create` starts a
 `TermSession::command` in the panel (new tab, scrubbed environment, working
 directory checked against the workspace) and returns an id; `terminal/output`

@@ -96,7 +96,17 @@ once with `claude` and `/login`, then pick **ACP agent** in the chat header.
 Settings holds the agent command, default `claude-agent-acp`. Kognit finds it
 on PATH or in the usual npm install locations such as `~/.local/bin`; a full
 path works too. Any other ACP agent works the same way;
-`tools/fake-acp-agent.py` is a scripted one for trying the flow offline.
+`tools/fake-acp-agent.py` is a scripted one for trying the flow offline
+(`--native` makes it edit files directly, as Claude Code does).
+
+Claude Code edits and runs commands with its own tools rather than through
+Kognit. Kognit still shows a keep-or-revert review of every file Claude Code
+told it about after each turn, and mirrors command output into the terminal
+panel's "Agent output" tab. Whether Claude Code asks before each edit is
+decided by Claude Code's own permission mode (`claude` then `/permissions`,
+or `permissions.defaultMode` in `~/.claude/settings.json`), and by Kognit's
+auto-approve switch below the chat box: with auto-approve on, Kognit answers
+every request itself and logs an "Auto-approved:" line instead of a card.
 
 ```bash
 npm install -g @anthropic-ai/claude-code @agentclientprotocol/claude-agent-acp
