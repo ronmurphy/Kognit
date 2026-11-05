@@ -811,6 +811,16 @@ impl WorkspaceTools {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|f| !f.is_empty());
+        // After `--` the filter goes to the test harness, which would read a
+        // leading dash as one of its own options (`--ignored`, `--nocapture`).
+        // Keep the tool to what its name says. (Guard from the agent/acp branch.)
+        if filter.is_some_and(|f| f.starts_with('-')) {
+            return ToolOutcome::Err(
+                "filter must be a test or module name, not a flag. Use run_command for \
+                 other test options."
+                    .into(),
+            );
+        }
         let secs = input
             .get("timeout_secs")
             .and_then(Value::as_u64)
@@ -1719,6 +1729,51 @@ mod tests {
             matches!(out, ToolOutcome::Err(ref e) if e.contains("did not allow")),
             "{out:?}"
         );
+        // A filter that is really a harness flag is refused before any card.
+        let out = t
+            .execute("run_tests", &json!({"filter": "--ignored"}))
+            .await;
+        assert!(
+            matches!(out, ToolOutcome::Err(ref e) if e.contains("not a flag")),
+            "{out:?}"
+        );
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// Builds and tests a real throwaway crate, so it is slow and needs cargo.
+    /// Run it on purpose: `cargo test -p kognit-app -- --ignored run_tests_end_to_end`.
+    /// (Adapted from the agent/acp branch.)
+    #[tokio::test]
+    #[ignore]
+    async fn run_tests_end_to_end() {
+        let ws = temp_ws();
+        std::fs::write(
+            ws.join("Cargo.toml"),
+            "[package]\nname = \"rt_e2e\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(ws.join("src")).unwrap();
+        std::fs::write(
+            ws.join("src/lib.rs"),
+            "#[test] fn passes() {}\n#[test] fn fails() { assert_eq!(1, 2, \"nope\"); }\n",
+        )
+        .unwrap();
+        let mut t = WorkspaceTools::new(Some(ws.clone()), None, "", CaretInfo::default())
+            .with_interact(auto_yes());
+        let ToolOutcome::Ok(all) = t.execute("run_tests", &json!({})).await else {
+            panic!("run_tests failed")
+        };
+        assert!(all.contains("1 passed, 1 failed"), "{all}");
+        assert!(
+            all.contains("- fails [unittests src/lib.rs] at src/lib.rs:2:"),
+            "{all}"
+        );
+        assert!(all.contains("nope"), "{all}");
+        let ToolOutcome::Ok(one) = t.execute("run_tests", &json!({"filter": "passes"})).await
+        else {
+            panic!("filtered run_tests failed")
+        };
+        assert!(one.contains("1 passed, 0 failed"), "{one}");
         let _ = std::fs::remove_dir_all(&ws);
     }
 

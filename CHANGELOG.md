@@ -10,6 +10,15 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 ## 2026-11-05
 
 ### `run_tests`: structured test results for the AI - commit: pending
+- Built by two agents given the same prompt in separate worktrees: Claude
+  (API backend) on `agent/api` (dc757f3) and Claude Code over ACP on
+  `agent/acp` (348b056). The API branch is merged as the base: it tracks the
+  test binary per failure, counts binaries that crash before their summary,
+  keeps captured output, and wires the tool into the system prompt and chat.
+  From the ACP branch: the refusal of a `filter` that starts with a dash (it
+  would reach the test harness as a flag) and the ignored end-to-end test
+  that builds a throwaway crate (`cargo test -p kognit-app -- --ignored
+  run_tests_end_to_end`). Both branches stay in the repo for comparison.
 - New tool `run_tests`: runs `cargo test --workspace --no-fail-fast` (with
   `-- <filter>` to run one test or module) behind the same approval card as
   `run_command`, pending edits flushed first. The model gets a summary
