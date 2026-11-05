@@ -9,7 +9,21 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-05
 
-### `run_tests`: structured test results for the AI - commit: pending
+### Saved conversations, and a script for the two-agent experiment - commit: pending
+- Chats are saved automatically to `.kognit/chats/<id>.json` in the
+  workspace (or `~/.config/kognit/chats/` with no folder open) after every
+  reply, on New chat and on exit. A **History** menu in the chat header
+  lists them newest first with a delete button; picking one reloads it. API
+  chats resume with their full message history; ACP chats, whose memory
+  lives in the agent process, get a recap of the transcript in the next
+  prompt. `.kognit/chats/` is in this repo's `.gitignore`.
+- `tools/agent-worktrees.sh make|status|push|reset|remove`: the worktree
+  setup for giving the API and ACP agents the same task on `agent/api` and
+  `agent/acp` and comparing the results.
+- Files: `crates/kognit-app/src/{chats,chat,app,workspace,main}.rs`,
+  `tools/agent-worktrees.sh`.
+
+### `run_tests`: structured test results for the AI - commits dc757f3, bd02093, 555ccda
 - Built by two agents given the same prompt in separate worktrees: Claude
   (API backend) on `agent/api` (dc757f3) and Claude Code over ACP on
   `agent/acp` (348b056). The API branch is merged as the base: it tracks the

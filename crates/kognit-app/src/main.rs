@@ -5,6 +5,7 @@
 mod acp;
 mod app;
 mod chat;
+mod chats;
 mod config;
 mod doc_tools;
 mod editor;

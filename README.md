@@ -132,6 +132,12 @@ ANTHROPIC_API_KEY=sk-ant-... cargo run -p kognit-ai --example ask -- "Say hi in 
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit and why.
 
+- Conversations are saved automatically after every reply, per folder, in
+  `.kognit/chats/` (add it to your `.gitignore`). **History** in the chat
+  header lists them; pick one to continue it. API chats come back with their
+  full history, so Claude remembers everything. An ACP agent starts fresh, so
+  the next message carries a recap of the transcript.
+
 ## Development
 
 ```bash
@@ -139,6 +145,18 @@ cargo test            # unit tests across all crates
 cargo clippy          # lints
 RUST_LOG=kognit=debug,kognit_ai=debug cargo run -p kognit-app   # verbose logging (app + Claude client)
 ```
+
+### Two agents, same prompt
+
+A way to get features built and reviewed: give Kognit's own agents the same
+task in separate checkouts and compare. `tools/agent-worktrees.sh make`
+creates `../Kognit-api` on branch `agent/api` and `../Kognit-acp` on
+`agent/acp` (git worktrees: one repository, two folders). Open each in its
+own Kognit, set one to the API backend and one to ACP, paste the same prompt
+with the branch name filled in, and let them work. `status` shows what each
+committed, `push` pushes both branches for review, `reset` returns a worktree
+to `main`, `remove` deletes the folders. Branches stay for comparison. Best
+done after a batch of improvements rather than after every change.
 
 ### Working on the UI without spending credits
 

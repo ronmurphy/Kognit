@@ -213,6 +213,20 @@ and must return quickly. Network calls cannot happen there. So:
 The task calls `ctx.request_repaint()` when it finishes so the window wakes up
 even if the mouse is still.
 
+### Saved conversations
+
+`chats.rs` writes the conversation to `.kognit/chats/<id>.json` after every
+completed turn (API `Done`/`Failed`, ACP `PromptDone`/`Error`), on New chat,
+when another chat is loaded, and from eframe's `on_exit`. Two things are
+saved: the transcript `entries` (what you saw, so it renders again exactly)
+and, for the API backend, the wire `history` (so the model resumes with
+full memory). The write goes to a `.tmp` file and is renamed into place, so
+a crash cannot leave a half-written chat. Ids start with the UTC time, so
+sorting ids sorts by age, and the History menu reads the folder only when
+it opens. An ACP agent's memory lives in the agent process, so a resumed
+ACP chat (or an ACP chat resumed under the API backend) gets the last 8000
+characters of its transcript as the next prompt's pending note instead.
+
 ### Snapshot editing and review
 
 The background task cannot touch the live `Document` (it is owned by the GUI

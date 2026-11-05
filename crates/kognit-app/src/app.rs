@@ -1165,6 +1165,12 @@ impl KognitApp {
 }
 
 impl eframe::App for KognitApp {
+    /// Called when the window closes: the chat on screen is saved so a
+    /// conversation is never lost to a quit.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.chat.save_now();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
@@ -1175,6 +1181,8 @@ impl eframe::App for KognitApp {
             Backend::from_setting(&self.settings.backend),
             &self.settings.acp_command,
         );
+        self.chat
+            .set_store_dir(crate::chats::store_dir(self.files.root()));
         let actions = self.chat.poll_events();
         if let Some(active) = actions.active {
             self.apply_fs_events(&actions.fs_events);

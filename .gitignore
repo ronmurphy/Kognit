@@ -10,5 +10,8 @@ key.txt
 *.key
 .env
 
+# Saved conversations with Kognit's own assistant (per workspace).
+.kognit/chats/
+
 # Throwaway folder made by tools/demo-workspace.sh
 demo-workspace/

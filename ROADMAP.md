@@ -21,10 +21,11 @@ history. See `ARCHITECTURE.md` for how things are built.
   menu entry in the editor would be a nice shortcut.
 - ~~**Workspace instructions.**~~ done, with prompt caching on the system prompt.
 - **Cost meter.** Session totals of tokens and dollars, priced per model.
-- **Saved conversations** per workspace under `.kognit/chats/`, with a
-  picker to reopen one and continue it. For the API backend the message
-  history is replayed; for ACP a new session is started with a summary of
-  the old one (ACP session resume where the agent supports it). *(requested)*
+- ~~**Saved conversations**~~ done: autosaved per workspace under
+  `.kognit/chats/`, History menu to reopen one; API chats resume with their
+  full history, ACP chats with a transcript recap. Next: ACP `session/load`
+  where the agent supports it; a `recall_chat` tool so the model can read an
+  earlier conversation by itself; export a chat as Markdown.
 - ~~**Edit menu and editor basics.**~~ done (menu, context menu, find, go
   to line). Find-and-replace is the natural next step.
 - ~~**Built-in terminal.**~~ done: user shell (configurable), `run_command`

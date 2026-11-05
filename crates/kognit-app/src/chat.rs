@@ -18,6 +18,10 @@ use crate::acp::{self, AcpEvent, AcpHandle};
 
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
+
+use crate::chats::{self, ChatMeta, SavedChat};
+
 use crate::doc_tools::{CaretInfo, DocKey, FileChange, FsEvent, WorkspaceTools};
 
 /// Everything the background task can tell the UI.
@@ -119,8 +123,9 @@ impl From<AgentEvent> for UiEvent {
     }
 }
 
-/// One visible item in the transcript.
-enum Entry {
+/// One visible item in the transcript. Serialised as-is into saved chats.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) enum Entry {
     User(String),
     Assistant {
         text: String,
@@ -199,6 +204,16 @@ pub struct ChatPanel {
     acp_interact_tx: Option<kognit_ai::InteractSender>,
     /// Give the input box keyboard focus on the next frame.
     focus_input: bool,
+    /// Where chats are saved (set by the app each frame from the workspace).
+    store_dir: Option<PathBuf>,
+    /// Id of the chat on screen once it has been saved at least once.
+    chat_id: Option<String>,
+    chat_created: Option<String>,
+    /// Model name to record in the saved chat (mirrored from the header).
+    model_label: String,
+    /// Cached listing for the History menu, refreshed when it opens.
+    saved_chats: Vec<ChatMeta>,
+    history_menu_open: bool,
 }
 
 impl ChatPanel {
@@ -232,6 +247,12 @@ impl ChatPanel {
             acp_tools: HashMap::new(),
             acp_interact_tx: None,
             focus_input: false,
+            store_dir: None,
+            chat_id: None,
+            chat_created: None,
+            model_label: String::new(),
+            saved_chats: Vec::new(),
+            history_menu_open: false,
         }
     }
 
@@ -401,12 +422,14 @@ impl ChatPanel {
                     self.busy = false;
                     self.pending_request = None;
                     actions.acp_turn_done = true;
+                    self.autosave();
                 }
                 AcpEvent::Error(e) => {
                     self.flush_streaming();
                     self.entries.push(Entry::Error(e));
                     self.busy = false;
                     actions.acp_turn_done = true;
+                    self.autosave();
                 }
                 AcpEvent::Closed => {
                     self.flush_streaming();
@@ -627,6 +650,9 @@ impl ChatPanel {
     }
 
     pub fn clear(&mut self) {
+        self.autosave();
+        self.chat_id = None;
+        self.chat_created = None;
         if self.acp.is_some() {
             // A new chat means a fresh agent session too.
             self.acp = None;
@@ -645,6 +671,164 @@ impl ChatPanel {
         self.streaming_text.clear();
         self.streaming_thinking.clear();
         self.pending_note = None;
+    }
+
+    /// Tell the panel where to save chats (the workspace's `.kognit/chats`).
+    pub fn set_store_dir(&mut self, dir: Option<PathBuf>) {
+        if dir != self.store_dir {
+            self.store_dir = dir;
+            self.saved_chats.clear();
+        }
+    }
+
+    /// Write the conversation on screen to disk, if there is anything in it.
+    /// Called after every completed turn, on New chat, and on exit, so the
+    /// file on disk is never more than one turn behind.
+    fn autosave(&mut self) {
+        let Some(dir) = self.store_dir.clone() else {
+            return;
+        };
+        let Some(first) = self.entries.iter().find_map(|e| match e {
+            Entry::User(t) => Some(t.as_str()),
+            _ => None,
+        }) else {
+            return; // nothing said yet; nothing worth a file
+        };
+        let now = crate::workspace::now_utc();
+        let id = self.chat_id.get_or_insert_with(chats::new_id).clone();
+        let created = self.chat_created.get_or_insert_with(|| now.clone()).clone();
+        let chat = SavedChat {
+            id,
+            title: chats::title_from(first),
+            created,
+            updated: now,
+            backend: match self.backend {
+                Backend::Api => "api".to_owned(),
+                Backend::Acp => "acp".to_owned(),
+            },
+            model: self.model_label.clone(),
+            entries: self.entries.clone(),
+            history: self.history.clone(),
+        };
+        if let Err(e) = chats::save(&dir, &chat) {
+            tracing::warn!("could not save chat: {e}");
+        }
+        self.saved_chats.clear(); // the listing is stale now
+    }
+
+    /// Save on the way out (called from the app's exit hook).
+    pub fn save_now(&mut self) {
+        self.autosave();
+    }
+
+    /// Replace the conversation on screen with a saved one. The API backend
+    /// gets its full message history back; an ACP agent cannot be resumed,
+    /// so the next prompt carries a recap of the transcript instead.
+    fn load_saved(&mut self, id: &str) {
+        if self.busy {
+            return;
+        }
+        let Some(dir) = self.store_dir.clone() else {
+            return;
+        };
+        let saved = match chats::load(&dir, id) {
+            Ok(s) => s,
+            Err(e) => {
+                self.entries
+                    .push(Entry::Error(format!("Could not load chat: {e}")));
+                return;
+            }
+        };
+        self.clear(); // saves the current chat and stops any ACP agent
+        self.chat_id = Some(saved.id);
+        self.chat_created = Some(saved.created);
+        self.entries = saved.entries;
+        self.history = saved.history;
+        // A chat whose API history is missing (it was an ACP chat), or any
+        // chat resumed under ACP, has to be re-told to the model.
+        let needs_recap = self.backend == Backend::Acp || self.history.is_empty();
+        if needs_recap {
+            let transcript = self.transcript_text();
+            let recap = tail_chars(&transcript, 8000);
+            self.pending_note = Some(format!(
+                "This conversation was resumed from a saved transcript; you do not have \
+                 the earlier turns in memory. Here they are (most recent at the end):\n\
+                 -----\n{recap}\n-----\nContinue from here."
+            ));
+            self.history.clear();
+            self.entries.push(Entry::Info(
+                "Resumed. The agent starts fresh, so your next message carries a recap \
+                 of this transcript."
+                    .into(),
+            ));
+        } else {
+            self.entries.push(Entry::Info(
+                "Resumed with the full conversation history.".into(),
+            ));
+        }
+        self.focus_input = true;
+    }
+
+    /// The History menu: saved chats for this workspace, newest first.
+    fn history_menu(&mut self, ui: &mut egui::Ui) {
+        if !self.history_menu_open {
+            // Only read the folder when the menu opens, not every frame.
+            if let Some(dir) = &self.store_dir {
+                self.saved_chats = chats::list(dir);
+            }
+            self.history_menu_open = true;
+        }
+        ui.set_min_width(320.0);
+        if self.saved_chats.is_empty() {
+            ui.label("No saved chats for this folder yet.");
+            ui.small("Chats are saved after each reply.");
+            return;
+        }
+        let mut load: Option<String> = None;
+        let mut remove: Option<String> = None;
+        egui::ScrollArea::vertical()
+            .max_height(400.0)
+            .show(ui, |ui| {
+                for meta in &self.saved_chats {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .small_button("✕")
+                            .on_hover_text("Delete this saved chat")
+                            .clicked()
+                        {
+                            remove = Some(meta.id.clone());
+                        }
+                        let current = self.chat_id.as_deref() == Some(meta.id.as_str());
+                        let title = if meta.title.is_empty() {
+                            "(untitled)"
+                        } else {
+                            &meta.title
+                        };
+                        let text = format!("{title}\n{} · {}", meta.updated, meta.backend);
+                        if ui.selectable_label(current, text).clicked() {
+                            load = Some(meta.id.clone());
+                        }
+                    });
+                }
+            });
+        if let Some(id) = remove {
+            if let Some(dir) = self.store_dir.clone() {
+                if let Err(e) = chats::delete(&dir, &id) {
+                    tracing::warn!("could not delete chat: {e}");
+                }
+                if self.chat_id.as_deref() == Some(id.as_str()) {
+                    // Deleted the chat on screen: keep showing it, but as a
+                    // new, unsaved one.
+                    self.chat_id = None;
+                    self.chat_created = None;
+                }
+                self.saved_chats.retain(|m| m.id != id);
+            }
+        }
+        if let Some(id) = load {
+            ui.close();
+            self.load_saved(&id);
+        }
     }
 
     /// Drain events from the background task. Call once per frame.
@@ -728,6 +912,7 @@ impl ChatPanel {
             }
             AgentEvent::Done { history, .. } => {
                 self.history = history;
+                self.autosave();
             }
             AgentEvent::Failed { error, history } => {
                 self.entries.push(Entry::Error(error));
@@ -737,6 +922,7 @@ impl ChatPanel {
                 truncate_to_last_user_text(&mut self.history);
                 self.streaming_text.clear();
                 self.streaming_thinking.clear();
+                self.autosave();
             }
         }
     }
@@ -868,6 +1054,7 @@ impl ChatPanel {
         header: HeaderOptions<'_>,
     ) -> HeaderAction {
         let mut action = HeaderAction::default();
+        self.model_label = header.current_model.to_owned();
         ui.horizontal(|ui| {
             // The pickers need the room; drop the heading in a narrow panel.
             if ui.available_width() > 620.0 {
@@ -879,6 +1066,14 @@ impl ChatPanel {
                     .clicked()
                 {
                     self.clear();
+                }
+                let menu = ui.add_enabled_ui(!self.busy, |ui| {
+                    ui.menu_button("History", |ui| self.history_menu(ui))
+                });
+                // `inner` is `None` whenever the menu is closed; use that to
+                // re-read the folder next time it opens.
+                if menu.inner.inner.is_none() {
+                    self.history_menu_open = false;
                 }
                 if self.busy
                     && self.backend == Backend::Acp
@@ -1298,6 +1493,17 @@ fn truncate(s: &str, max_chars: usize) -> String {
         let cut: String = s.chars().take(max_chars).collect();
         format!("{cut}…")
     }
+}
+
+/// The last `max` chars of `text` (whole, so a resumed chat's recap keeps
+/// the most recent turns when the transcript is long).
+fn tail_chars(text: &str, max: usize) -> String {
+    let n = text.chars().count();
+    if n <= max {
+        return text.to_owned();
+    }
+    let cut: String = text.chars().skip(n - max).collect();
+    format!("[... {} earlier characters omitted]\n{cut}", n - max)
 }
 
 /// Drop trailing messages until the history ends with a plain user text

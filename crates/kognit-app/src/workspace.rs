@@ -46,13 +46,19 @@ pub fn write_file(path: &Path, text: &str) -> Result<(), String> {
     std::fs::write(path, text).map_err(|e| e.to_string())
 }
 
-/// Today's date as `YYYY-MM-DD` (UTC), without pulling in a date crate.
-/// Uses the civil-from-days algorithm by Howard Hinnant.
+/// Today's date as `YYYY-MM-DD` (UTC).
 pub fn today() -> String {
+    now_utc()[..10].to_owned()
+}
+
+/// The current UTC date and time as `YYYY-MM-DD HH:MM`, without pulling in
+/// a date crate. Uses the civil-from-days algorithm by Howard Hinnant.
+pub fn now_utc() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    let (hh, mm) = ((secs % 86_400) / 3_600, (secs % 3_600) / 60);
     let z = (secs / 86_400) as i64 + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -62,7 +68,7 @@ pub fn today() -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
-    format!("{y:04}-{m:02}-{d:02}")
+    format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}")
 }
 
 /// Remove every note (bullet) containing `needle`, case-insensitively.
