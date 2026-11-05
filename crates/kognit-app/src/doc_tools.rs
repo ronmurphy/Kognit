@@ -21,7 +21,10 @@ use kognit_ai::{require_str, ToolExecutor, ToolOutcome, ToolSpec};
 use kognit_core::{Document, Edit};
 use serde_json::{json, Value};
 
-use crate::shell::{detect_checker, parse_diagnostics, run_shell, shell_quote};
+use crate::shell::{
+    cargo_test_command, detect_checker, detect_test_runner, parse_cargo_test, parse_diagnostics,
+    run_shell, run_shell_full, shell_quote, tail_lines, truncate_middle, CommandResult, TestReport,
+};
 
 use crate::workspace::{
     append_memory, display_rel, list_files, load_memory, read_text_file, remove_memory,
@@ -118,6 +121,12 @@ const MAX_GIT_LOG: u64 = 50;
 const DEFAULT_COMMAND_TIMEOUT: u64 = 120;
 const MAX_COMMAND_TIMEOUT: u64 = 600;
 const MAX_DIAGNOSTICS: usize = 60;
+/// `run_tests` limits, so a run where everything fails stays readable.
+const MAX_TEST_FAILURES: usize = 30;
+const MAX_FAILURE_LINES: usize = 15;
+const MAX_CAPTURED_LINES: usize = 10;
+/// How much of the log to show when the test output could not be parsed.
+const TEST_TAIL_LINES: usize = 40;
 
 impl WorkspaceTools {
     /// `editor_path`/`editor_text` describe the document open in the editor.
@@ -717,11 +726,7 @@ impl WorkspaceTools {
         self.fs_events.push(FsEvent::CommandRan);
         match run_shell(&root, &command, Duration::from_secs(secs)).await {
             Ok(r) => {
-                let status = match (r.timed_out, r.exit_code) {
-                    (true, _) => "timed out".to_owned(),
-                    (false, Some(c)) => format!("exit code {c}"),
-                    (false, None) => "killed by signal".to_owned(),
-                };
+                let status = r.status();
                 self.log_output(format!("$ {command}\n{}\n[{status}]\n\n", r.output));
                 ToolOutcome::Ok(format!("{note}$ {command}\n[{status}]\n{}", r.output))
             }
@@ -766,7 +771,10 @@ impl WorkspaceTools {
                 ),
             });
         }
-        let mut lines = vec![format!("{kind}: {errors} error(s), {warnings} warning(s)")];
+        // `note` already ends in a newline when it is not empty.
+        let mut lines = vec![format!(
+            "{note}{kind}: {errors} error(s), {warnings} warning(s)"
+        )];
         for d in diags.iter().take(MAX_DIAGNOSTICS) {
             lines.push(format!(
                 "{}:{}:{}: {}: {}",
@@ -777,6 +785,61 @@ impl WorkspaceTools {
             lines.push(format!("... {} more", diags.len() - MAX_DIAGNOSTICS));
         }
         ToolOutcome::Ok(lines.join("\n"))
+    }
+
+    /// Run the project's tests (with approval, like `run_command`) and give
+    /// the model a summary instead of the raw log: counts, each failing test
+    /// with its assertion message, and the end of the log when the output
+    /// could not be parsed (usually a build error).
+    async fn run_tests(&mut self, input: &Value) -> ToolOutcome {
+        let root = match self.root() {
+            Ok(r) => r.to_path_buf(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        if detect_test_runner(&root).is_none() {
+            return ToolOutcome::Err(
+                "No supported test runner found (only Cargo is supported, and there is no \
+                 Cargo.toml in the workspace root). Use run_command with the project's own \
+                 test command."
+                    .into(),
+            );
+        }
+        // An optional, non-empty filter. The chain reads: take the field if
+        // present, if it is a string, trimmed, and only if not empty.
+        let filter = input
+            .get("filter")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|f| !f.is_empty());
+        let secs = input
+            .get("timeout_secs")
+            .and_then(Value::as_u64)
+            .unwrap_or(MAX_COMMAND_TIMEOUT)
+            .clamp(1, MAX_COMMAND_TIMEOUT);
+        let command = cargo_test_command(filter);
+
+        let note = match self.approve_command("Run tests", &command).await {
+            Ok(n) => n,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        // Tests can write files (fixtures, snapshots), so refresh afterwards.
+        self.fs_events.push(FsEvent::CommandRan);
+        // The full output: a failure in the middle of a long log must still
+        // reach the parser. Only the summary below goes to the model.
+        let result = match run_shell_full(&root, &command, Duration::from_secs(secs)).await {
+            Ok(r) => r,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        self.log_output(format!(
+            "$ {command}\n{}\n[{}]\n\n",
+            truncate_middle(&result.output),
+            result.status()
+        ));
+        let report = parse_cargo_test(&result.output);
+        ToolOutcome::Ok(format!(
+            "{note}{}",
+            format_test_report(&command, &result, &report, filter)
+        ))
     }
 
     async fn git_status(&self, input: &Value) -> ToolOutcome {
@@ -1174,6 +1237,25 @@ impl ToolExecutor for WorkspaceTools {
                 json!({ "type": "object", "properties": {}, "additionalProperties": false }),
             ),
             ToolSpec::new(
+                "run_tests",
+                "Run the project's tests (Cargo: cargo test --workspace --no-fail-fast) and \
+                 return a summary: how many passed, failed and were ignored, and for each \
+                 failing test its name, file:line and assertion message. If the output \
+                 cannot be parsed (e.g. the tests do not compile), the end of the log is \
+                 returned instead. The user must approve the run; pending edits are \
+                 written to disk first, as with run_command. Use `filter` to rerun one \
+                 test or module: it matches any test whose full path contains it, \
+                 e.g. `tests::parses` or `shell::`.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "filter": { "type": "string", "description": "Only run tests whose path contains this text." },
+                        "timeout_secs": { "type": "integer", "description": "Default and max 600." }
+                    },
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
                 "git_status",
                 "Show the git status of the workspace (branch and changed files, \
                  porcelain format). Read-only. With ignored: true, ignored paths are \
@@ -1303,6 +1385,7 @@ impl ToolExecutor for WorkspaceTools {
             "insert_at_cursor" => self.insert_at_cursor(input),
             "run_command" => self.run_command(input).await,
             "get_diagnostics" => self.get_diagnostics().await,
+            "run_tests" => self.run_tests(input).await,
             "ask_user" => self.ask_user(input).await,
             "remember" => self.remember(input),
             "forget" => self.forget(input),
@@ -1314,6 +1397,96 @@ impl ToolExecutor for WorkspaceTools {
             "delete_file" => self.delete_file(input).await,
             other => ToolOutcome::Err(format!("unknown tool `{other}`")),
         }
+    }
+}
+
+/// Turn a parsed test run into the text the model sees. A free function
+/// (not a method) so tests can call it with made-up results, no cargo needed.
+fn format_test_report(
+    command: &str,
+    result: &CommandResult,
+    report: &TestReport,
+    filter: Option<&str>,
+) -> String {
+    let mut out = vec![format!("$ {command}"), format!("[{}]", result.status())];
+    if !report.is_empty() {
+        out.push(format!(
+            "{} passed, {} failed, {} ignored ({} test binaries)",
+            report.passed, report.failed, report.ignored, report.suites
+        ));
+        if let Some(f) = filter {
+            if report.passed + report.failed + report.ignored == 0 {
+                out.push(format!(
+                    "No test matched the filter `{f}` ({} filtered out). The filter must be \
+                     part of the test's full path, e.g. `tests::name`.",
+                    report.filtered_out
+                ));
+            }
+        }
+    }
+
+    if !report.failures.is_empty() {
+        out.push(String::new());
+        out.push("Failing tests:".to_owned());
+        for f in report.failures.iter().take(MAX_TEST_FAILURES) {
+            // `- name [suite] at file:line:col`, leaving out what is unknown.
+            let mut head = format!("- {}", f.name);
+            if let Some(suite) = &f.suite {
+                head.push_str(&format!(" [{suite}]"));
+            }
+            if let Some(location) = &f.location {
+                head.push_str(&format!(" at {location}"));
+            }
+            out.push(head);
+            push_indented(&mut out, &f.message, "    ", MAX_FAILURE_LINES);
+            if !f.output.is_empty() {
+                out.push("    captured output:".to_owned());
+                push_indented(&mut out, &f.output, "      ", MAX_CAPTURED_LINES);
+            }
+        }
+        if report.failures.len() > MAX_TEST_FAILURES {
+            out.push(format!(
+                "... and {} more failing tests",
+                report.failures.len() - MAX_TEST_FAILURES
+            ));
+        }
+        out.push(String::new());
+        out.push("Rerun one with run_tests and its name as the filter.".to_owned());
+    }
+
+    // The counts alone would mislead when nothing was parsed (a build error)
+    // or when the run failed without a failing test (a test binary crashed,
+    // a link error): show the end of the raw log so the model sees why.
+    let failed_without_failures = result.exit_code != Some(0) && report.failures.is_empty();
+    if report.is_empty() || failed_without_failures {
+        out.push(String::new());
+        out.push(if result.timed_out {
+            "The run was stopped at the time limit (a hanging test?). Try a filter to \
+             narrow it down, or a larger timeout_secs. Output:"
+                .to_owned()
+        } else if report.is_empty() {
+            "No test results found in the output (did the tests compile? get_diagnostics \
+             lists compile errors). Last lines of the output:"
+                .to_owned()
+        } else {
+            "The run failed but no failing test was reported (a build error or a crashed \
+             test binary?). Last lines of the output:"
+                .to_owned()
+        });
+        out.push(tail_lines(&result.output, TEST_TAIL_LINES));
+    }
+    out.join("\n")
+}
+
+/// Append `text` to `out` line by line with `indent` in front, keeping at
+/// most `max` lines and saying how many were left out.
+fn push_indented(out: &mut Vec<String>, text: &str, indent: &str, max: usize) {
+    let lines: Vec<&str> = text.lines().collect();
+    for line in lines.iter().take(max) {
+        out.push(format!("{indent}{line}"));
+    }
+    if lines.len() > max {
+        out.push(format!("{indent}... ({} more lines)", lines.len() - max));
     }
 }
 
@@ -1527,6 +1700,98 @@ mod tests {
             "{out}"
         );
         let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[tokio::test]
+    async fn run_tests_needs_cargo_and_approval() {
+        let ws = temp_ws();
+        let mut t = WorkspaceTools::new(Some(ws.clone()), None, "", CaretInfo::default());
+        // No Cargo.toml: explained, and nothing is asked of the user.
+        let out = t.execute("run_tests", &json!({})).await;
+        assert!(
+            matches!(out, ToolOutcome::Err(ref e) if e.contains("Cargo.toml")),
+            "{out:?}"
+        );
+        // With one, the run still needs approval (none without a GUI).
+        std::fs::write(ws.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+        let out = t.execute("run_tests", &json!({"filter": "tests::a"})).await;
+        assert!(
+            matches!(out, ToolOutcome::Err(ref e) if e.contains("did not allow")),
+            "{out:?}"
+        );
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn test_report_text_lists_failures() {
+        use crate::shell::TestFailure;
+        let result = CommandResult {
+            exit_code: Some(101),
+            timed_out: false,
+            output: "lots of log".into(),
+        };
+        let report = TestReport {
+            passed: 5,
+            failed: 1,
+            ignored: 1,
+            filtered_out: 0,
+            suites: 2,
+            failures: vec![TestFailure {
+                name: "tests::adds".into(),
+                suite: Some("unittests src/lib.rs".into()),
+                location: Some("src/lib.rs:12:9".into()),
+                message: "assertion `left == right` failed\n  left: 4\n right: 5".into(),
+                output: "debug print".into(),
+            }],
+        };
+        let text = format_test_report("cargo test", &result, &report, None);
+        assert_eq!(
+            text,
+            "$ cargo test\n\
+             [exit code 101]\n\
+             5 passed, 1 failed, 1 ignored (2 test binaries)\n\
+             \n\
+             Failing tests:\n\
+             - tests::adds [unittests src/lib.rs] at src/lib.rs:12:9\n\
+             \x20   assertion `left == right` failed\n\
+             \x20     left: 4\n\
+             \x20    right: 5\n\
+             \x20   captured output:\n\
+             \x20     debug print\n\
+             \n\
+             Rerun one with run_tests and its name as the filter."
+        );
+        // A failure was found, so the raw log is not repeated.
+        assert!(!text.contains("lots of log"));
+    }
+
+    #[test]
+    fn test_report_text_falls_back_to_the_log_tail() {
+        let result = CommandResult {
+            exit_code: Some(101),
+            timed_out: false,
+            output: "Compiling x\nerror[E0308]: mismatched types\n --> src/lib.rs:2:5".into(),
+        };
+        let text = format_test_report("cargo test", &result, &TestReport::default(), None);
+        assert!(text.contains("No test results found"), "{text}");
+        assert!(text.ends_with("error[E0308]: mismatched types\n --> src/lib.rs:2:5"));
+
+        // A filter that matched nothing says so.
+        let ok = CommandResult {
+            exit_code: Some(0),
+            ..result
+        };
+        let report = TestReport {
+            suites: 3,
+            filtered_out: 40,
+            ..TestReport::default()
+        };
+        let text = format_test_report("cargo test", &ok, &report, Some("nope"));
+        assert!(
+            text.contains("No test matched the filter `nope` (40 filtered out)"),
+            "{text}"
+        );
+        assert!(!text.contains("Last lines"), "{text}");
     }
 
     #[tokio::test]

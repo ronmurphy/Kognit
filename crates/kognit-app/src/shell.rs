@@ -1,5 +1,5 @@
-//! Running commands for the AI, and turning compiler output into structured
-//! diagnostics.
+//! Running commands for the AI, and turning compiler and test output into
+//! structured diagnostics and test reports.
 //!
 //! Commands run through `sh -c` in the workspace folder with a timeout, and
 //! with secrets stripped from the environment so a prompt-injected
@@ -27,7 +27,34 @@ pub struct CommandResult {
     pub output: String,
 }
 
+impl CommandResult {
+    /// A short status for humans and the model: "exit code 0", "timed out"...
+    pub fn status(&self) -> String {
+        match (self.timed_out, self.exit_code) {
+            (true, _) => "timed out".to_owned(),
+            (false, Some(c)) => format!("exit code {c}"),
+            (false, None) => "killed by signal".to_owned(),
+        }
+    }
+}
+
+/// Run `command` and return its output, cut in the middle if it is long.
+/// This is what most tools want: enough to read, never enough to flood the
+/// model's context.
 pub async fn run_shell(
+    root: &Path,
+    command: &str,
+    timeout: Duration,
+) -> Result<CommandResult, String> {
+    let mut result = run_shell_full(root, command, timeout).await?;
+    result.output = truncate_middle(&result.output);
+    Ok(result)
+}
+
+/// Like `run_shell`, but keeps the whole output. For callers that parse the
+/// output themselves (`run_tests`): a failing test reported in the middle of
+/// a long log would otherwise be cut out before the parser ever saw it.
+pub async fn run_shell_full(
     root: &Path,
     command: &str,
     timeout: Duration,
@@ -57,7 +84,7 @@ pub async fn run_shell(
             Ok(CommandResult {
                 exit_code: out.status.code(),
                 timed_out: false,
-                output: truncate_middle(&text),
+                output: text,
             })
         }
         Ok(Err(e)) => Err(format!("command failed to run: {e}")),
@@ -94,6 +121,22 @@ pub fn truncate_middle(text: &str) -> String {
         tail_start - head_end,
         &text[tail_start..]
     )
+}
+
+/// The last `max_lines` lines of `text` (and at most about `TAIL_BYTES`
+/// bytes), for showing the end of a log when nothing in it could be parsed.
+pub fn tail_lines(text: &str, max_lines: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    // `saturating_sub` stops at 0 instead of underflowing when the text has
+    // fewer lines than `max_lines`.
+    let start = lines.len().saturating_sub(max_lines);
+    let tail = lines[start..].join("\n");
+    if tail.len() <= TAIL_BYTES {
+        return tail;
+    }
+    // A few very long lines: keep only the end, cut on a char boundary.
+    let cut = floor_char_boundary(&tail, tail.len() - TAIL_BYTES);
+    format!("...{}", &tail[cut..])
 }
 
 fn floor_char_boundary(s: &str, mut i: usize) -> usize {
@@ -163,6 +206,300 @@ pub fn parse_diagnostics(output: &str) -> Vec<Diagnostic> {
     out
 }
 
+// ---- Test results ----------------------------------------------------------
+
+/// One failing test, as far as it could be read from the output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestFailure {
+    /// The test's full path, e.g. `tests::parses_lines`. libtest's filter
+    /// matches on this, so it doubles as the way to rerun just this test.
+    pub name: String,
+    /// The test binary it ran in, from cargo's `Running ...` / `Doc-tests`
+    /// line, e.g. `unittests src/lib.rs`. `None` if the output did not say.
+    pub suite: Option<String>,
+    /// `file:line:col` of the panic, when one was printed.
+    pub location: Option<String>,
+    /// The assertion or panic message. When there was no panic line at all
+    /// (a `should_panic` test that did not panic, say) this is the whole
+    /// failure section instead.
+    pub message: String,
+    /// What the test printed before it panicked (captured stdout). Often
+    /// empty; useful when the test does its own debug printing.
+    pub output: String,
+}
+
+/// The result of a whole `cargo test` run, summed over every test binary.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TestReport {
+    pub passed: usize,
+    pub failed: usize,
+    pub ignored: usize,
+    /// Tests skipped because they did not match the filter.
+    pub filtered_out: usize,
+    /// How many test binaries printed a `test result:` summary.
+    pub suites: usize,
+    pub failures: Vec<TestFailure>,
+}
+
+impl TestReport {
+    /// True when the output contained nothing recognisable as test results,
+    /// e.g. because the tests did not compile.
+    pub fn is_empty(&self) -> bool {
+        self.suites == 0 && self.passed + self.failed + self.ignored == 0
+    }
+}
+
+/// Which test runner fits this workspace. Only Cargo for now; another runner
+/// (npm test, pytest) would mean a detector here plus its own parser.
+pub fn detect_test_runner(root: &Path) -> Option<&'static str> {
+    // `bool::then_some(x)` is `Some(x)` when the bool is true, else `None`.
+    root.join("Cargo.toml").exists().then_some("cargo")
+}
+
+/// The `cargo test` command line, optionally limited to tests whose name
+/// contains `filter`.
+pub fn cargo_test_command(filter: Option<&str>) -> String {
+    // `--workspace`: test every crate, not only the one in the root folder.
+    // `--no-fail-fast`: keep going after a test binary fails, so one run
+    // reports every failure instead of stopping at the first crate.
+    let mut command = String::from("cargo test --workspace --no-fail-fast");
+    if let Some(filter) = filter {
+        // Arguments after `--` go to the test binaries themselves; libtest
+        // then runs only the tests whose full path contains the filter.
+        command.push_str(" -- ");
+        command.push_str(&shell_quote(filter));
+    }
+    command
+}
+
+/// A test binary and a test name: `(suite, name)`. Two binaries can each
+/// have a `tests::it_works`, so the name alone is not unique.
+type TestKey = (Option<String>, String);
+
+/// Counts from the individual `test x ... ok` lines of the current binary.
+/// Normally the binary's own `test result:` line replaces them; they only
+/// matter when a binary crashes before printing its summary.
+#[derive(Default)]
+struct Tally {
+    passed: usize,
+    failed: usize,
+    ignored: usize,
+}
+
+impl Tally {
+    fn add_to(&self, report: &mut TestReport) {
+        report.passed += self.passed;
+        report.failed += self.failed;
+        report.ignored += self.ignored;
+    }
+}
+
+/// Parse the plain (human-readable) output of `cargo test`.
+///
+/// The interesting lines look like this (one block per test binary):
+///
+/// ```text
+///      Running unittests src/lib.rs (target/debug/deps/demo-1a2b3c)
+/// test tests::adds ... FAILED
+/// test tests::slow ... ignored, needs network
+///
+/// ---- tests::adds stdout ----
+/// thread 'tests::adds' (1234) panicked at src/lib.rs:12:9:
+/// assertion `left == right` failed
+///   left: 4
+///  right: 5
+///
+/// failures:
+///     tests::adds
+///
+/// test result: FAILED. 3 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
+/// ```
+pub fn parse_cargo_test(output: &str) -> TestReport {
+    // The name is everything up to ` ... `; anything after the status word
+    // (an ignore reason) is not needed.
+    let test_line =
+        regex::Regex::new(r"^test (.+?) \.\.\. (ok|FAILED|ignored)").expect("valid regex");
+    let summary = regex::Regex::new(
+        r"^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored; \d+ measured; (\d+) filtered out",
+    )
+    .expect("valid regex");
+    let section = regex::Regex::new(r"^---- (.+) std(?:out|err) ----$").expect("valid regex");
+
+    let mut report = TestReport::default();
+    let mut suite: Option<String> = None;
+    let mut tally = Tally::default();
+    // Failing tests, in the order their `... FAILED` line appeared.
+    let mut failed: Vec<TestKey> = Vec::new();
+    // Each `---- name stdout ----` section and the lines inside it.
+    let mut sections: Vec<(TestKey, Vec<&str>)> = Vec::new();
+    // True while the lines we read belong to the last section.
+    let mut in_section = false;
+
+    for line in output.lines() {
+        if let Some(c) = section.captures(line) {
+            sections.push(((suite.clone(), c[1].to_owned()), Vec::new()));
+            in_section = true;
+            continue;
+        }
+        if in_section {
+            // Sections end at the `failures:` list that follows them all, or
+            // at the summary line.
+            if line == "failures:" || line.starts_with("test result:") {
+                in_section = false;
+            } else {
+                // `if let Some(..) = x.last_mut()` gives a mutable reference
+                // to the last element, so we can push into its line list.
+                if let Some((_, body)) = sections.last_mut() {
+                    body.push(line);
+                }
+                continue;
+            }
+        }
+
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Running ") {
+            // A new test binary starts. If the previous one never printed its
+            // summary (it crashed), keep what its own lines told us.
+            tally.add_to(&mut report);
+            tally = Tally::default();
+            suite = Some(strip_binary_path(rest).to_owned());
+        } else if trimmed.starts_with("Doc-tests ") {
+            tally.add_to(&mut report);
+            tally = Tally::default();
+            suite = Some(trimmed.to_owned());
+        } else if let Some(c) = test_line.captures(line) {
+            match &c[2] {
+                "ok" => tally.passed += 1,
+                "FAILED" => {
+                    tally.failed += 1;
+                    // `test x - should panic ... FAILED` has a section header
+                    // that says just `x`, so drop the suffix to match them.
+                    let name = c[1].trim_end_matches(" - should panic");
+                    failed.push((suite.clone(), name.to_owned()));
+                }
+                _ => tally.ignored += 1,
+            }
+        } else if let Some(c) = summary.captures(line) {
+            // The regex guarantees digits, so the parse cannot really fail.
+            // `::<usize>` (the "turbofish") tells `parse` what to produce.
+            let n = |i: usize| c[i].parse::<usize>().unwrap_or(0);
+            report.passed += n(1);
+            report.failed += n(2);
+            report.ignored += n(3);
+            report.filtered_out += n(4);
+            report.suites += 1;
+            // The summary is authoritative; forget the per-line counts.
+            tally = Tally::default();
+        }
+    }
+    // A binary that crashed at the very end of the output.
+    tally.add_to(&mut report);
+
+    for key in &failed {
+        let body = sections
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, body)| body.as_slice())
+            .unwrap_or(&[]);
+        report.failures.push(make_failure(key, body));
+    }
+    // A section whose `FAILED` line we missed (another test's output landed
+    // in the middle of it) is still a failure worth reporting.
+    for (key, body) in &sections {
+        if !failed.contains(key) {
+            report.failures.push(make_failure(key, body));
+        }
+    }
+    report
+}
+
+/// `unittests src/lib.rs (target/debug/deps/demo-1a2b3c)` becomes
+/// `unittests src/lib.rs`: the hashed binary path is noise.
+fn strip_binary_path(running: &str) -> &str {
+    match running.rfind(" (") {
+        Some(i) if running.ends_with(')') => &running[..i],
+        _ => running,
+    }
+}
+
+fn make_failure(key: &TestKey, body: &[&str]) -> TestFailure {
+    let (location, message, output) = panic_details(body);
+    TestFailure {
+        name: key.1.clone(),
+        suite: key.0.clone(),
+        location,
+        message,
+        output,
+    }
+}
+
+/// Pull the panic location, the message and any captured output out of a
+/// failing test's section. Returns `(location, message, output)`.
+///
+/// Rust 1.73 and later print the location first and the message after it:
+///
+/// ```text
+/// thread 'tests::adds' (1234) panicked at src/lib.rs:12:9:
+/// assertion `left == right` failed
+/// ```
+///
+/// Older versions put the message first, in quotes, possibly over several
+/// lines:
+///
+/// ```text
+/// thread 'tests::adds' panicked at 'assertion failed: x', src/lib.rs:12:9
+/// ```
+fn panic_details(body: &[&str]) -> (Option<String>, String, String) {
+    const MARKER: &str = "panicked at ";
+    // The old-style pattern (see below). Compiled once, outside the loop.
+    // `(?ms)`: `.` also matches newlines, and `$` matches at any line end.
+    let old_style = regex::Regex::new(r"(?ms)^'(.*?)', (\S+:\d+:\d+)$").expect("valid regex");
+    for (i, line) in body.iter().enumerate() {
+        // `let ... else` : bind the value or run the `else` block, which
+        // must leave the current iteration (here with `continue`).
+        let Some(pos) = line.find(MARKER) else {
+            continue;
+        };
+        let rest = &line[pos + MARKER.len()..];
+        // Whatever the test printed before panicking.
+        let output = body[..i].join("\n").trim().to_owned();
+
+        // Check the old style first: its first line can also end in `:`
+        // (`panicked at 'assertion failed:`), while a new-style location, a
+        // file path, never starts with a quote.
+        if rest.starts_with('\'') {
+            // Old style. The quoted message can span lines, so search the
+            // rest of the section as one string.
+            let joined: Vec<&str> = std::iter::once(rest)
+                .chain(body[i + 1..].iter().copied())
+                .collect();
+            let joined = joined.join("\n");
+            if let Some(c) = old_style.captures(&joined) {
+                return (Some(c[2].to_owned()), c[1].trim().to_owned(), output);
+            }
+        } else if let Some(location) = rest.strip_suffix(':') {
+            // New style: the message is on the following lines, up to the
+            // backtrace hint or another panic.
+            let message: Vec<&str> = body[i + 1..]
+                .iter()
+                .copied()
+                .take_while(|l| {
+                    !l.starts_with("note: ")
+                        && !l.starts_with("stack backtrace:")
+                        && !l.contains(MARKER)
+                })
+                .collect();
+            return (
+                Some(location.to_owned()),
+                message.join("\n").trim().to_owned(),
+                output,
+            );
+        }
+    }
+    // No panic line: the section itself is the best explanation we have.
+    (None, body.join("\n").trim().to_owned(), String::new())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,6 +548,312 @@ error: could not compile `kognit` due to 1 previous error
         assert_eq!(d[1].level, "warning");
         assert_eq!(d[2].file, "src/app.ts");
         assert!(d[2].message.starts_with("TS2322"));
+    }
+
+    /// Real output of `cargo test --workspace --no-fail-fast` (Rust 1.99) on
+    /// a small crate with unit tests, an integration test and a doc test.
+    const CARGO_TEST_OUTPUT: &str = "\
+   Compiling demo v0.1.0 (/tmp/demo)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.21s
+     Running unittests src/lib.rs (target/debug/deps/demo-ad4d69ea7a7074c3)
+
+running 6 tests
+test tests::eq_fails ... FAILED
+test tests::custom_msg ... FAILED
+test tests::no_panic - should panic ... FAILED
+test tests::skipped ... ignored, slow
+test tests::prints_then_panics ... FAILED
+test tests::passes ... ok
+
+failures:
+
+---- tests::eq_fails stdout ----
+
+thread 'tests::eq_fails' (104219) panicked at src/lib.rs:12:29:
+assertion `left == right` failed
+  left: 4
+ right: 5
+
+---- tests::custom_msg stdout ----
+
+thread 'tests::custom_msg' (104218) panicked at src/lib.rs:13:31:
+math is broken: 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- tests::no_panic stdout ----
+note: test did not panic as expected at src/lib.rs:16:32
+---- tests::prints_then_panics stdout ----
+some captured output
+
+thread 'tests::prints_then_panics' (104222) panicked at src/lib.rs:14:73:
+boom
+
+
+failures:
+    tests::custom_msg
+    tests::eq_fails
+    tests::no_panic
+    tests::prints_then_panics
+
+test result: FAILED. 1 passed; 4 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`
+     Running tests/integ.rs (target/debug/deps/integ-7d3308c60006065d)
+
+running 2 tests
+test integ_fail ... FAILED
+test integ_ok ... ok
+
+failures:
+
+---- integ_fail stdout ----
+
+thread 'integ_fail' (104224) panicked at tests/integ.rs:2:27:
+assertion `left != right` failed: should differ
+  left: 1
+ right: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    integ_fail
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test integ`
+   Doc-tests demo
+
+running 1 test
+test src/lib.rs - add (line 3) ... FAILED
+
+failures:
+
+---- src/lib.rs - add (line 3) stdout ----
+Test executable failed (exit status: 101).
+
+stderr:
+
+thread 'main' (104253) panicked at /tmp/rustdoctestxCvKFy/doctest_bundle_2024.rs:6:1:
+assertion `left == right` failed
+  left: 2
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+
+failures:
+    src/lib.rs - add (line 3)
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: 3 targets failed:
+    `--lib`
+    `--test integ`
+    `--doc`
+";
+
+    #[test]
+    fn test_report_counts_sum_over_binaries() {
+        let r = parse_cargo_test(CARGO_TEST_OUTPUT);
+        assert_eq!((r.passed, r.failed, r.ignored), (2, 6, 1));
+        assert_eq!(r.suites, 3);
+        assert_eq!(r.filtered_out, 0);
+        assert!(!r.is_empty());
+        let names: Vec<&str> = r.failures.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "tests::eq_fails",
+                "tests::custom_msg",
+                "tests::no_panic",
+                "tests::prints_then_panics",
+                "integ_fail",
+                "src/lib.rs - add (line 3)",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_report_reads_assertions_and_locations() {
+        let r = parse_cargo_test(CARGO_TEST_OUTPUT);
+        let f = &r.failures;
+
+        // assert_eq!: the message keeps the left/right lines.
+        assert_eq!(f[0].suite.as_deref(), Some("unittests src/lib.rs"));
+        assert_eq!(f[0].location.as_deref(), Some("src/lib.rs:12:29"));
+        assert_eq!(
+            f[0].message,
+            "assertion `left == right` failed\n  left: 4\n right: 5"
+        );
+        assert_eq!(f[0].output, "");
+
+        // A custom message; the backtrace hint is not part of it.
+        assert_eq!(f[1].message, "math is broken: 2");
+
+        // should_panic without a panic: no panic line, so the note is the message.
+        assert_eq!(f[2].location, None);
+        assert_eq!(
+            f[2].message,
+            "note: test did not panic as expected at src/lib.rs:16:32"
+        );
+
+        // Printed output before the panic is kept separately.
+        assert_eq!(f[3].message, "boom");
+        assert_eq!(f[3].output, "some captured output");
+
+        // Integration test binary and doc tests get their own suite names.
+        assert_eq!(f[4].suite.as_deref(), Some("tests/integ.rs"));
+        assert_eq!(f[4].location.as_deref(), Some("tests/integ.rs:2:27"));
+        assert!(f[4]
+            .message
+            .starts_with("assertion `left != right` failed: should differ"));
+        assert_eq!(f[5].suite.as_deref(), Some("Doc-tests demo"));
+        assert!(f[5].message.ends_with("right: 3"), "{}", f[5].message);
+    }
+
+    #[test]
+    fn test_report_reads_old_style_panics() {
+        // Rust before 1.73 quoted the message before the location.
+        let out = "\
+running 2 tests
+test a ... FAILED
+test b ... FAILED
+
+failures:
+
+---- a stdout ----
+thread 'a' panicked at 'called `Option::unwrap()` on a `None` value', src/lib.rs:3:5
+
+---- b stdout ----
+thread 'b' panicked at 'assertion failed: `(left == right)`
+  left: `1`,
+ right: `2`', src/lib.rs:8:5
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a
+    b
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out
+";
+        let r = parse_cargo_test(out);
+        assert_eq!(r.failed, 2);
+        assert_eq!(r.failures[0].location.as_deref(), Some("src/lib.rs:3:5"));
+        assert_eq!(
+            r.failures[0].message,
+            "called `Option::unwrap()` on a `None` value"
+        );
+        assert_eq!(r.failures[1].location.as_deref(), Some("src/lib.rs:8:5"));
+        assert_eq!(
+            r.failures[1].message,
+            "assertion failed: `(left == right)`\n  left: `1`,\n right: `2`"
+        );
+        // A test binary without a `Running` line has no suite name.
+        assert_eq!(r.failures[0].suite, None);
+    }
+
+    #[test]
+    fn test_report_with_a_filter_that_matches_nothing() {
+        let out = "\
+     Running unittests src/lib.rs (target/debug/deps/demo-ad4d69ea7a7074c3)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+
+   Doc-tests demo
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+";
+        let r = parse_cargo_test(out);
+        assert_eq!((r.passed, r.failed, r.suites, r.filtered_out), (0, 0, 2, 7));
+        // Something was parsed (two summaries), so this is not "empty".
+        assert!(!r.is_empty());
+    }
+
+    #[test]
+    fn test_report_is_empty_when_the_build_fails() {
+        let out = "\
+   Compiling demo v0.1.0 (/tmp/demo)
+error[E0308]: mismatched types
+ --> src/lib.rs:2:5
+  |
+2 |     \"x\"
+  |     ^^^ expected `i32`, found `&str`
+
+error: could not compile `demo` (lib test) due to 1 previous error
+";
+        let r = parse_cargo_test(out);
+        assert!(r.is_empty());
+        assert!(r.failures.is_empty());
+    }
+
+    #[test]
+    fn test_report_counts_a_binary_that_crashed_before_its_summary() {
+        // The second binary died (a segfault, say) after two tests: there is
+        // no `test result:` line, so its own `test ...` lines are counted.
+        let out = "\
+     Running unittests src/lib.rs (target/debug/deps/a-1)
+test x ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/main.rs (target/debug/deps/b-2)
+test y ... ok
+test z ... FAILED
+error: test failed, to rerun pass `--bin b`
+Caused by:
+  process didn't exit successfully: `target/debug/deps/b-2` (signal: 11, SIGSEGV)
+";
+        let r = parse_cargo_test(out);
+        assert_eq!((r.passed, r.failed, r.suites), (2, 1, 1));
+        assert_eq!(r.failures.len(), 1);
+        assert_eq!(r.failures[0].name, "z");
+        assert_eq!(
+            r.failures[0].suite.as_deref(),
+            Some("unittests src/main.rs")
+        );
+        assert_eq!(r.failures[0].message, "");
+    }
+
+    #[test]
+    fn test_command_quotes_the_filter() {
+        assert_eq!(
+            cargo_test_command(None),
+            "cargo test --workspace --no-fail-fast"
+        );
+        assert_eq!(
+            cargo_test_command(Some("tests::it's")),
+            "cargo test --workspace --no-fail-fast -- 'tests::it'\\''s'"
+        );
+    }
+
+    #[test]
+    fn tail_keeps_the_last_lines() {
+        let text = (1..=100)
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(tail_lines(&text, 3), "98\n99\n100");
+        assert_eq!(tail_lines("one\ntwo", 10), "one\ntwo");
+        let long = "x".repeat(TAIL_BYTES * 2);
+        let t = tail_lines(&long, 5);
+        assert!(t.starts_with("...") && t.len() <= TAIL_BYTES + 3);
+    }
+
+    #[test]
+    fn command_status_text() {
+        let mut r = CommandResult {
+            exit_code: Some(101),
+            timed_out: false,
+            output: String::new(),
+        };
+        assert_eq!(r.status(), "exit code 101");
+        r.exit_code = None;
+        assert_eq!(r.status(), "killed by signal");
+        r.timed_out = true;
+        assert_eq!(r.status(), "timed out");
     }
 
     #[tokio::test]

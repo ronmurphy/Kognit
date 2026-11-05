@@ -590,7 +590,7 @@ impl KognitApp {
                             )
                             .on_hover_text(
                                 "Skips the Allow/Deny card for run_command, get_diagnostics, \
-                                 rename_file and delete_file. Questions from ask_user still show.",
+                                 run_tests, rename_file and delete_file. Questions from ask_user still show.",
                             );
                             if self.settings.auto_approve_tools {
                                 ui.colored_label(

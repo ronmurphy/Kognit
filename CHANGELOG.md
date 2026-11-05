@@ -9,7 +9,27 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-05
 
-### Commands see pending edits; search paging and brace globs; git ignored - commit: pending
+### `run_tests`: structured test results for the AI - commit: pending
+- New tool `run_tests`: runs `cargo test --workspace --no-fail-fast` (with
+  `-- <filter>` to run one test or module) behind the same approval card as
+  `run_command`, pending edits flushed first. The model gets a summary
+  instead of the raw log: passed / failed / ignored counts, and for each
+  failing test its name, test binary, `file:line:col` and assertion message
+  (plus captured output, capped). If nothing parses (a build error) or the
+  run failed with no failing test (a crashed binary, a timeout), the last 40
+  lines of the log are returned instead. A filter that matches nothing says so.
+- `shell.rs`: `parse_cargo_test` for libtest's plain output (old and new
+  panic formats, `should_panic`, binaries that crash before their summary),
+  `run_shell_full` (no truncation, so the parser sees the whole log),
+  `CommandResult::status`, `tail_lines`, `detect_test_runner`,
+  `cargo_test_command`. Unit tests for all of them and for the report text.
+- `get_diagnostics` now shows the "Wrote pending edits to disk first" note
+  too, as `run_command` already did.
+- The auto-approve setting's tooltip, the chat's tool summaries and the
+  system prompt know about `run_tests`.
+- Files: `crates/kognit-app/src/{shell,doc_tools,chat,app}.rs`.
+
+### Commands see pending edits; search paging and brace globs; git ignored - commit d591dec
 - `run_command` and `get_diagnostics` used to run against the disk while the
   model's edits were still waiting in the review, so a "no errors" result
   said nothing about the new code. Now the approval card lists the files

@@ -21,8 +21,10 @@ layer can be understood on its own.
 - Select text and ask about it: the selection goes along with your message
   (toggle under the chat box), and Claude can also ask for it with
   `get_selection` or add text at your cursor with `insert_at_cursor`.
-- Let Claude run commands and check the build. `run_command` and
-  `get_diagnostics` (cargo check or tsc, parsed into file:line errors) each
+- Let Claude run commands, check the build and run the tests. `run_command`,
+  `get_diagnostics` (cargo check or tsc, parsed into file:line errors) and
+  `run_tests` (cargo test, summarised as pass/fail counts plus each failing
+  test with its assertion; a filter reruns one test) each
   show an approval card with the exact command; nothing runs until you click
   Allow. If Claude has edits waiting, the card says so and approving writes
   them to disk first so the check covers them; you still review them after
