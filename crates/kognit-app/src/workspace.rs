@@ -101,12 +101,53 @@ pub fn remove_memory(root: &Path, needle: &str) -> Result<usize, String> {
     Ok(removed)
 }
 
+/// The folder Kognit keeps its per-workspace data in (memory, saved chats).
+pub const KOGNIT_DIR: &str = ".kognit";
+
+/// Create `.kognit/` in `root` and, if the workspace is a git repository,
+/// make sure `.gitignore` ignores it. Quiet housekeeping: saved chats hold
+/// code and file contents, and nobody wants those in a commit by accident.
+/// A `.gitignore` that already covers `.kognit` in any spelling is left alone.
+pub fn ensure_kognit_dir(root: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(root.join(KOGNIT_DIR)).map_err(|e| e.to_string())?;
+    if !root.join(".git").exists() {
+        return Ok(()); // not a repository: nothing to ignore
+    }
+    let ignore_path = root.join(".gitignore");
+    let existing = std::fs::read_to_string(&ignore_path).unwrap_or_default();
+    if ignores_kognit(&existing) {
+        return Ok(());
+    }
+    let mut out = existing;
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out.push_str("# Kognit's per-folder data (saved chats, assistant memory)\n.kognit/\n");
+    std::fs::write(&ignore_path, out).map_err(|e| e.to_string())
+}
+
+/// Does this `.gitignore` text already ignore the whole `.kognit` folder?
+/// Accepts `.kognit`, `.kognit/`, `/.kognit`, `/.kognit/`, `**/.kognit/`.
+/// A narrower rule like `.kognit/chats/` does not count.
+fn ignores_kognit(gitignore: &str) -> bool {
+    gitignore.lines().any(|line| {
+        let l = line.trim();
+        if l.starts_with('#') || l.starts_with('!') {
+            return false;
+        }
+        let l = l.trim_start_matches("**/").trim_start_matches('/');
+        let l = l.trim_end_matches('/');
+        l == KOGNIT_DIR
+    })
+}
+
 /// Append one note as a Markdown bullet. Creates `.kognit/` on first use.
 pub fn append_memory(root: &Path, note: &str) -> Result<usize, String> {
     let path = root.join(MEMORY_FILE);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
+    ensure_kognit_dir(root)?;
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
     if existing.len() > MAX_MEMORY_BYTES {
         return Err(format!(
@@ -457,6 +498,36 @@ pub fn read_text_file(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kognit_dir_gets_ignored_in_a_git_repo_only() {
+        let dir = std::env::temp_dir().join(format!("kognit-ignore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Not a repo: the folder is made, no .gitignore appears.
+        ensure_kognit_dir(&dir).unwrap();
+        assert!(dir.join(KOGNIT_DIR).is_dir());
+        assert!(!dir.join(".gitignore").exists());
+        // A repo with an unrelated .gitignore gets the rule appended once.
+        std::fs::create_dir(dir.join(".git")).unwrap();
+        std::fs::write(dir.join(".gitignore"), "target\n").unwrap();
+        ensure_kognit_dir(&dir).unwrap();
+        ensure_kognit_dir(&dir).unwrap();
+        let text = std::fs::read_to_string(dir.join(".gitignore")).unwrap();
+        assert_eq!(text.matches(".kognit/").count(), 1, "{text}");
+        assert!(text.starts_with("target\n"), "{text}");
+        // Already covered, in another spelling: untouched.
+        std::fs::write(dir.join(".gitignore"), "/.kognit\n").unwrap();
+        ensure_kognit_dir(&dir).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join(".gitignore")).unwrap(),
+            "/.kognit\n"
+        );
+        assert!(ignores_kognit("**/.kognit/"));
+        assert!(!ignores_kognit(".kognit/chats/"));
+        assert!(!ignores_kognit("# .kognit"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn resolve_path_normalises_dotdot_but_stays_inside() {

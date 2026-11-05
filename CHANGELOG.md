@@ -9,7 +9,15 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-05
 
-### Saved conversations, and a script for the two-agent experiment - commit: pending
+### `.kognit/` is git-ignored automatically - commit: pending
+- The first time Kognit writes into a workspace's `.kognit/` folder (a saved
+  chat or a memory note), and the workspace is a git repository, it appends
+  `.kognit/` to `.gitignore` unless a rule already covers the folder in some
+  spelling. Saved chats contain code and file contents, so they should never
+  land in a commit by accident. Kognit's own `.gitignore` now uses the same
+  rule. Files: `crates/kognit-app/src/{workspace,chats}.rs`.
+
+### Saved conversations, and a script for the two-agent experiment - commit b3ca6ac
 - Chats are saved automatically to `.kognit/chats/<id>.json` in the
   workspace (or `~/.config/kognit/chats/` with no folder open) after every
   reply, on New chat and on exit. A **History** menu in the chat header

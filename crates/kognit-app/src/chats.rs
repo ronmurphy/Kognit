@@ -18,7 +18,7 @@ use kognit_ai::Message;
 use serde::{Deserialize, Serialize};
 
 use crate::chat::Entry;
-use crate::workspace::now_utc;
+use crate::workspace::{ensure_kognit_dir, now_utc, KOGNIT_DIR};
 
 /// Where chats live, relative to the workspace root.
 pub const CHATS_DIR: &str = ".kognit/chats";
@@ -88,6 +88,15 @@ fn path_of(dir: &Path, id: &str) -> PathBuf {
 }
 
 pub fn save(dir: &Path, chat: &SavedChat) -> Result<(), String> {
+    // `dir` is `<root>/.kognit/chats`; when it is, keep `.kognit/` out of
+    // the workspace's git history too.
+    if let Some(root) = dir
+        .parent()
+        .filter(|p| p.file_name().is_some_and(|n| n == KOGNIT_DIR))
+        .and_then(Path::parent)
+    {
+        ensure_kognit_dir(root)?;
+    }
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let json = serde_json::to_string_pretty(chat).map_err(|e| e.to_string())?;
     // Write to a temporary name first and rename over the old file, so a

@@ -10,8 +10,9 @@ key.txt
 *.key
 .env
 
-# Saved conversations with Kognit's own assistant (per workspace).
-.kognit/chats/
+# Kognit's per-folder data (saved chats, assistant memory). Kognit adds
+# this line itself to any git repository it is used in.
+.kognit/
 
 # Throwaway folder made by tools/demo-workspace.sh
 demo-workspace/

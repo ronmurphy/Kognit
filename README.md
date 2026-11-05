@@ -35,8 +35,9 @@ layer can be understood on its own.
   follows a rename of the open file.
 - Project context: a `KOGNIT.md` (or `CLAUDE.md`) in the folder root is read
   into Claude's instructions, and Claude can keep notes between sessions in
-  `.kognit/memory.md` with `remember`, `forget` and `recall`. Commit that
-  file or ignore it, your choice.
+  `.kognit/memory.md` with `remember`, `forget` and `recall`. The `.kognit/`
+  folder is git-ignored automatically; remove that line if you would rather
+  commit the memory file for your team.
 - Review Claude's changes as a diff before they land: accept or reject each
   hunk, then apply. Applied changes are one undo step. When several files
   changed, they are reviewed one at a time. (Reviews can be turned off in
@@ -133,7 +134,9 @@ ANTHROPIC_API_KEY=sk-ant-... cargo run -p kognit-ai --example ask -- "Say hi in 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit and why.
 
 - Conversations are saved automatically after every reply, per folder, in
-  `.kognit/chats/` (add it to your `.gitignore`). **History** in the chat
+  `.kognit/chats/`. When the folder is a git repository, Kognit quietly adds
+  `.kognit/` to its `.gitignore` the first time it writes there, unless a
+  rule already covers it. **History** in the chat
   header lists them; pick one to continue it. API chats come back with their
   full history, so Claude remembers everything. An ACP agent starts fresh, so
   the next message carries a recap of the transcript.
