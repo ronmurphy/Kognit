@@ -1136,8 +1136,10 @@ impl ChatPanel {
                     .id_salt(("tool", i))
                     .show(ui, |ui| {
                         if let Some((out, _)) = result {
-                            let max = if matches!(name.as_str(), "run_command" | "get_diagnostics")
-                            {
+                            let max = if matches!(
+                                name.as_str(),
+                                "run_command" | "get_diagnostics" | "run_tests"
+                            ) {
                                 8000
                             } else {
                                 2000
@@ -1206,7 +1208,9 @@ fn system_prompt(agent: &AgentContext) -> String {
          highlighted and insert_at_cursor adds text at their cursor; use them \
          when the user says 'this' or 'here'. run_command runs a shell command \
          after the user approves it; get_diagnostics compile-checks the project \
-         (call it after code changes in a Cargo or TypeScript project); ask_user \
+         (call it after code changes in a Cargo or TypeScript project); run_tests \
+         runs the Cargo tests after approval and lists each failing test with its \
+         assertion (pass a filter to rerun one); ask_user \
          pauses to ask the user when something is genuinely ambiguous. \
          git_status, git_diff and git_log are read-only; rename_file and \
          delete_file need the user's approval. \
@@ -1266,6 +1270,7 @@ fn summarize_tool_input(name: &str, input: &serde_json::Value) -> String {
             let c = input["command"].as_str().unwrap_or("");
             truncate(c, 60)
         }
+        "run_tests" => input["filter"].as_str().unwrap_or("").to_owned(),
         "ask_user" => truncate(input["question"].as_str().unwrap_or(""), 60),
         "remember" => truncate(input["note"].as_str().unwrap_or(""), 60),
         "rename_file" => format!(

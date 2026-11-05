@@ -116,7 +116,7 @@ loop sends straight into the GUI's channel. No adapter task needed.
 
 `ToolExecutor` is a trait with two methods: `specs()` (what to advertise) and
 `execute(name, input)`. The AI crate never sees a document. The app implements
-the trait in `doc_tools.rs` as `WorkspaceTools`, which exposes six tools:
+the trait in `doc_tools.rs` as `WorkspaceTools`, which exposes these tools:
 
 | Tool | Acts on | Purpose |
 |---|---|---|
@@ -131,6 +131,7 @@ the trait in `doc_tools.rs` as `WorkspaceTools`, which exposes six tools:
 | `insert_at_cursor` | editor snapshot | add text at the user's cursor |
 | `run_command` | shell | `sh -c` in the workspace root; **approval required**; pending edits are flushed to disk first |
 | `get_diagnostics` | shell | `cargo check` / `tsc` parsed to file:line; **approval required**; same flush |
+| `run_tests` | shell | `cargo test --workspace --no-fail-fast [-- filter]` parsed to counts plus each failing test's name, location and assertion; raw log tail if nothing parsed; **approval required**; same flush |
 | `ask_user` | user | pause with a question and optional answers |
 | `git_status` / `git_diff` / `git_log` | shell | read-only git, no approval; `git_status` can list ignored paths |
 | `rename_file` / `delete_file` | filesystem | **approval required**; reported back as `FsEvent`s |
@@ -172,6 +173,22 @@ are copied back, a timeout that kills the child, and head+tail truncation
 of long output. `get_diagnostics` is `run_shell` plus two regexes for the
 cargo short format and tsc's `file(line,col)` format.
 
+`run_tests` uses `run_shell_full`, which skips the truncation: a failing test
+reported in the middle of a long log must still reach the parser, and only
+the summary goes to the model (the Agent output tab gets the truncated log).
+`shell::parse_cargo_test` reads libtest's plain output line by line rather
+than `--format json`, which needs nightly. It tracks the current test binary
+from cargo's `Running ...` / `Doc-tests` lines, takes counts from each
+`test result:` summary (falling back to the `test x ... ok` lines when a
+binary crashed before its summary), and matches each `... FAILED` line to
+its `---- name stdout ----` section, keyed by (binary, name) because two
+binaries can both have a `tests::it_works`. From a section it takes the
+`panicked at file:line:col:` location, the message after it, and anything
+printed before it. `format_test_report` (in `doc_tools.rs`, a free function
+so it is testable without cargo) caps the number of failures and lines, and
+when the report is empty or the run failed without a failing test, appends
+the last 40 lines of the log instead.
+
 The editor reads the cursor and selection back out of egui's text widget
 state each frame (`EditorPane::caret`). At send time they travel in
 `AgentContext`; with "Attach selection" on, the highlighted text is also
@@ -208,7 +225,7 @@ one `FileChange { path, before, after }` per snapshot that changed, plus
 which file should be active in the editor.
 
 One exception, because a check that cannot see the edits is useless: when the
-model asks to run a command or `get_diagnostics` while it has pending edits,
+model asks to run a command, `get_diagnostics` or `run_tests` while it has pending edits,
 the approval card says which files will be written first, and approving it
 flushes those snapshots to disk (`approve_command`, `flushed`). Such a file is
 then reviewed in keep-or-revert mode like an ACP edit (`FileChange::applied`),

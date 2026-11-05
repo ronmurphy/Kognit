@@ -95,10 +95,13 @@ the same rules:
   edits flushed to disk first). Still to do: presets; long-running commands
   in the background with output read later (`start_command` /
   `read_command_output`), which both test models asked for.
-- `run_tests` - a structured test runner: which tests passed or failed and
-  each failure's assertion, with a filter to rerun one test. Both test
-  models ranked this first for bigger tasks. Cargo's JSON output
-  (`--format json`, nightly) or parsing the plain output.
+- ~~`run_tests`~~ done for Cargo (approval card, `filter`, counts, each
+  failing test's name, location and assertion, log tail when nothing
+  parses; plain libtest output is parsed, no nightly needed). Next: more
+  runners (`npm test` / vitest, pytest, `go test`) as a detector plus a
+  parser each; a `package` scope (`-p crate`) so a workspace run stays fast;
+  `--format json` when it is stable; `include_passed: true` to list
+  passing tests by name.
 - Richer `get_diagnostics`: rustc notes, suggestions and a few lines of
   context around each error, and a `package`/`path` scope so the loop
   stays fast on a workspace.
