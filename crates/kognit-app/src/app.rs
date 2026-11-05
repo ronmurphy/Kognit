@@ -47,7 +47,8 @@ pub struct KognitApp {
     terminal: TerminalPanel,
     /// ACP terminal id -> terminal session uid.
     acp_terminals: std::collections::HashMap<String, u64>,
-    /// Agent-run command id (terminal extension) -> log session uid.
+    /// Agent-run command ids (terminal extension) seen so far, so each gets
+    /// one header in the "Agent output" tab.
     acp_term_logs: std::collections::HashMap<String, u64>,
     acp_terminal_seq: u64,
     /// Agents waiting for a command to finish.
@@ -762,39 +763,25 @@ impl KognitApp {
                 let _ = reply.send(Ok(()));
             }
             AcpEvent::TerminalText { id, title, data } => {
-                // A command the agent ran itself: show its output live in a
-                // log tab named after the command.
-                let uid = match self.acp_term_logs.get(&id).copied() {
-                    Some(uid) if self.terminal.session_mut(uid).is_some() => uid,
-                    _ => {
-                        let name = title
-                            .as_deref()
-                            .unwrap_or("agent command")
-                            .chars()
-                            .take(40)
-                            .collect::<String>();
-                        let uid = self.terminal.open_log(&name);
-                        self.acp_term_logs.insert(id.clone(), uid);
-                        self.settings.terminal_open = true;
-                        uid
-                    }
-                };
-                if let Some(s) = self.terminal.session_mut(uid) {
-                    s.append(&data);
+                // A command the agent ran itself: mirror its output into the
+                // shared "Agent output" tab, with a header the first time this
+                // command id is seen. (Real PTYs the agent asks us to open get
+                // their own tabs; mirrors all go to one place.)
+                if !self.acp_term_logs.contains_key(&id) {
+                    self.acp_term_logs.insert(id.clone(), 0);
+                    let name = title.as_deref().unwrap_or("agent command");
+                    self.terminal.log_agent_output(&format!("$ {name}\n"));
                 }
+                self.terminal.log_agent_output(&data);
+                self.settings.terminal_open = true;
             }
             AcpEvent::TerminalExited { id, code } => {
-                if let Some(s) = self
-                    .acp_term_logs
-                    .get(&id)
-                    .copied()
-                    .and_then(|uid| self.terminal.session_mut(uid))
-                {
+                if self.acp_term_logs.remove(&id).is_some() {
                     let line = match code {
-                        Some(c) => format!("\n[exit code {c}]\n"),
-                        None => "\n[finished]\n".to_owned(),
+                        Some(c) => format!("\n[exit code {c}]\n\n"),
+                        None => "\n[finished]\n\n".to_owned(),
                     };
-                    s.append(&line);
+                    self.terminal.log_agent_output(&line);
                 }
             }
             AcpEvent::TerminalRelease { id, reply } => {

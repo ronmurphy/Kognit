@@ -693,15 +693,6 @@ impl TerminalPanel {
         }
     }
 
-    /// Add an empty log tab (no process) and make it active. Returns its uid.
-    pub fn open_log(&mut self, title: &str) -> u64 {
-        let s = TermSession::log(title);
-        let uid = s.uid;
-        self.sessions.push(s);
-        self.active = self.sessions.len() - 1;
-        uid
-    }
-
     /// Append to the "Agent output" log tab, creating it if needed.
     pub fn log_agent_output(&mut self, text: &str) {
         let idx = match self.sessions.iter().position(|s| s.title == "Agent output") {

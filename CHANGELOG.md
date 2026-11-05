@@ -9,7 +9,14 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-05
 
-### Copy chat messages, agent command output in the terminal, shell setting - commit: pending
+### One "Agent output" tab for all mirrored command output - commit: pending
+- Output mirrored from commands the agent ran itself (Claude API tools and
+  Claude Code's terminal-output extension) now all goes to the single
+  "Agent output" tab, each command under a `$ command` header with its exit
+  code. Real PTYs opened through ACP `terminal/create` keep their own tabs.
+  Files: `crates/kognit-app/src/{app,terminal}.rs`.
+
+### Copy chat messages, agent command output in the terminal, shell setting - commit 9f190ad
 - Right-click any chat entry: "Copy message" or "Copy whole chat" (plain
   text, tool results included).
 - Claude Code's adapter runs commands itself rather than through ACP
