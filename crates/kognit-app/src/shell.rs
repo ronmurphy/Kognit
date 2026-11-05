@@ -54,6 +54,15 @@ pub async fn run_shell(
 /// Like `run_shell`, but keeps the whole output. For callers that parse the
 /// output themselves (`run_tests`): a failing test reported in the middle of
 /// a long log would otherwise be cut out before the parser ever saw it.
+///
+/// Return values, since they are easy to mix up (this applies to `run_shell`
+/// too, which only adds the truncation):
+/// - `Ok` with `timed_out: false`: the command ran. A non-zero exit code is
+///   still `Ok`, so check `exit_code` to see whether it succeeded.
+/// - `Ok` with `timed_out: true`: the command was killed at the timeout,
+///   `exit_code` is `None`, and `output` says so (what the command printed
+///   before that is lost; see the roadmap).
+/// - `Err`: the command never ran (for example, `sh` could not be started).
 pub async fn run_shell_full(
     root: &Path,
     command: &str,
