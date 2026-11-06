@@ -394,6 +394,7 @@ impl KognitApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
                 } else if bar.drag_started_by(egui::PointerButton::Primary) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    Self::release_pointer(&ctx);
                 }
                 // Three regions laid out by hand: menus | title | buttons.
                 // Explicit rectangles, because nested horizontal layouts do
@@ -489,8 +490,8 @@ impl KognitApp {
             return;
         }
         let r = ctx.viewport_rect();
-        let b = 6.0; // border width in points
-        let c = 14.0; // corner grab size
+        let b = 8.0; // border width in points
+        let c = 20.0; // corner grab size
         let regions: [(&str, D, C, egui::Rect); 8] = [
             (
                 "n",
@@ -565,19 +566,24 @@ impl KognitApp {
         for (name, dir, cursor, rect) in regions {
             let id = egui::Id::unique("kognit_resize_edge").with(name);
             let resp = ui.interact(rect, id, egui::Sense::click_and_drag());
-            if resp.hovered() || resp.dragged() {
+            // `contains_pointer`, not `hovered`: egui reports nothing as
+            // hovered while it believes a button is held, and after the
+            // window manager runs a resize the release never reaches egui.
+            let over = resp.contains_pointer();
+            if over {
                 ctx.set_cursor_icon(cursor);
                 hovered_name = name;
             }
             // Begin on the press, like a native frame, not after a drag
             // threshold; keep drag_started as a fallback.
-            let pressed = resp.hovered() && ctx.input(|i| i.pointer.primary_pressed());
+            let pressed = over && ctx.input(|i| i.pointer.primary_pressed());
             if pressed || resp.drag_started() {
-                tracing::info!(
+                tracing::debug!(
                     "resize: BeginResize({dir:?}) sent (pressed={pressed}, drag_started={})",
                     resp.drag_started()
                 );
                 ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+                Self::release_pointer(ctx);
             }
         }
         let near = pointer.is_some_and(|p| {
@@ -598,10 +604,19 @@ impl KognitApp {
         };
         if state != self.resize_debug {
             if !state.is_empty() {
-                tracing::info!("resize: {state}");
+                tracing::debug!("resize: {state}");
             }
             self.resize_debug = state;
         }
+    }
+
+    /// Forget any pressed mouse button. Called right after a drag or resize
+    /// is handed to the window manager: it takes the pointer, and the
+    /// button release never reaches egui, which would otherwise think the
+    /// button is still down (no hover anywhere until the next click).
+    fn release_pointer(ctx: &egui::Context) {
+        ctx.input_mut(|i| i.pointer = Default::default());
+        ctx.stop_dragging();
     }
 
     fn menus(&mut self, ui: &mut egui::Ui) {
