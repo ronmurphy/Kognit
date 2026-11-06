@@ -9,7 +9,23 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### Stricter contrast check: status and syntax colours too - commit: pending
+### Rosé Pine theme, from the two-agent theme round - commit: pending
+- Both agents were given the same prompt ("add a Rosé Pine theme"). The
+  API agent's version (branch `agent/theme`, commit 7a54840) is merged: it
+  darkened Dawn's faint colours, which the ACP agent's (branch `agent/acp`,
+  commit 7d8aa3f) kept as published, at 2.2:1 for strings. The two dark
+  sides are the same bar one border shade. Credit to both; each also
+  pointed out the contrast-check gap fixed above.
+- A fifth shipped palette in View ▸ Theme ▸ Palette: Rosé Pine, with Main
+  as the dark side and Dawn as the light side, plus full-colour syntax
+  tokens for both (keywords pine, strings gold, types foam, functions rose,
+  numbers iris).
+- Dawn's gold, rose and muted are about 2:1 on its cream background, so the
+  light `warn`, string, function and comment colours are darker shades of
+  the same hues (3.2:1 or better). Main is used as published.
+- Files: `assets/themes/rose-pine.toml`, `crates/kognit-app/src/theme.rs`.
+
+### Stricter contrast check: status and syntax colours too - commit: 97be957
 - `check_contrast` now also needs `ok`, `warn` and `err` at 3:1 on base
   and surface, and the six syntax colours at 3:1 on base. The ACP agent
   asked for this after its Rosé Pine Dawn passed the old check with gold

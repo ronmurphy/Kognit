@@ -110,9 +110,9 @@ preview alike, so a Nord theme colours code in Nord. A theme file can set
 the full-colour tokens in a `[dark.syntax]` / `[light.syntax]` table
 (`keyword`, `string`, `number`, `type`, `function`, `comment`); unset ones
 are derived from the palette.
-*Palette* is the colour set: Kognit's own, or Nord, Catppuccin, Gruvbox and
-Tokyo Night, which ship as plain files under `assets/themes/` (each with a
-dark and a light side). Themes are data: Settings ▸ Theme file ▸ **Create
+*Palette* is the colour set: Kognit's own, or Nord, Catppuccin, Gruvbox,
+Tokyo Night and Rosé Pine, which ship as plain files under `assets/themes/`
+(each with a dark and a light side). Themes are data: Settings ▸ Theme file ▸ **Create
 theme.toml** writes the built-in colours to `~/.config/kognit/theme.toml`,
 it then appears in the Palette list, and anything you change in it applies
 the moment you save, no restart. A `[dark]` and a `[light]` table, twelve
