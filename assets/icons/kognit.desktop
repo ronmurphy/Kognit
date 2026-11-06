@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Kognit
+GenericName=Code Editor
+Comment=A Zed-like code editor built in Rust, with an AI agent in the loop
+Exec=kognit %F
+Icon=kognit
+Terminal=false
+Categories=Development;IDE;TextEditor;
+Keywords=editor;code;rust;ai;ide;text;
+MimeType=text/plain;text/x-rust;inode/directory;
+StartupNotify=true
+StartupWMClass=kognit
