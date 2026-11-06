@@ -417,7 +417,9 @@ impl ChatPanel {
                         _ => None,
                     };
                     self.entries.push(Entry::Tool {
-                        name: title,
+                        // One line per tool row: a long command would
+                        // otherwise widen the whole panel.
+                        name: truncate(&title, 90),
                         summary: format!("[{kind}]"),
                         result,
                     });
@@ -432,7 +434,7 @@ impl ChatPanel {
                     if let Some(&idx) = self.acp_tools.get(&id) {
                         if let Some(Entry::Tool { name, result, .. }) = self.entries.get_mut(idx) {
                             if let Some(t) = title {
-                                *name = t;
+                                *name = truncate(&t, 90);
                             }
                             match status.as_deref() {
                                 Some("completed") => {

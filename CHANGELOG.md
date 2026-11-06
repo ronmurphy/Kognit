@@ -9,6 +9,17 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
+### View ▸ Panels toggles, remembered window size, and more vanishing-panel guards - commit: pending
+- View ▸ Panels: Files (Ctrl+B), Chat (Ctrl+Shift+B) and the bottom Panel
+  (Ctrl+`) each with a tick, plus Reset Layout, which forgets dragged
+  panel sizes. Also in the command palette.
+- The window is created no larger than the monitor (a frameless window
+  could be, with its right-hand panels off screen) and its size and
+  maximised state are remembered between runs.
+- ACP tool rows show at most 90 characters of their title; a long command
+  used to widen the chat panel.
+- Files: `crates/kognit-app/src/{app,chat,config,main,palette}.rs`.
+
 ### Chat panel cannot vanish; long transcripts are windowed - commit: pending
 - Reported once when loading a month-long Claude Code session: the chat
   panel disappeared. Two guards: the panel's width is now capped at 65% of

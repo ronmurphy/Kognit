@@ -30,6 +30,19 @@ pub struct Settings {
     pub acp_command: String,
     /// Whether the bottom panel (Terminal / Problems / Logs) is shown.
     pub terminal_open: bool,
+    /// Whether the Files side bar is shown.
+    #[serde(default = "default_true")]
+    pub show_files: bool,
+    /// Whether the Chat panel is shown.
+    #[serde(default = "default_true")]
+    pub show_chat: bool,
+    /// Window size at last exit (logical points) and whether it was
+    /// maximised, so the window comes back as left and never larger than
+    /// the screen.
+    #[serde(default)]
+    pub window_size: Option<[f32; 2]>,
+    #[serde(default)]
+    pub window_maximized: bool,
     /// Which bottom-panel tab is in front: "terminal", "problems", "logs".
     #[serde(default)]
     pub bottom_tab: String,
@@ -87,6 +100,10 @@ impl Default for Settings {
             backend: "api".to_owned(),
             acp_command: "claude-agent-acp".to_owned(),
             terminal_open: false,
+            show_files: true,
+            show_chat: true,
+            window_size: None,
+            window_maximized: false,
             bottom_tab: String::new(),
             terminal_shell: String::new(),
             last_workspace: None,
