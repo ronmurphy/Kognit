@@ -482,6 +482,13 @@ impl ChatPanel {
     fn submit_acp(&mut self, agent: &AgentContext, prompt: String, shown: String) {
         self.show_thinking = agent.show_thinking;
         self.entries.push(Entry::User(shown));
+        // A new agent session knows nothing about Kognit: its first prompt
+        // carries the guide (the transcript shows only the user's words).
+        let prompt = if self.acp.is_none() {
+            format!("{}{prompt}", acp_preamble())
+        } else {
+            prompt
+        };
         if self.acp.is_none() {
             if self.acp_command.trim().is_empty() {
                 self.entries
@@ -1447,6 +1454,33 @@ impl ChatPanel {
     }
 }
 
+/// The assistant's guide to Kognit, compiled in. Edit the Markdown file to
+/// change what the model is told; see its header for the section markers.
+const AGENT_GUIDE: &str = include_str!("../../../docs/AGENT-GUIDE.md");
+
+/// One `<!-- section: name -->` block of the guide, up to the next marker
+/// (or the end), trimmed.
+fn guide_section(name: &str) -> String {
+    let marker = format!("<!-- section: {name} -->");
+    let Some(start) = AGENT_GUIDE.find(&marker) else {
+        return String::new();
+    };
+    let body = &AGENT_GUIDE[start + marker.len()..];
+    let end = body.find("<!-- section:").unwrap_or(body.len());
+    body[..end].trim().to_owned()
+}
+
+/// What an ACP agent is told at the top of its first prompt, since Kognit
+/// cannot give it a system prompt.
+fn acp_preamble() -> String {
+    format!(
+        "[Note from Kognit, the editor you are running in. Read once; the user's \
+         message follows.]\n\n{}\n\n{}\n\n---\n",
+        guide_section("common"),
+        guide_section("acp")
+    )
+}
+
 fn system_prompt(agent: &AgentContext) -> String {
     let workspace = match &agent.workspace_root {
         Some(r) => format!("The workspace folder is `{}`.", r.display()),
@@ -1457,38 +1491,13 @@ fn system_prompt(agent: &AgentContext) -> String {
     format!(
         "You are the assistant inside Kognit, a desktop text and code editor. \
          {workspace} The document open in the editor is `{title}`; it is the \
-         active document.\n\n\
-         Tools: read_document, edit_document (preferred: small, exact, unique \
-         replacements) and write_document (whole-file replacement, only for new or \
-         tiny documents or a requested full rewrite) act on the active document. \
-         search_files (regex, fast, use it before reading whole files), \
-         list_files and read_file let you look around the workspace without \
-         changing the active document. get_selection returns what the user has \
-         highlighted and insert_at_cursor adds text at their cursor; use them \
-         when the user says 'this' or 'here'. run_command runs a shell command \
-         after the user approves it (with log_name it also saves a timestamped \
-         log that read_log can search, for debugging programs); get_diagnostics \
-         compile-checks the project \
-         (call it after code changes in a Cargo or TypeScript project); run_tests \
-         runs the Cargo tests after approval and lists each failing test with its \
-         assertion (pass a filter to rerun one); ask_user \
-         pauses to ask the user when something is genuinely ambiguous. \
-         git_status, git_diff and git_log are read-only; git_commit, rename_file \
-         and delete_file need the user's approval. Only commit when the user asks \
-         for a commit. \
-         open_file makes another workspace file \
-         the active document and switches the editor to it; use it whenever the \
-         user names a file other than `{title}`, and pass create: true for a file \
-         that should be new.\n\n\
-         Edits are shown to the user as a diff to accept or reject, so make them \
-         directly rather than asking permission for routine changes. If the \
-         request is about a document, read it first unless you have already seen \
-         its current text this conversation. Keep chat replies short; the work \
-         should land in the document, not in the chat. Use Markdown in replies. \
+         active document.\n\n{common}\n\n{api}\n\n\
          Use remember to save durable facts about the project (conventions, \
          decisions) for future conversations; they are shown below when present.\
          {instructions}{memory}",
         title = agent.doc_title,
+        common = guide_section("common"),
+        api = guide_section("api"),
         instructions = match &agent.instructions {
             Some((name, text)) => format!("\n\n## Project instructions (from {name})\n\n{text}"),
             None => String::new(),
@@ -1601,6 +1610,57 @@ fn truncate_to_last_user_text(history: &mut Vec<Message>) {
 mod tests {
     use super::*;
     use kognit_ai::{ContentBlock, StopReason};
+
+    #[test]
+    fn guide_sections_reach_the_right_backend() {
+        let common = guide_section("common");
+        let api = guide_section("api");
+        let acp = guide_section("acp");
+        assert!(common.contains(".kognit/memory.md"), "{common}");
+        assert!(!common.contains("<!-- section"), "markers stripped");
+        // Every tool the executor advertises is described in the api section.
+        for tool in [
+            "read_document",
+            "edit_document",
+            "write_document",
+            "open_file",
+            "list_files",
+            "read_file",
+            "search_files",
+            "get_selection",
+            "insert_at_cursor",
+            "run_command",
+            "read_log",
+            "get_diagnostics",
+            "run_tests",
+            "git_status",
+            "git_diff",
+            "git_log",
+            "git_commit",
+            "rename_file",
+            "delete_file",
+            "ask_user",
+            "remember",
+            "forget",
+            "recall",
+        ] {
+            assert!(
+                api.contains(&format!("`{tool}")),
+                "api section lacks {tool}"
+            );
+        }
+        assert!(acp.contains("Mode dropdown"), "{acp}");
+        assert!(
+            !acp.contains("`read_document`"),
+            "acp section is not the api tool list"
+        );
+        assert_eq!(guide_section("nope"), "");
+        let pre = acp_preamble();
+        assert!(
+            pre.starts_with("[Note from Kognit") && pre.ends_with("---\n"),
+            "{pre}"
+        );
+    }
 
     /// Feed a scripted sequence of events through `poll_events`, exactly as
     /// the background task would, and check what the panel does with them.

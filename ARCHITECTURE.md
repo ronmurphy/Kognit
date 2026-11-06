@@ -141,9 +141,13 @@ the trait in `doc_tools.rs` as `WorkspaceTools`, which exposes these tools:
 
 ### System prompt and caching
 
-The system prompt is built per send from a fixed preamble, the project
+The system prompt is built per send from `docs/AGENT-GUIDE.md` (compiled in
+with `include_str!`; its `common` and `api` sections, which describe the
+workflow and every tool), the workspace and document names, the project
 instruction file (`KOGNIT.md`, else `CLAUDE.md`, else `AGENTS.md`, capped),
-and the memory file (capped). It is sent as a single text block with
+and the memory file (capped). An ACP agent cannot be given a system prompt,
+so the guide's `common` and `acp` sections are prepended to the first prompt
+of each agent session instead. It is sent as a single text block with
 `cache_control: ephemeral`, which caches the tool definitions and the prompt
 across turns of one conversation. Anything that changes per message (the
 selection, review notes) goes into the user message instead, so the cached

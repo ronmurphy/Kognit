@@ -9,7 +9,20 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-06
 
-### Debug logging: run_command log_name/log_level and read_log - commit: pending
+### A guide to Kognit for the assistant, on both backends - commit: pending
+- `docs/AGENT-GUIDE.md`: what Kognit is, how the review and approval flow
+  works, the `.kognit/` folder, good habits, and a reference for every
+  tool. Compiled into the binary. The API model gets the `common` and
+  `api` sections in its system prompt (replacing the old one-paragraph
+  summary); an ACP agent such as Claude Code, which has no system prompt
+  from Kognit, gets `common` and `acp` at the top of its first prompt, so
+  it learns that its edits are reviewed, where logs and memory live, and
+  which Kognit tools it cannot call yet.
+- README: the saved-conversations bullet was under Layout by mistake; moved
+  to the feature list.
+- Files: `docs/AGENT-GUIDE.md`, `crates/kognit-app/src/chat.rs`.
+
+### Debug logging: run_command log_name/log_level and read_log - commit fbdeb62
 - `run_command` takes `log_name`: the complete output is written to
   `.kognit/logs/<name>.log` as it arrives, each line prefixed with the
   seconds since the program started, with a header (command, cwd, start

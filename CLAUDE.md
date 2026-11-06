@@ -19,3 +19,5 @@
   entry per feature commit, naming the commit hash; the newest entry says
   `commit: pending` and the next commit fills it in). Update them when
   behaviour changes; add new tool ideas to the roadmap's backlog.
+  `docs/AGENT-GUIDE.md` is what the in-app assistant reads about Kognit
+  and its tools (compiled in); keep its tool list in step with `doc_tools.rs`.

@@ -21,6 +21,13 @@ layer can be understood on its own.
 - Select text and ask about it: the selection goes along with your message
   (toggle under the chat box), and Claude can also ask for it with
   `get_selection` or add text at your cursor with `insert_at_cursor`.
+- Conversations are saved automatically after every reply, per folder, in
+  `.kognit/chats/`. When the folder is a git repository, Kognit quietly adds
+  `.kognit/` to its `.gitignore` the first time it writes there, unless a
+  rule already covers it. **History** in the chat header lists them; pick
+  one to continue it. API chats come back with their full history, so
+  Claude remembers everything. An ACP agent starts fresh, so the next
+  message carries a recap of the transcript.
 - Debug logging for whatever you are building: ask Claude to run your
   program with a log name and it saves the complete output, a timestamp on
   every line, under `.kognit/logs/`, even if the program hangs and has to be
@@ -142,15 +149,12 @@ ANTHROPIC_API_KEY=sk-ant-... cargo run -p kognit-ai --example ask -- "Say hi in 
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit and why.
 
-- Conversations are saved automatically after every reply, per folder, in
-  `.kognit/chats/`. When the folder is a git repository, Kognit quietly adds
-  `.kognit/` to its `.gitignore` the first time it writes there, unless a
-  rule already covers it. **History** in the chat
-  header lists them; pick one to continue it. API chats come back with their
-  full history, so Claude remembers everything. An ACP agent starts fresh, so
-  the next message carries a recap of the transcript.
-
 ## Development
+
+What the assistant knows about Kognit comes from
+[docs/AGENT-GUIDE.md](docs/AGENT-GUIDE.md): the API model gets it in its
+system prompt, an ACP agent at the top of its first prompt. Edit that file
+to change how the assistant behaves; it is compiled into the binary.
 
 ```bash
 cargo test            # unit tests across all crates
