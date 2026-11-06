@@ -9,7 +9,17 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### Flush fix from the agent round, and `kognit --check-theme` - commit: pending
+### Stricter contrast check: status and syntax colours too - commit: pending
+- `check_contrast` now also needs `ok`, `warn` and `err` at 3:1 on base
+  and surface, and the six syntax colours at 3:1 on base. The ACP agent
+  asked for this after its Rosé Pine Dawn passed the old check with gold
+  strings at 2.2:1; the API agent spotted the same gap independently.
+- The new rule caught two shipped themes: Nord's dark red was 2.5:1 on
+  its surface (lifted a step), and Catppuccin Latte's green, yellow and
+  peach were 2.3:1 to 3:1 (darker shades of the same hues).
+- Files: `crates/kognit-app/src/theme.rs`, `assets/themes/{nord,catppuccin}.toml`.
+
+### Flush fix from the agent round, and `kognit --check-theme` - commit: a44df8d
 - Fixed: a file flushed to disk before one command was not flushed again
   after a further edit, so the next check still saw the old text (found by
   the API agent during the theme round). Kognit now remembers what it

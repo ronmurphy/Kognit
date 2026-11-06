@@ -624,6 +624,25 @@ pub fn check_contrast(name: &str, p: &Palette) -> Vec<String> {
     need("active fill on surface", p.active, p.surface, 1.25);
     need("accent on surface", p.accent, p.surface, 3.0);
     need("border on surface", p.border, p.surface, 1.05);
+    // Status colours mark diff lines and tool results on the editor and
+    // the panels, and the full-colour syntax tokens sit on the editor, so
+    // all of them need the 3:1 that large or coloured text needs. Added
+    // after a theme round where a light side passed with its strings at
+    // 2:1 (Rosé Pine Dawn's gold on cream).
+    for (what, c) in [("ok", p.ok), ("warn", p.warn), ("err", p.err)] {
+        need(&format!("{what} on base"), c, p.base, 3.0);
+        need(&format!("{what} on surface"), c, p.surface, 3.0);
+    }
+    for (what, c) in [
+        ("syntax.keyword", p.syntax.keyword),
+        ("syntax.string", p.syntax.string),
+        ("syntax.number", p.syntax.number),
+        ("syntax.type", p.syntax.type_),
+        ("syntax.function", p.syntax.function),
+        ("syntax.comment", p.syntax.comment),
+    ] {
+        need(&format!("{what} on base"), c, p.base, 3.0);
+    }
     if cfg!(debug_assertions) {
         for line in &out {
             tracing::warn!("theme: {line}");
