@@ -44,6 +44,8 @@ pub struct KognitApp {
     pending_quit: bool,
     /// The user chose to quit anyway; let the next close request through.
     quit_confirmed: bool,
+    /// Last logged border diagnostic, so each change is logged once.
+    resize_debug: String,
     /// The change currently on screen for Accept/Reject, which document it
     /// is for, and whether it is already applied (ACP) or a proposal (API).
     review: Option<(DocKey, DiffReview, bool)>,
@@ -102,6 +104,7 @@ impl KognitApp {
             pending_close: None,
             pending_quit: false,
             quit_confirmed: false,
+            resize_debug: String::new(),
             review: None,
             acp_changes: Vec::new(),
             terminal: TerminalPanel::default(),
@@ -473,7 +476,7 @@ impl KognitApp {
     /// last, so these win over the panels and the title bar along the
     /// border. (A separate foreground layer does not work: egui only
     /// hit-tests a layer whose own area covers the pointer.)
-    fn resize_edges(&self, ui: &mut egui::Ui) {
+    fn resize_edges(&mut self, ui: &mut egui::Ui) {
         use egui::{CursorIcon as C, ResizeDirection as D};
         if !self.settings.custom_title_bar {
             return;
@@ -553,15 +556,51 @@ impl KognitApp {
                 ),
             ),
         ];
+        // Diagnostics (RUST_LOG=kognit=info, the default): one line whenever
+        // the situation at the border changes, so a log paste shows which
+        // link fails: pointer never in a strip, strip not hovered, or the
+        // command sent but ignored by the window manager.
+        let pointer = ctx.input(|i| i.pointer.hover_pos());
+        let mut hovered_name = "none";
         for (name, dir, cursor, rect) in regions {
             let id = egui::Id::unique("kognit_resize_edge").with(name);
-            let resp = ui.interact(rect, id, egui::Sense::drag());
+            let resp = ui.interact(rect, id, egui::Sense::click_and_drag());
             if resp.hovered() || resp.dragged() {
                 ctx.set_cursor_icon(cursor);
+                hovered_name = name;
             }
-            if resp.drag_started() {
+            // Begin on the press, like a native frame, not after a drag
+            // threshold; keep drag_started as a fallback.
+            let pressed = resp.hovered() && ctx.input(|i| i.pointer.primary_pressed());
+            if pressed || resp.drag_started() {
+                tracing::info!(
+                    "resize: BeginResize({dir:?}) sent (pressed={pressed}, drag_started={})",
+                    resp.drag_started()
+                );
                 ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
             }
+        }
+        let near = pointer.is_some_and(|p| {
+            p.x < r.left() + 10.0
+                || p.x > r.right() - 10.0
+                || p.y < r.top() + 10.0
+                || p.y > r.bottom() - 10.0
+        });
+        let state = match (pointer, near) {
+            (Some(p), true) => format!(
+                "pointer near edge at ({:.0},{:.0}); strip hovered: {hovered_name}; top layer: {:?}; window {:?}",
+                p.x,
+                p.y,
+                ctx.layer_id_at(p).map(|l| l.order),
+                r.size()
+            ),
+            _ => String::new(),
+        };
+        if state != self.resize_debug {
+            if !state.is_empty() {
+                tracing::info!("resize: {state}");
+            }
+            self.resize_debug = state;
         }
     }
 
