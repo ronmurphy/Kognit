@@ -632,6 +632,72 @@ pub fn check_contrast(name: &str, p: &Palette) -> Vec<String> {
     out
 }
 
+/// `kognit --check-theme <file>`: parse the file, lay it over the built-in
+/// palettes, print every contrast ratio the check looks at for both sides,
+/// and return the exit code (0 = all clear, 1 = something too faint,
+/// 2 = the file could not be read or parsed).
+pub fn check_theme_file(path: &Path) -> i32 {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("{}: {e}", path.display());
+            return 2;
+        }
+    };
+    let file = match parse_theme(&text) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("{}: {e}", path.display());
+            return 2;
+        }
+    };
+    let mut failures = 0;
+    for (name, base, spec) in [
+        ("dark", Palette::dark(), &file.dark),
+        ("light", Palette::light(), &file.light),
+    ] {
+        let p = base.with_overrides(spec);
+        println!("[{name}]");
+        let pairs: [(&str, Color32, Color32); 10] = [
+            ("text on base", p.text, p.base),
+            ("text on surface", p.text, p.surface),
+            ("muted on surface", p.muted, p.surface),
+            ("accent on surface", p.accent, p.surface),
+            ("hover on surface", p.hover, p.surface),
+            ("active on surface", p.active, p.surface),
+            ("border on surface", p.border, p.surface),
+            ("ok on base", p.ok, p.base),
+            ("warn on base", p.warn, p.base),
+            ("err on base", p.err, p.base),
+        ];
+        for (what, a, b) in pairs {
+            println!("  {what:<20} {:5.2}", contrast(a, b));
+        }
+        for (what, c) in [
+            ("syntax.keyword", p.syntax.keyword),
+            ("syntax.string", p.syntax.string),
+            ("syntax.number", p.syntax.number),
+            ("syntax.type", p.syntax.type_),
+            ("syntax.function", p.syntax.function),
+            ("syntax.comment", p.syntax.comment),
+        ] {
+            println!("  {what:<20} {:5.2}  (on base)", contrast(c, p.base));
+        }
+        let complaints = check_contrast(name, &p);
+        for c in &complaints {
+            println!("  FAIL {c}");
+        }
+        failures += complaints.len();
+    }
+    if failures == 0 {
+        println!("ok: passes the contrast check on both sides");
+        0
+    } else {
+        println!("{failures} check(s) failed");
+        1
+    }
+}
+
 /// The palette for the theme egui is currently showing.
 pub fn palette(ctx: &egui::Context) -> Palette {
     Palette::for_theme(ctx.theme())

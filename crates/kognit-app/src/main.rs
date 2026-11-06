@@ -34,7 +34,19 @@ fn main() -> eframe::Result {
         )
         .init();
 
-    let start_path: Option<PathBuf> = std::env::args().nth(1).map(PathBuf::from);
+    // `kognit --check-theme assets/themes/x.toml`: print the contrast
+    // report for a theme file and exit, no window. For theme authors and
+    // for agents that cannot see the GUI.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--check-theme") {
+        let Some(path) = args.get(1) else {
+            eprintln!("usage: kognit --check-theme <theme.toml>");
+            std::process::exit(2);
+        };
+        std::process::exit(theme::check_theme_file(std::path::Path::new(path)));
+    }
+
+    let start_path: Option<PathBuf> = args.first().map(PathBuf::from);
 
     // Whether the window gets a system title bar is decided before it is
     // created, so the setting is read here as well as in the app.
