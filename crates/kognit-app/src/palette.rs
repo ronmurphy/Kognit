@@ -96,6 +96,9 @@ pub struct CommandPalette {
     files: Vec<(PathBuf, String)>,
     files_root: Option<PathBuf>,
     hits: Vec<Hit>,
+    /// Whether `hits` index `COMMANDS` (true) or `files` (false). Kept with
+    /// the hits so a mode switch mid-frame cannot mix the two.
+    hits_are_commands: bool,
     last_query: Option<String>,
 }
 
@@ -177,6 +180,7 @@ impl CommandPalette {
         hits.sort_by(|a, b| b.score.cmp(&a.score).then(a.index.cmp(&b.index)));
         hits.truncate(MAX_HITS);
         self.hits = hits;
+        self.hits_are_commands = self.command_mode();
         self.selected = 0;
         self.last_query = Some(self.query.clone());
     }
@@ -187,7 +191,6 @@ impl CommandPalette {
             return None;
         }
         self.refresh_files(root);
-        self.recompute_hits();
 
         // Keys first, so the text box does not swallow them.
         let (down, up, enter, esc) = ctx.input_mut(|i| {
@@ -202,18 +205,7 @@ impl CommandPalette {
             self.close();
             return None;
         }
-        let n = self.hits.len();
-        if down && n > 0 {
-            self.selected = (self.selected + 1) % n;
-        }
-        if up && n > 0 {
-            self.selected = (self.selected + n - 1) % n;
-        }
-        let mut picked: Option<usize> = if enter && n > 0 {
-            Some(self.selected)
-        } else {
-            None
-        };
+        let mut picked: Option<usize> = None;
         let moved = down || up;
 
         let mut area_rect = egui::Rect::NOTHING;
@@ -249,6 +241,19 @@ impl CommandPalette {
                         edit.request_focus();
                         self.focus = false;
                     }
+                    // The query may have just changed (or switched mode):
+                    // rebuild the list now, before anything indexes it.
+                    self.recompute_hits();
+                    let n = self.hits.len();
+                    if down && n > 0 {
+                        self.selected = (self.selected + 1) % n;
+                    }
+                    if up && n > 0 {
+                        self.selected = (self.selected + n - 1) % n;
+                    }
+                    if enter && n > 0 {
+                        picked = Some(self.selected);
+                    }
                     ui.add_space(6.0);
                     if n == 0 {
                         ui.label(egui::RichText::new("No matches").color(c.muted));
@@ -259,11 +264,15 @@ impl CommandPalette {
                         .show(ui, |ui| {
                             for (row, hit) in self.hits.iter().enumerate() {
                                 let selected = row == self.selected;
-                                let (primary, secondary) = if self.command_mode() {
-                                    let (_, name, key) = COMMANDS[hit.index];
-                                    (name.to_owned(), key.to_owned())
+                                let (primary, secondary) = if self.hits_are_commands {
+                                    let Some((_, name, key)) = COMMANDS.get(hit.index) else {
+                                        continue;
+                                    };
+                                    ((*name).to_owned(), (*key).to_owned())
                                 } else {
-                                    let rel = &self.files[hit.index].1;
+                                    let Some((_, rel)) = self.files.get(hit.index) else {
+                                        continue;
+                                    };
                                     match rel.rsplit_once('/') {
                                         Some((dir, name)) => (name.to_owned(), dir.to_owned()),
                                         None => (rel.clone(), String::new()),
@@ -298,10 +307,10 @@ impl CommandPalette {
 
         let row = picked?;
         let hit = self.hits.get(row)?.index;
-        let action = if self.command_mode() {
-            Action::Run(COMMANDS[hit].0)
+        let action = if self.hits_are_commands {
+            Action::Run(COMMANDS.get(hit)?.0)
         } else {
-            Action::OpenFile(self.files[hit].0.clone())
+            Action::OpenFile(self.files.get(hit)?.0.clone())
         };
         self.close();
         Some(action)
@@ -421,5 +430,11 @@ mod tests {
         p.recompute_hits();
         assert_eq!(COMMANDS[p.hits[0].index].0, CommandId::SaveAll);
         assert!(p.command_mode());
+        assert!(p.hits_are_commands);
+        // Back to files: the hits say which table they belong to.
+        p.query = "a".into();
+        p.recompute_hits();
+        assert!(!p.hits_are_commands);
+        assert!(p.hits.iter().all(|h| h.index < p.files.len()));
     }
 }
