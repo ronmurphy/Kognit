@@ -2096,6 +2096,9 @@ impl eframe::App for KognitApp {
         egui::Panel::right("chat")
             .resizable(true)
             .default_size(420.0)
+            // Never wider than most of the window: a panel that grows past
+            // the edge looks like it vanished.
+            .size_range(280.0..=(ctx.content_rect().width() * 0.65).max(280.0))
             .frame(crate::theme::panel_frame(p.surface))
             .show_separator_line(false)
             .show(ui, |ui| {
