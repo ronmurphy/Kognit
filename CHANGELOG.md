@@ -9,7 +9,20 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-06
 
-### UI overhaul phase 3b: command palette - commit: pending
+### UI overhaul phase 3c: themes are data - commit: pending
+- `~/.config/kognit/theme.toml` (user) or `.kognit/theme.toml` (project,
+  wins) override the built-in palettes: `[dark]` and `[light]` tables of
+  `#rrggbb` colours, every key optional. The files are watched (mtime, once
+  a second) and applied the moment they change, so the in-app assistant
+  can write a project theme and the user sees it on accepting the review;
+  the agent guide explains the keys. Settings ▸ Theme file shows which file
+  is in use and can write the built-in colours out as a starting point.
+- A contrast check (WCAG luminance ratios) warns in debug builds when a
+  theme makes text, hover or active states hard to see; the built-ins
+  are tested to pass.
+- Files: `crates/kognit-app/src/{theme,app}.rs`, `docs/AGENT-GUIDE.md`.
+
+### UI overhaul phase 3b: command palette - commits 1122cb3, 4c142a5
 - Ctrl+P opens a palette under the title bar that fuzzy-matches workspace
   files (characters in order; consecutive letters and word starts score
   higher; `dt` finds `doc_tools.rs`). `>` or Ctrl+Shift+P switches to

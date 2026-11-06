@@ -951,6 +951,38 @@ impl KognitApp {
                         );
                         ui.end_row();
 
+                        ui.label("Theme file");
+                        ui.vertical(|ui| {
+                            match crate::theme::theme_source() {
+                                Some(p) => {
+                                    ui.weak(format!("Using {}", p.display()));
+                                }
+                                None => {
+                                    ui.weak("Built-in colours (no theme.toml found).");
+                                }
+                            }
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .button("Create theme.toml")
+                                    .on_hover_text(
+                                        "Writes the built-in colours to ~/.config/kognit/theme.toml \
+                                         so you can edit them. Changes apply as you save.",
+                                    )
+                                    .clicked()
+                                {
+                                    match crate::theme::user_theme_path() {
+                                        Some(path) => match crate::theme::write_default_theme(&path) {
+                                            Ok(()) => self.status = format!("Wrote {}", path.display()),
+                                            Err(e) => self.status = e,
+                                        },
+                                        None => self.status = "No config directory".into(),
+                                    }
+                                }
+                                ui.weak("A project can carry its own at .kognit/theme.toml.");
+                            });
+                        });
+                        ui.end_row();
+
                         ui.label("Window");
                         {
                             let mut system = !self.settings.custom_title_bar;
@@ -1858,7 +1890,10 @@ impl eframe::App for KognitApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
-        crate::theme::apply(ctx);
+        {
+            let root = self.files.root().map(PathBuf::from);
+            crate::theme::apply(ctx, root.as_deref());
+        }
         // A preview tab the user started typing in is theirs now.
         self.editor.pin_if_touched();
         // 1. Absorb anything the background agent produced since last frame.

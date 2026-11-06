@@ -85,6 +85,18 @@ layer can be understood on its own.
 - Settings window for API key, model, effort level, thinking display, review
   mode, and API base URL.
 
+### Themes
+
+Kognit ships a dark and a light theme (View ▸ Theme). Both are data: Settings
+▸ Theme file ▸ **Create theme.toml** writes the built-in colours to
+`~/.config/kognit/theme.toml`, and anything you change there applies the
+moment you save, no restart. A `[dark]` and a `[light]` table, twelve
+`#rrggbb` keys, all optional, so a file can change only the accent. A
+project can carry its own at `.kognit/theme.toml`, which wins over the user
+file, and that is also a file Kognit's Claude can write: ask it for "a Nord
+theme" and accept the review. In debug builds a contrast check warns when a
+theme makes text or hover states hard to see.
+
 ### Command palette
 
 Ctrl+P opens a box under the title bar: type a few letters of a file name
