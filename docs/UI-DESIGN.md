@@ -9,6 +9,33 @@ spacing and dividers, and colour layering. All four are in. The order is
 different, two things are added (a command palette and a bottom panel with
 Problems and Logs), and the title bar is opt-out. Reasons below.
 
+**Revision after a look around (Nov 6).** Rather than copy the Zed layout,
+Kognit takes its look from Nicolas Rougier's "On the design of text
+editors" and NANO Emacs, plus patterns from Rerun's `re_ui`:
+
+- **No tab strip.** Open files are a list at the top of the side bar
+  (vertical "tabs": screens are wider than tall, so the room is there).
+  A **header line** above the text carries the primary information on the
+  left (file, dirty dot, branch) and secondary on the right (position,
+  language, what the AI is doing). The document model is the same as the
+  tabs plan below; only the bar differs.
+- **Colour belongs to the AI.** Code is set quietly; the accent marks only
+  what Claude is touching: proposed hunks, approval cards, the file being
+  edited, the working indicator. Six attention "faces" (default, strong,
+  salient, popout, faded, critical) drive a quiet two-tone highlighting
+  by weight, with full syntect colour as an option.
+- **Margins and line spacing** like a page: a wide left margin, 1.3 line
+  height.
+- **Themes are data.** The palette moves to `~/.config/kognit/theme.toml`
+  (built-in dark and light as the defaults), so a theme needs no rebuild
+  and the assistant can write one on request. A debug-build contrast check
+  warns when a theme makes a hover state invisible.
+- **Rearrangeable panes** with `egui_tiles` later: users arrange, export and
+  share layouts. A later layer on the same model.
+
+Phases 3 and 4 stay as written; the theme file and faces join phase 3;
+`egui_tiles` becomes phase 5.
+
 ## Order of work
 
 Each phase ends with a working app, green tests and a commit, so `main` is
@@ -98,13 +125,19 @@ The one-document assumptions, and what each becomes:
 - **Settings**: `last_workspace` gains `open_files` so tabs come back on
   the next start.
 
-### Tab bar
+### Open list and header line (replaces the tab bar)
 
-A row above the editor: for each tab, its file name, a dirty dot, a close
-`×` on hover, the active tab drawn in `raised` with a 2px `accent` line at
-the bottom. Middle-click closes. Ctrl+Tab / Ctrl+Shift+Tab cycle,
-Ctrl+W closes, Ctrl+1..9 jump. Overflow scrolls horizontally; the row never
-wraps.
+**Open list**: a section at the top of the Files panel, one row per open
+document: name, dirty dot, close `×` on hover, the active row in `raised`
+with an `accent` bar on its left edge. Middle-click closes. Ctrl+Tab /
+Ctrl+Shift+Tab cycle, Ctrl+W closes, Ctrl+1..9 jump.
+
+**Header line**: one row above the text in `raised`. Left: file name, dirty
+dot, git branch. Right: `Ln 12, Col 4`, language, the Preview toggle for
+Markdown, Save when dirty, and the AI indicator ("Claude is editing" in
+accent while a run touches this file, "2 changes to review" when it is done).
+The editor's own title row and buttons go away; Undo/Redo stay in the Edit
+menu and on the keyboard.
 
 ## 3. Title bar and command palette
 
@@ -145,6 +178,13 @@ The terminal panel becomes a bottom panel with three tabs:
 - **Logs**: the files under `.kognit/logs/`; selecting one follows it
   (re-read on change), with a filter box. The read side of the debug-log
   feature, for the user.
+
+## 5. Rearrangeable panes (egui_tiles)
+
+Files, Open list, editor, chat, terminal, problems and logs become tiles
+the user can drag into splits or tabs. The arrangement is saved per
+workspace and can be exported as a file to share. Needs the tab styling
+overridden through `Behavior` so tiles look like the rest of Kognit.
 
 ## Not in this overhaul
 
