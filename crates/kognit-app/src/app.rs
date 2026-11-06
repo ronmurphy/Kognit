@@ -795,15 +795,55 @@ impl KognitApp {
                     ui.close();
                 }
                 ui.separator();
-                ui.label(egui::RichText::new("Theme").weak().small());
-                let mut pref = ctx.options(|o| o.theme_preference);
-                let before = pref;
-                ui.radio_value(&mut pref, egui::ThemePreference::System, "Follow system");
-                ui.radio_value(&mut pref, egui::ThemePreference::Dark, "Dark");
-                ui.radio_value(&mut pref, egui::ThemePreference::Light, "Light");
-                if pref != before {
-                    ctx.set_theme(pref);
-                }
+                ui.menu_button("Theme", |ui| {
+                    ui.label(egui::RichText::new("Mode").weak().small());
+                    let mut pref = ctx.options(|o| o.theme_preference);
+                    let before = pref;
+                    ui.radio_value(&mut pref, egui::ThemePreference::System, "Follow system");
+                    ui.radio_value(&mut pref, egui::ThemePreference::Dark, "Dark");
+                    ui.radio_value(&mut pref, egui::ThemePreference::Light, "Light");
+                    if pref != before {
+                        ctx.set_theme(pref);
+                    }
+                    ui.separator();
+                    ui.label(egui::RichText::new("Palette").weak().small());
+                    // Built-in, the shipped palettes, and the user's / the
+                    // project's theme.toml when those files exist.
+                    use crate::theme::Choice;
+                    let mut choice = Choice::from_setting(&self.settings.theme_palette);
+                    let before = choice.clone();
+                    ui.radio_value(&mut choice, Choice::Builtin, "Kognit (built-in)");
+                    for (name, _) in crate::theme::SHIPPED {
+                        ui.radio_value(&mut choice, Choice::Shipped((*name).to_owned()), *name);
+                    }
+                    let user_file = crate::theme::user_theme_path().filter(|p| p.is_file());
+                    let project_file = self
+                        .files
+                        .root()
+                        .map(crate::theme::workspace_theme_path)
+                        .filter(|p| p.is_file());
+                    if user_file.is_some() || project_file.is_some() {
+                        ui.separator();
+                    }
+                    if let Some(p) = &user_file {
+                        ui.radio_value(&mut choice, Choice::User, "theme.toml (user)")
+                            .on_hover_text(p.display().to_string());
+                    }
+                    if let Some(p) = &project_file {
+                        ui.radio_value(&mut choice, Choice::Project, "theme.toml (project)")
+                            .on_hover_text(p.display().to_string());
+                    }
+                    if user_file.is_some() || project_file.is_some() {
+                        ui.radio_value(&mut choice, Choice::Auto, "Automatic")
+                            .on_hover_text("Project file, else user file, else built-in");
+                    }
+                    if choice != before {
+                        self.settings.theme_palette = choice.to_setting();
+                        if let Err(e) = self.settings.save() {
+                            tracing::warn!("could not save settings: {e}");
+                        }
+                    }
+                });
             });
         });
     }
@@ -1892,6 +1932,9 @@ impl eframe::App for KognitApp {
         let ctx = &ctx;
         {
             let root = self.files.root().map(PathBuf::from);
+            crate::theme::set_choice(crate::theme::Choice::from_setting(
+                &self.settings.theme_palette,
+            ));
             crate::theme::apply(ctx, root.as_deref());
         }
         // A preview tab the user started typing in is theirs now.

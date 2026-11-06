@@ -87,15 +87,19 @@ layer can be understood on its own.
 
 ### Themes
 
-Kognit ships a dark and a light theme (View ▸ Theme). Both are data: Settings
-▸ Theme file ▸ **Create theme.toml** writes the built-in colours to
-`~/.config/kognit/theme.toml`, and anything you change there applies the
-moment you save, no restart. A `[dark]` and a `[light]` table, twelve
+**View ▸ Theme** has two parts. *Mode* is dark, light or follow the system.
+*Palette* is the colour set: Kognit's own, or Nord, Catppuccin, Gruvbox and
+Tokyo Night, which ship as plain files under `assets/themes/` (each with a
+dark and a light side). Themes are data: Settings ▸ Theme file ▸ **Create
+theme.toml** writes the built-in colours to `~/.config/kognit/theme.toml`,
+it then appears in the Palette list, and anything you change in it applies
+the moment you save, no restart. A `[dark]` and a `[light]` table, twelve
 `#rrggbb` keys, all optional, so a file can change only the accent. A
-project can carry its own at `.kognit/theme.toml`, which wins over the user
-file, and that is also a file Kognit's Claude can write: ask it for "a Nord
-theme" and accept the review. In debug builds a contrast check warns when a
-theme makes text or hover states hard to see.
+project can carry its own at `.kognit/theme.toml`, which also shows up in
+the menu and wins in "Automatic", and that is a file Kognit's Claude can
+write: ask it for a theme and accept the review. In debug builds a contrast
+check warns when a theme makes text or hover states hard to see; the
+shipped palettes are tested against it.
 
 ### Command palette
 

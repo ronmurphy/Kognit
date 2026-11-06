@@ -20,7 +20,13 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 - A contrast check (WCAG luminance ratios) warns in debug builds when a
   theme makes text, hover or active states hard to see; the built-ins
   are tested to pass.
-- Files: `crates/kognit-app/src/{theme,app}.rs`, `docs/AGENT-GUIDE.md`.
+- View ▸ Theme is a submenu: *Mode* (system / dark / light) and *Palette*
+  (Kognit built-in; Nord, Catppuccin, Gruvbox and Tokyo Night, shipped as
+  `assets/themes/*.toml` and tested against the contrast check; plus
+  `theme.toml (user)` / `theme.toml (project)` when those files exist, and
+  Automatic). The choice is saved as `theme_palette`.
+- Files: `crates/kognit-app/src/{theme,app,config}.rs`, `assets/themes/`,
+  `docs/AGENT-GUIDE.md`.
 
 ### UI overhaul phase 3b: command palette - commits 1122cb3, 4c142a5
 - Ctrl+P opens a palette under the title bar that fuzzy-matches workspace

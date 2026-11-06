@@ -438,7 +438,10 @@ moves on X11 and Wayland.
 
 ## Theme
 
-Palettes can come from a file: `.kognit/theme.toml` in the workspace, else
+Which palette is in use is a `Choice` (Settings `theme_palette`): built-in,
+one of the `SHIPPED` palettes compiled in from `assets/themes/*.toml`, the
+user file, the project file, or Auto. With Auto, palettes come from a file:
+`.kognit/theme.toml` in the workspace, else
 `~/.config/kognit/theme.toml`, parsed into `ThemeFile { dark, light }` of
 optional `#rrggbb` strings and laid over the built-in palette
 (`with_overrides`), so a file may set one key. `poll_theme_files` stats the

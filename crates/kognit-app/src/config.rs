@@ -47,6 +47,14 @@ pub struct Settings {
     /// of the system one. Needs a restart to take effect fully.
     #[serde(default = "default_true")]
     pub custom_title_bar: bool,
+    /// Which palette: "auto" (project file, else user file, else built-in),
+    /// "builtin", "user", "project", or a shipped palette's name.
+    #[serde(default = "default_palette")]
+    pub theme_palette: String,
+}
+
+fn default_palette() -> String {
+    "auto".to_owned()
 }
 
 fn default_true() -> bool {
@@ -74,6 +82,7 @@ impl Default for Settings {
             active_file: None,
             open_list_collapsed: false,
             custom_title_bar: true,
+            theme_palette: "auto".to_owned(),
         }
     }
 }

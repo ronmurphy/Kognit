@@ -185,9 +185,62 @@ pub struct ThemeFile {
     pub light: PaletteSpec,
 }
 
+/// Palettes that ship with Kognit, as theme files under `assets/themes/`.
+/// `(name shown in the menu, file text)`.
+pub const SHIPPED: &[(&str, &str)] = &[
+    ("Nord", include_str!("../../../assets/themes/nord.toml")),
+    (
+        "Catppuccin",
+        include_str!("../../../assets/themes/catppuccin.toml"),
+    ),
+    (
+        "Gruvbox",
+        include_str!("../../../assets/themes/gruvbox.toml"),
+    ),
+    (
+        "Tokyo Night",
+        include_str!("../../../assets/themes/tokyo-night.toml"),
+    ),
+];
+
+/// Which palette the user asked for (Settings `theme_palette`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Choice {
+    /// The project file if there is one, else the user file, else built-in.
+    Auto,
+    Builtin,
+    User,
+    Project,
+    /// One of `SHIPPED`, by name.
+    Shipped(String),
+}
+
+impl Choice {
+    pub fn from_setting(s: &str) -> Self {
+        match s {
+            "auto" | "" => Self::Auto,
+            "builtin" => Self::Builtin,
+            "user" => Self::User,
+            "project" => Self::Project,
+            other => Self::Shipped(other.to_owned()),
+        }
+    }
+
+    pub fn to_setting(&self) -> String {
+        match self {
+            Self::Auto => "auto".into(),
+            Self::Builtin => "builtin".into(),
+            Self::User => "user".into(),
+            Self::Project => "project".into(),
+            Self::Shipped(n) => n.clone(),
+        }
+    }
+}
+
 /// What is loaded right now, and from where.
 #[derive(Default)]
 struct Store {
+    choice: Option<Choice>,
     file: Option<ThemeFile>,
     /// Which file it came from (for the Settings window).
     source: Option<PathBuf>,
@@ -217,6 +270,16 @@ pub fn workspace_theme_path(root: &Path) -> PathBuf {
 /// Where the loaded theme came from, if a file is in use.
 pub fn theme_source() -> Option<PathBuf> {
     store().lock().expect("theme store").source.clone()
+}
+
+/// Tell the theme which palette to use. Takes effect on the next frame.
+pub fn set_choice(choice: Choice) {
+    let mut store = store().lock().expect("theme store");
+    if store.choice.as_ref() != Some(&choice) {
+        store.choice = Some(choice);
+        store.watched.clear(); // force a reload on the next poll
+        store.last_check = None;
+    }
 }
 
 /// Write the built-in palettes as a theme file the user can edit. Does not
@@ -311,13 +374,44 @@ fn poll_theme_files(workspace: Option<&Path>) -> bool {
         return false;
     }
     store.last_check = Some(Instant::now());
-    // Project file first: it wins when both exist.
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(root) = workspace {
-        candidates.push(workspace_theme_path(root));
+    let choice = store.choice.clone().unwrap_or(Choice::Auto);
+    // A shipped palette needs no files.
+    if let Choice::Shipped(name) = &choice {
+        let parsed = SHIPPED
+            .iter()
+            .find(|(n, _)| n == name)
+            .and_then(|(_, text)| parse_theme(text).ok());
+        let changed = parsed != store.file || store.source.is_some();
+        if changed {
+            store.file = parsed;
+            store.source = None;
+            store.watched.clear();
+            store.generation += 1;
+        }
+        return changed;
     }
-    if let Some(p) = user_theme_path() {
-        candidates.push(p);
+    if choice == Choice::Builtin {
+        let changed = store.file.is_some();
+        store.file = None;
+        store.source = None;
+        store.watched.clear();
+        if changed {
+            store.generation += 1;
+        }
+        return changed;
+    }
+    // Project file first: it wins when both exist (Auto), or just the one
+    // the user picked.
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if matches!(choice, Choice::Auto | Choice::Project) {
+        if let Some(root) = workspace {
+            candidates.push(workspace_theme_path(root));
+        }
+    }
+    if matches!(choice, Choice::Auto | Choice::User) {
+        if let Some(p) = user_theme_path() {
+            candidates.push(p);
+        }
     }
     let watched: Vec<(PathBuf, Option<SystemTime>)> = candidates
         .iter()
@@ -577,6 +671,22 @@ mod tests {
             Palette::light()
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shipped_palettes_parse_and_pass_the_contrast_check() {
+        for (name, text) in SHIPPED {
+            let file = parse_theme(text).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let dark = Palette::dark().with_overrides(&file.dark);
+            let light = Palette::light().with_overrides(&file.light);
+            assert_eq!(check_contrast(name, &dark), Vec::<String>::new());
+            assert_eq!(
+                check_contrast(&format!("{name} light"), &light),
+                Vec::<String>::new()
+            );
+        }
+        assert_eq!(Choice::from_setting("Nord"), Choice::Shipped("Nord".into()));
+        assert_eq!(Choice::from_setting("").to_setting(), "auto");
     }
 
     #[test]
