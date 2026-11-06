@@ -24,6 +24,13 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
   layer that egui never hit-tested because its area was empty. The label
   is now non-selectable and the strips are registered on the root ui at
   the end of the frame.
+- Second KDE test: the right edge worked once, then the cursor and hover
+  died until the next click. When the window manager runs a resize or
+  move, the mouse release never reaches egui, which then believes a
+  button is held and reports nothing as hovered. Kognit now resets egui's
+  pointer state right after handing off a drag or resize, and judges the
+  strips by pointer containment rather than hover. The border is 8px and
+  corners 20px. Border diagnostics stay available at `RUST_LOG=kognit=debug`.
 - Files: `crates/kognit-app/src/{app,config,main}.rs`.
 
 ### Preview tabs, pruning, and a foldable, resizable Open section - commits 73e407b, a4c6e87

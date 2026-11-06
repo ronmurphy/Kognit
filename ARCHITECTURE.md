@@ -427,7 +427,11 @@ drag and toggles `Maximized` on double click; the menus, the title and the
 three window buttons are placed by explicit rectangles. `resize_edges`
 adds eight invisible drag strips along the window border in the foreground
 layer, each sending `BeginResize(direction)` and setting the matching
-cursor; they are skipped when maximised. The system title bar can be
+cursor; they are skipped when maximised. Because the window manager takes
+the pointer during a move or resize and the button release never comes
+back to egui, `release_pointer` resets egui's pointer state after each
+hand-off, and the strips use `contains_pointer` (true even while egui
+thinks a drag is on) rather than `hovered`. The system title bar can be
 restored from Settings, which sends `Decorations(true)` live and is read
 in `main.rs` before the window is built. egui 0.37 and winit implement the
 moves on X11 and Wayland.
