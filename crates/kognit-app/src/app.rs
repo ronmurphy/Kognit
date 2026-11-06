@@ -424,6 +424,19 @@ impl KognitApp {
                             self.request_close_tab(i);
                             ui.close();
                         }
+                        if ui.button("Close Other Files").clicked() {
+                            let i = self.editor.active_index();
+                            let n = self.editor.close_others(i);
+                            self.status = format!("Closed {n} file(s)");
+                            self.save_session();
+                            ui.close();
+                        }
+                        if ui.button("Close Saved Files").clicked() {
+                            let n = self.editor.close_saved();
+                            self.status = format!("Closed {n} saved file(s)");
+                            self.save_session();
+                            ui.close();
+                        }
                         ui.separator();
                         if ui.button("Settings…").clicked() {
                             self.show_settings = true;
@@ -1311,67 +1324,151 @@ impl KognitApp {
         }
     }
 
-    /// The side bar's "Open" list: one row per tab.
+    /// Show `path` as a preview tab (single click in the tree).
+    fn open_preview_file(&mut self, path: PathBuf) {
+        let path = std::fs::canonicalize(&path).unwrap_or(path);
+        if let Err(e) = self.editor.open_preview(&path) {
+            self.status = e;
+        }
+    }
+
+    /// The side bar's "Open" section: a title that folds it, and one row per
+    /// tab in a scroll area whose height the user can drag.
+    fn open_section(&mut self, ui: &mut egui::Ui, p: &crate::theme::Palette) {
+        let n = self.editor.panes().count();
+        let collapsed = self.settings.open_list_collapsed;
+        let title = |ui: &mut egui::Ui, collapsed: bool| -> bool {
+            let chevron = if collapsed { "▸" } else { "▾" };
+            let text = egui::RichText::new(format!("{chevron} OPEN ({n})"))
+                .small()
+                .strong()
+                .color(p.muted);
+            ui.add(egui::Label::new(text).sense(egui::Sense::click()))
+                .on_hover_text("Fold or unfold the open files")
+                .clicked()
+        };
+        if collapsed {
+            if title(ui, true) {
+                self.settings.open_list_collapsed = false;
+                let _ = self.settings.save();
+            }
+            return;
+        }
+        // A top panel inside the side bar: it takes a draggable share of the
+        // height and the folder tree gets the rest.
+        let max = (ui.available_height() * 0.6).max(80.0);
+        let toggled = egui::Panel::top("open_section")
+            .resizable(true)
+            .default_size(160.0)
+            .min_size(48.0)
+            .max_size(max)
+            .frame(egui::Frame::NONE)
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                let clicked = title(ui, false);
+                egui::ScrollArea::vertical()
+                    .id_salt("open_rows")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.open_list(ui, p));
+                clicked
+            })
+            .inner;
+        if toggled {
+            self.settings.open_list_collapsed = true;
+            let _ = self.settings.save();
+        }
+    }
+
+    /// One row per tab. Preview tabs are italic; double-click pins one;
+    /// the right-click menu prunes.
     fn open_list(&mut self, ui: &mut egui::Ui, p: &crate::theme::Palette) {
         let mut switch: Option<usize> = None;
         let mut close: Option<usize> = None;
+        let mut pin: Option<usize> = None;
+        let mut close_others: Option<usize> = None;
+        let mut close_saved = false;
         let active = self.editor.active_index();
-        let rows: Vec<(String, bool)> = self
+        let rows: Vec<(String, bool, bool)> = self
             .editor
             .panes()
-            .map(|pane| (pane.doc.title(), pane.doc.is_dirty()))
+            .map(|pane| (pane.doc.title(), pane.doc.is_dirty(), pane.preview))
             .collect();
-        for (i, (title, dirty)) in rows.into_iter().enumerate() {
+        for (i, (title, dirty, preview)) in rows.into_iter().enumerate() {
             let is_active = i == active;
-            let row = ui
-                .horizontal(|ui| {
-                    // The active row gets a 2px accent bar on its left edge.
-                    let (bar, _) =
-                        ui.allocate_exact_size(egui::Vec2::new(2.0, 20.0), egui::Sense::hover());
-                    if is_active {
-                        ui.painter().rect_filled(bar, 0.0, p.accent);
+            ui.horizontal(|ui| {
+                // The active row gets a 2px accent bar on its left edge.
+                let (bar, _) =
+                    ui.allocate_exact_size(egui::Vec2::new(2.0, 20.0), egui::Sense::hover());
+                if is_active {
+                    ui.painter().rect_filled(bar, 0.0, p.accent);
+                }
+                let label = if dirty { format!("{title} ●") } else { title };
+                let mut text =
+                    egui::RichText::new(label).color(if is_active { p.text } else { p.muted });
+                if preview {
+                    text = text.italics();
+                }
+                let r = ui.selectable_label(is_active, text);
+                if r.double_clicked() {
+                    pin = Some(i);
+                } else if r.clicked() {
+                    switch = Some(i);
+                }
+                if r.middle_clicked() {
+                    close = Some(i);
+                }
+                r.context_menu(|ui| {
+                    if preview && ui.button("Keep open").clicked() {
+                        pin = Some(i);
+                        ui.close();
                     }
-                    let label = if dirty { format!("{title} ●") } else { title };
-                    let text = if is_active {
-                        egui::RichText::new(label).color(p.text)
-                    } else {
-                        egui::RichText::new(label).color(p.muted)
-                    };
-                    let r = ui.selectable_label(is_active, text);
-                    if r.clicked() {
-                        switch = Some(i);
+                    if ui.button("Close").clicked() {
+                        close = Some(i);
+                        ui.close();
                     }
-                    if r.middle_clicked() {
+                    if ui.button("Close others").clicked() {
+                        close_others = Some(i);
+                        ui.close();
+                    }
+                    if ui.button("Close saved").clicked() {
+                        close_saved = true;
+                        ui.close();
+                    }
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new("×").color(p.muted)).frame(false),
+                        )
+                        .on_hover_text("Close (Ctrl+W)")
+                        .clicked()
+                    {
                         close = Some(i);
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(egui::RichText::new("×").color(p.muted))
-                                    .frame(false),
-                            )
-                            .on_hover_text("Close (Ctrl+W)")
-                            .clicked()
-                        {
-                            close = Some(i);
-                        }
-                    });
-                })
-                .response;
-            if is_active {
-                ui.painter().rect_filled(
-                    row.rect.expand2(egui::Vec2::new(0.0, 1.0)),
-                    2.0,
-                    p.raised.gamma_multiply(0.0), // no fill: the bar is enough
-                );
-            }
+                });
+            });
         }
         if let Some(i) = switch {
             self.editor.set_active(i);
             self.save_session();
         }
+        if let Some(i) = pin {
+            self.editor.set_active(i);
+            self.editor.pin(i);
+            self.save_session();
+        }
         if let Some(i) = close {
             self.request_close_tab(i);
+        }
+        if let Some(i) = close_others {
+            let n = self.editor.close_others(i);
+            self.status = format!("Closed {n} file(s)");
+            self.save_session();
+        }
+        if close_saved {
+            let n = self.editor.close_saved();
+            self.status = format!("Closed {n} saved file(s)");
+            self.save_session();
         }
     }
 }
@@ -1381,12 +1478,15 @@ impl eframe::App for KognitApp {
     /// conversation is never lost to a quit.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.chat.save_now();
+        self.save_session();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
         crate::theme::apply(ctx);
+        // A preview tab the user started typing in is theirs now.
+        self.editor.pin_if_touched();
         // 1. Absorb anything the background agent produced since last frame.
         self.poll_models();
         self.chat.set_auto_approve(self.settings.auto_approve_tools);
@@ -1489,12 +1589,15 @@ impl eframe::App for KognitApp {
                     ui.weak(name).on_hover_text(root.display().to_string());
                 }
                 ui.add_space(4.0);
-                crate::theme::pane_title(ui, &p, "Open");
-                self.open_list(ui, &p);
+                self.open_section(ui, &p);
                 ui.add_space(8.0);
                 crate::theme::pane_title(ui, &p, "Folder");
-                if let Some(path) = self.files.ui(ui) {
-                    self.request_open_file(path);
+                if let Some((path, pinned)) = self.files.ui(ui) {
+                    if pinned {
+                        self.request_open_file(path);
+                    } else {
+                        self.open_preview_file(path);
+                    }
                 }
             });
 

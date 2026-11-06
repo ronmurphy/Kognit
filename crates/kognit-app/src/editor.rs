@@ -52,6 +52,10 @@ pub struct GotoState {
 pub struct EditorPane {
     /// Which tab this is, for widget ids.
     uid: u64,
+    /// A preview tab shows a file the user single-clicked to look at. The
+    /// next single-clicked file replaces it instead of adding a tab. Editing,
+    /// saving or double-clicking pins it (clears this flag).
+    pub preview: bool,
     pub doc: Document,
     /// Mirror of `doc.text()` that egui's TextEdit can mutate directly.
     /// After each frame we push changes back into `doc`.
@@ -76,6 +80,7 @@ impl EditorPane {
     pub fn new() -> Self {
         Self {
             uid: NEXT_PANE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            preview: false,
             doc: Document::new(),
             text: String::new(),
             mode: ViewMode::Edit,

@@ -132,6 +132,15 @@ document: name, dirty dot, close `×` on hover, the active row in `raised`
 with an `accent` bar on its left edge. Middle-click closes. Ctrl+Tab /
 Ctrl+Shift+Tab cycle, Ctrl+W closes, Ctrl+1..9 jump.
 
+Two things keep the list from eating the side bar. **Preview tabs**: a
+single click in the tree opens into one reusable preview slot (italic);
+the next single click replaces it; double-click, middle-click, editing,
+saving, a review or the agent asking for the file pins it. Plus **Close
+others** / **Close saved** in the row menu and File menu. **Bounded
+section**: the Open rows scroll inside a resizable top panel (default
+160px, at most 60% of the side bar) and the title folds the section to
+"OPEN (n)". Previews are not restored on restart.
+
 **Header line**: one row above the text in `raised`. Left: file name, dirty
 dot, git branch. Right: `Ln 12, Col 4`, language, the Preview toggle for
 Markdown, Save when dirty, and the AI indicator ("Claude is editing" in

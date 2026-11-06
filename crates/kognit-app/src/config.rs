@@ -40,6 +40,9 @@ pub struct Settings {
     /// Which of them was active.
     #[serde(default)]
     pub active_file: Option<PathBuf>,
+    /// The side bar's Open section folded to its title.
+    #[serde(default)]
+    pub open_list_collapsed: bool,
 }
 
 impl Default for Settings {
@@ -61,6 +64,7 @@ impl Default for Settings {
             last_workspace: None,
             open_files: Vec::new(),
             active_file: None,
+            open_list_collapsed: false,
         }
     }
 }

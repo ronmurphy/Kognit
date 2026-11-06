@@ -411,8 +411,11 @@ the user edits a background tab that the agent also changed, the review's
 rather than clobbering either side.
 
 The side bar's Open list and the editor's header line draw from `Tabs`
-(see `docs/UI-DESIGN.md`). Open files and the active one are saved in
-settings and restored with the workspace.
+(see `docs/UI-DESIGN.md`). A pane has a `preview` flag: `open_preview`
+reuses the one preview tab for a single-clicked file, and `open` (used by
+reviews, the agent and double clicks) pins. `pin_if_touched` runs each
+frame so typing in a preview keeps it. Open files and the active one are
+saved in settings and restored with the workspace; previews are not.
 
 ## Theme
 

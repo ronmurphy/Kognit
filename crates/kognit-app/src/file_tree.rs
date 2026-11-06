@@ -61,8 +61,9 @@ impl FileTree {
         }
     }
 
-    /// Draw the tree. Returns the file the user clicked, if any.
-    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<PathBuf> {
+    /// Draw the tree. Returns the file the user clicked and whether they
+    /// asked for a real tab (double or middle click) rather than a preview.
+    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<(PathBuf, bool)> {
         let Some(tree) = &self.tree else {
             ui.weak("No folder open.\nFile ▸ Open Folder…");
             return None;
@@ -81,7 +82,7 @@ impl FileTree {
     }
 }
 
-fn show_node(ui: &mut egui::Ui, node: &Node, clicked: &mut Option<PathBuf>) {
+fn show_node(ui: &mut egui::Ui, node: &Node, clicked: &mut Option<(PathBuf, bool)>) {
     match &node.children {
         Some(children) => {
             // `id_salt` keeps two folders with the same name from sharing
@@ -95,11 +96,11 @@ fn show_node(ui: &mut egui::Ui, node: &Node, clicked: &mut Option<PathBuf>) {
                 });
         }
         None => {
-            if ui
-                .selectable_label(false, format!("🗋 {}", node.name))
-                .clicked()
-            {
-                *clicked = Some(node.path.clone());
+            let r = ui.selectable_label(false, format!("🗋 {}", node.name));
+            if r.double_clicked() || r.middle_clicked() {
+                *clicked = Some((node.path.clone(), true));
+            } else if r.clicked() {
+                *clicked = Some((node.path.clone(), false));
             }
         }
     }

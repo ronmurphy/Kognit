@@ -15,8 +15,13 @@ layer can be understood on its own.
 - Several files open at once. Open documents are listed at the top of the
   side bar (a vertical tab list, with a dot for unsaved changes); the header
   line above the text shows the file, the git branch, and the cursor
-  position. Ctrl+N new, Ctrl+W close, Ctrl+Tab cycles, Ctrl+1..9 jumps.
-  Open files come back with the folder next time.
+  position. A single click in the tree opens a file as a *preview* (shown
+  in italics) that the next single click replaces, so looking around does
+  not pile up tabs; double-click, middle-click, editing or saving keeps it.
+  The Open section scrolls, its height can be dragged, and clicking its
+  title folds it. Right-click a row for Close others / Close saved.
+  Ctrl+N new, Ctrl+W close, Ctrl+Tab cycles, Ctrl+1..9 jumps. Open files
+  come back with the folder next time.
 - Preview Markdown, including images referenced relative to the file.
 - Chat with Claude about the open document. Replies stream in as they are written.
 - Let Claude edit the document through tools (`read_document`, `edit_document`,
