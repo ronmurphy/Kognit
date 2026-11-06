@@ -18,6 +18,12 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
   Wayland.
 - Settings ▸ Window ▸ "Use the system title bar" restores decorations at
   once and is remembered (read in `main.rs` before the window is built).
+- Fixed after the first KDE test: the centre title was a selectable label,
+  which took the drag for text selection, so only the gap right of the
+  View menu moved the window; and the resize strips lived in a foreground
+  layer that egui never hit-tested because its area was empty. The label
+  is now non-selectable and the strips are registered on the root ui at
+  the end of the frame.
 - Files: `crates/kognit-app/src/{app,config,main}.rs`.
 
 ### Preview tabs, pruning, and a foldable, resizable Open section - commits 73e407b, a4c6e87
