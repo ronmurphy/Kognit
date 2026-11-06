@@ -9,7 +9,19 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-06
 
-### Partial output survives a command timeout - commit: pending
+### Debug logging: run_command log_name/log_level and read_log - commit: pending
+- `run_command` takes `log_name`: the complete output is written to
+  `.kognit/logs/<name>.log` as it arrives, each line prefixed with the
+  seconds since the program started, with a header (command, cwd, start
+  time, env) and a footer (exit code / timed out). Written during the run,
+  so a hung program still leaves a full log. `log_level` sets `RUST_LOG` so
+  Rust programs print their debug lines. The approval card shows both.
+- New `read_log(name, filter, last, context)`: tail, or case-insensitive
+  regex search with surrounding lines and `>` markers; no name lists the
+  logs. No approval needed (reads only `.kognit/logs/`).
+- Files: `crates/kognit-app/src/{shell,workspace,doc_tools,chat}.rs`.
+
+### Partial output survives a command timeout - commits 467d531, 42b2213
 - `run_shell` reads a command's output as it arrives instead of all at
   once when the command ends, so a command killed at the timeout returns
   what it printed first, then "(killed after Ns)". A command that exits but

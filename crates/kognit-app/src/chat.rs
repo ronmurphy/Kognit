@@ -1466,7 +1466,9 @@ fn system_prompt(agent: &AgentContext) -> String {
          changing the active document. get_selection returns what the user has \
          highlighted and insert_at_cursor adds text at their cursor; use them \
          when the user says 'this' or 'here'. run_command runs a shell command \
-         after the user approves it; get_diagnostics compile-checks the project \
+         after the user approves it (with log_name it also saves a timestamped \
+         log that read_log can search, for debugging programs); get_diagnostics \
+         compile-checks the project \
          (call it after code changes in a Cargo or TypeScript project); run_tests \
          runs the Cargo tests after approval and lists each failing test with its \
          assertion (pass a filter to rerun one); ask_user \
@@ -1540,6 +1542,13 @@ fn summarize_tool_input(name: &str, input: &serde_json::Value) -> String {
         ),
         "delete_file" | "git_diff" | "git_log" => input["path"].as_str().unwrap_or("").to_owned(),
         "git_commit" => truncate(input["message"].as_str().unwrap_or(""), 60),
+        "read_log" => format!(
+            "{} {}",
+            input["name"].as_str().unwrap_or("(list)"),
+            input["filter"].as_str().unwrap_or("")
+        )
+        .trim()
+        .to_owned(),
         "insert_at_cursor" => {
             let n = input["text"]
                 .as_str()

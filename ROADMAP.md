@@ -97,11 +97,11 @@ the same rules:
   at the timeout). Still to do: presets; long-running commands in the
   background with output read later (`start_command` /
   `read_command_output`), which both test models asked for.
-- **Debug log capture.** Run the user's program with its stderr and a log
-  file captured, and a `read_log(filter, last_n)` tool to query it
-  (`RUST_LOG` set for `tracing` programs). This is the loop the AI actually
-  runs when debugging: add a print, run, read, remove. High value, modest
-  size: a runner plus a reader.
+- ~~**Debug log capture.**~~ done: `run_command` with `log_name` saves the
+  full output with a timestamp per line to `.kognit/logs/`, `log_level`
+  sets `RUST_LOG`, and `read_log` tails or regex-searches it with context.
+  Next: `log_name` on `run_tests` too; a `DEBUG=*` / `NODE_DEBUG` option for
+  Node programs; a log tab in the terminal panel that follows the file.
 - **Hex viewer** for binary files (fonts, images, corrupt files) in the
   editor pane. Small; occasional use; not a tool the AI needs often.
 - **Real debugger** (breakpoints, variables) by driving gdb/lldb through the

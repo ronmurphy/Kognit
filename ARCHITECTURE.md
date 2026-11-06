@@ -129,7 +129,8 @@ the trait in `doc_tools.rs` as `WorkspaceTools`, which exposes these tools:
 | `open_file` | workspace | make another file (or `untitled`) the active snapshot |
 | `get_selection` | editor | what the user highlighted, with line numbers |
 | `insert_at_cursor` | editor snapshot | add text at the user's cursor |
-| `run_command` | shell | `sh -c` in the workspace root; **approval required**; pending edits are flushed to disk first |
+| `run_command` | shell | `sh -c` in the workspace root; **approval required**; pending edits are flushed to disk first; `log_name` saves a timestamped log, `log_level` sets `RUST_LOG` |
+| `read_log` | `.kognit/logs/` | tail or regex-search a saved log with context; lists logs without a name |
 | `get_diagnostics` | shell | `cargo check` / `tsc` parsed to file:line; optional `package` (`-p`); **approval required**; same flush |
 | `run_tests` | shell | `cargo test --workspace --no-fail-fast [-- filter]` parsed to counts plus each failing test's name, location and assertion; raw log tail if nothing parsed; **approval required**; same flush |
 | `ask_user` | user | pause with a question and optional answers |
@@ -173,7 +174,11 @@ variables whose names contain none of KEY/TOKEN/SECRET/PASSWORD/ANTHROPIC
 are copied back, output streamed into a buffer as it arrives so a timeout
 that kills the child still returns what it printed, a two-second drain cap
 so a background process the command left behind cannot hold the pipe open
-forever, and head+tail truncation of long output. `get_diagnostics` is `run_shell` plus two regexes for the
+forever, and head+tail truncation of long output. `run_shell_with` adds an
+environment and a `LogSink`: every complete output line is written to the
+log file as it arrives with a `[+seconds]` prefix (header: command, cwd,
+start time, env; footer: how it ended), so the file is useful even when the
+program never finishes. `get_diagnostics` is `run_shell` plus two regexes for the
 cargo short format and tsc's `file(line,col)` format.
 
 `run_tests` uses `run_shell_full`, which skips the truncation: a failing test

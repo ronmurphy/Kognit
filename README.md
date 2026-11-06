@@ -21,6 +21,12 @@ layer can be understood on its own.
 - Select text and ask about it: the selection goes along with your message
   (toggle under the chat box), and Claude can also ask for it with
   `get_selection` or add text at your cursor with `insert_at_cursor`.
+- Debug logging for whatever you are building: ask Claude to run your
+  program with a log name and it saves the complete output, a timestamp on
+  every line, under `.kognit/logs/`, even if the program hangs and has to be
+  killed. `read_log` then tails or searches it (regex, with context), so
+  the add-a-print, run, read loop stays inside the chat. A log level turns
+  on a Rust program's `tracing`/`log` output (`RUST_LOG`).
 - Let Claude run commands, check the build and run the tests. `run_command`,
   `get_diagnostics` (cargo check or tsc, parsed into file:line errors) and
   `run_tests` (cargo test, summarised as pass/fail counts plus each failing

@@ -25,11 +25,11 @@ use crate::shell::{
     cargo_test_command, detect_checker, detect_test_runner, parse_cargo_test, parse_diagnostics,
     run_shell, run_shell_full, shell_quote, tail_lines, truncate_middle, CommandResult, TestReport,
 };
-use crate::shell::{is_secret_name, valid_package_name};
+use crate::shell::{is_secret_name, run_shell_with, valid_package_name};
 
 use crate::workspace::{
-    append_memory, display_rel, list_files, load_memory, read_text_file, remove_memory,
-    resolve_path, search_files, write_file, MEMORY_FILE,
+    append_memory, display_rel, list_files, list_logs, load_memory, log_path, read_text_file,
+    remove_memory, resolve_path, search_files, valid_log_name, write_file, LOGS_DIR, MEMORY_FILE,
 };
 
 /// `None` means the untitled buffer.
@@ -122,6 +122,9 @@ const MAX_GIT_LOG: u64 = 50;
 const DEFAULT_COMMAND_TIMEOUT: u64 = 120;
 const MAX_COMMAND_TIMEOUT: u64 = 600;
 const MAX_DIAGNOSTICS: usize = 60;
+/// `read_log` defaults and cap.
+const DEFAULT_LOG_LINES: u64 = 100;
+const MAX_LOG_LINES: u64 = 500;
 /// `run_tests` limits, so a run where everything fails stays readable.
 const MAX_TEST_FAILURES: usize = 30;
 const MAX_FAILURE_LINES: usize = 15;
@@ -720,19 +723,212 @@ impl WorkspaceTools {
             .unwrap_or(DEFAULT_COMMAND_TIMEOUT)
             .clamp(1, MAX_COMMAND_TIMEOUT);
 
-        let note = match self.approve_command("Run command", &command).await {
+        // Debug logging: save the full, timestamped output under
+        // `.kognit/logs/<log_name>.log`, and set RUST_LOG so Rust programs
+        // that use `tracing` / `log` actually print their debug lines.
+        let log_name = input
+            .get("log_name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned);
+        if let Some(n) = &log_name {
+            if !valid_log_name(n) {
+                return ToolOutcome::Err(format!(
+                    "`{n}` is not a valid log name (letters, digits, . - _ only; no folders)"
+                ));
+            }
+        }
+        let log_level = input
+            .get("log_level")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned);
+        if let Some(l) = &log_level {
+            // A RUST_LOG filter: `debug`, `info`, `myapp=trace,hyper=warn`...
+            if !l
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, ',' | '=' | '_' | ':' | '-'))
+            {
+                return ToolOutcome::Err(format!(
+                    "`{l}` is not a valid log_level (like `debug` or `myapp=trace,warn`)"
+                ));
+            }
+        }
+        let log_file = match &log_name {
+            Some(n) => match log_path(&root, n) {
+                Ok(p) => Some(p),
+                Err(e) => return ToolOutcome::Err(e),
+            },
+            None => None,
+        };
+        let extra_env: Vec<(String, String)> = log_level
+            .iter()
+            .map(|l| ("RUST_LOG".to_owned(), l.clone()))
+            .collect();
+
+        // The card shows exactly what will run, environment included.
+        let mut shown = String::new();
+        for (k, v) in &extra_env {
+            shown.push_str(&format!("{k}={v} "));
+        }
+        shown.push_str(&command);
+        if let Some(p) = &log_file {
+            shown.push_str(&format!(
+                "\n\nFull output logged to {}",
+                display_rel(&root, p)
+            ));
+        }
+        let note = match self.approve_command("Run command", &shown).await {
             Ok(n) => n,
             Err(e) => return ToolOutcome::Err(e),
         };
         self.fs_events.push(FsEvent::CommandRan);
-        match run_shell(&root, &command, Duration::from_secs(secs)).await {
+        match run_shell_with(
+            &root,
+            &command,
+            Duration::from_secs(secs),
+            &extra_env,
+            log_file.as_deref(),
+        )
+        .await
+        {
             Ok(r) => {
                 let status = r.status();
-                self.log_output(format!("$ {command}\n{}\n[{status}]\n\n", r.output));
-                ToolOutcome::Ok(format!("{note}$ {command}\n[{status}]\n{}", r.output))
+                let output = truncate_middle(&r.output);
+                self.log_output(format!("$ {command}\n{output}\n[{status}]\n\n"));
+                let saved = match (&log_name, &log_file) {
+                    (Some(n), Some(p)) => format!(
+                        "\nFull output ({} lines, timestamped) saved as log `{n}` ({}). \
+                         Query it with read_log.",
+                        r.output.lines().count(),
+                        display_rel(&root, p)
+                    ),
+                    _ => String::new(),
+                };
+                ToolOutcome::Ok(format!("{note}$ {command}\n[{status}]\n{output}{saved}"))
             }
             Err(e) => ToolOutcome::Err(e),
         }
+    }
+
+    /// Query a log saved by `run_command`'s `log_name`: the last N lines,
+    /// or the lines matching a regex with some context, each with its
+    /// `[+seconds]` stamp and line number. Without a name, lists the logs.
+    fn read_log(&self, input: &Value) -> ToolOutcome {
+        let root = match self.root() {
+            Ok(r) => r.to_path_buf(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let name = input
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|n| !n.is_empty());
+        let Some(name) = name else {
+            let logs = list_logs(&root);
+            if logs.is_empty() {
+                return ToolOutcome::Ok(format!(
+                    "No logs yet. Run a command with log_name to create one in {LOGS_DIR}/."
+                ));
+            }
+            let lines: Vec<String> = logs
+                .iter()
+                .map(|(n, bytes, when)| format!("{n}  ({} KB, {when} UTC)", bytes / 1024))
+                .collect();
+            return ToolOutcome::Ok(format!("Saved logs (newest first):\n{}", lines.join("\n")));
+        };
+        if !valid_log_name(name) {
+            return ToolOutcome::Err(format!("`{name}` is not a valid log name"));
+        }
+        let path = match log_path(&root, name) {
+            Ok(p) => p,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(_) => {
+                return ToolOutcome::Err(format!(
+                    "no log named `{name}`; call read_log without a name to list them"
+                ))
+            }
+        };
+        let last = input
+            .get("last")
+            .and_then(Value::as_u64)
+            .unwrap_or(DEFAULT_LOG_LINES)
+            .clamp(1, MAX_LOG_LINES) as usize;
+        let context = input
+            .get("context")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .min(10) as usize;
+        let lines: Vec<&str> = text.lines().collect();
+        let total = lines.len();
+
+        let Some(pattern) = input.get("filter").and_then(Value::as_str) else {
+            // No filter: the tail of the log.
+            let start = total.saturating_sub(last);
+            let body: Vec<String> = lines[start..]
+                .iter()
+                .enumerate()
+                .map(|(i, l)| format!("{:>5}| {l}", start + i + 1))
+                .collect();
+            return ToolOutcome::Ok(format!(
+                "Log `{name}`: {total} lines; showing {}-{total}.\n{}",
+                start + 1,
+                body.join("\n")
+            ));
+        };
+        let re = match regex::RegexBuilder::new(pattern)
+            .case_insensitive(true)
+            .build()
+        {
+            Ok(r) => r,
+            Err(e) => return ToolOutcome::Err(format!("bad filter regex: {e}")),
+        };
+        // Every line that matches, plus `context` lines around each; the
+        // last `last` matches win when there are too many.
+        // Header lines (`# command: ...`) echo the command and would match
+        // almost any filter, so only the program's own lines are searched.
+        let matches: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| !l.starts_with('#') && re.is_match(l))
+            .map(|(i, _)| i)
+            .collect();
+        if matches.is_empty() {
+            return ToolOutcome::Ok(format!(
+                "Log `{name}`: {total} lines, none match `{pattern}`."
+            ));
+        }
+        let shown = &matches[matches.len().saturating_sub(last)..];
+        let mut want: Vec<usize> = Vec::new();
+        for &m in shown {
+            for i in m.saturating_sub(context)..=(m + context).min(total - 1) {
+                if want.last() != Some(&i) && !want.contains(&i) {
+                    want.push(i);
+                }
+            }
+        }
+        want.sort_unstable();
+        let mut body = Vec::new();
+        let mut prev: Option<usize> = None;
+        for i in want {
+            if prev.is_some_and(|p| i > p + 1) {
+                body.push("  ...".to_owned());
+            }
+            let mark = if shown.contains(&i) { '>' } else { ' ' };
+            body.push(format!("{:>5}{mark} {}", i + 1, lines[i]));
+            prev = Some(i);
+        }
+        ToolOutcome::Ok(format!(
+            "Log `{name}`: {total} lines, {} match `{pattern}`; showing the last {}.\n{}",
+            matches.len(),
+            shown.len(),
+            body.join("\n")
+        ))
     }
 
     /// An optional, validated `package` argument (a crate name for `-p`).
@@ -1354,14 +1550,38 @@ impl ToolExecutor for WorkspaceTools {
                  (edit_document / write_document), approving the command writes them to \
                  disk first so the command sees them; the user still reviews them after. \
                  Never use it to read or \
-                 send secrets. Prefer get_diagnostics for compile errors.",
+                 send secrets. Prefer get_diagnostics for compile errors. For \
+                 debugging a program, pass log_name: the complete output is saved with \
+                 a timestamp on every line (even if the run hangs and is killed) and \
+                 read_log can search it; add log_level to turn on a Rust program's \
+                 debug logging (RUST_LOG).",
                 json!({
                     "type": "object",
                     "properties": {
                         "command": { "type": "string", "description": "The command line, run with sh -c in the workspace root." },
-                        "timeout_secs": { "type": "integer", "description": "Default 120, max 600." }
+                        "timeout_secs": { "type": "integer", "description": "Default 120, max 600." },
+                        "log_name": { "type": "string", "description": "Save the full timestamped output as .kognit/logs/<log_name>.log (overwrites). Letters, digits, . - _ only." },
+                        "log_level": { "type": "string", "description": "Sets RUST_LOG for the command, e.g. `debug` or `myapp=trace,warn`. Rust programs using tracing/log then print those levels." }
                     },
                     "required": ["command"],
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
+                "read_log",
+                "Read a log saved by run_command's log_name: by default the last 100 \
+                 lines; with `filter` (a case-insensitive regex) the matching lines \
+                 with their line numbers, plus `context` lines around each. Every line \
+                 starts with [+seconds since the program started], so you can see \
+                 timing. Without `name`, lists the saved logs. No approval needed.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "The log_name given to run_command. Omit to list logs." },
+                        "filter": { "type": "string", "description": "Regex; only matching lines are returned." },
+                        "last": { "type": "integer", "description": "How many lines (or matches) from the end. Default 100, max 500." },
+                        "context": { "type": "integer", "description": "Lines to show around each match. Default 0, max 10." }
+                    },
                     "additionalProperties": false
                 }),
             ),
@@ -1552,6 +1772,7 @@ impl ToolExecutor for WorkspaceTools {
             "insert_at_cursor" => self.insert_at_cursor(input),
             "run_command" => self.run_command(input).await,
             "get_diagnostics" => self.get_diagnostics(input).await,
+            "read_log" => self.read_log(input),
             "run_tests" => self.run_tests(input).await,
             "ask_user" => self.ask_user(input).await,
             "remember" => self.remember(input),
@@ -1825,6 +2046,82 @@ mod tests {
             changes[0].after, "abcdXYZ\nefgh\n",
             "second insert follows the first"
         );
+    }
+
+    #[tokio::test]
+    async fn logged_command_can_be_read_back_and_searched() {
+        let ws = temp_ws();
+        let mut t = WorkspaceTools::new(Some(ws.clone()), None, "", CaretInfo::default())
+            .with_interact(auto_yes());
+        // Nothing yet.
+        let ToolOutcome::Ok(out) = t.execute("read_log", &json!({})).await else {
+            panic!()
+        };
+        assert!(out.starts_with("No logs yet"), "{out}");
+        // Bad names are refused before any card.
+        let out = t
+            .execute(
+                "run_command",
+                &json!({"command": "echo x", "log_name": "../x"}),
+            )
+            .await;
+        assert!(
+            matches!(out, ToolOutcome::Err(ref e) if e.contains("not a valid log name")),
+            "{out:?}"
+        );
+        // A logged run, with RUST_LOG set.
+        let ToolOutcome::Ok(out) = t
+            .execute(
+                "run_command",
+                &json!({
+                    "command": "for i in 1 2 3 4 5; do echo line $i; done; echo ERROR boom; echo level=$RUST_LOG",
+                    "log_name": "run1",
+                    "log_level": "debug"
+                }),
+            )
+            .await
+        else {
+            panic!()
+        };
+        assert!(out.contains("saved as log `run1`"), "{out}");
+        assert!(out.contains("level=debug"), "{out}");
+        assert!(ws.join(".kognit/logs/run1.log").is_file());
+        // Listing, tail, and a filtered search with context.
+        let ToolOutcome::Ok(out) = t.execute("read_log", &json!({})).await else {
+            panic!()
+        };
+        assert!(out.contains("run1"), "{out}");
+        let ToolOutcome::Ok(out) = t
+            .execute("read_log", &json!({"name": "run1", "last": 2}))
+            .await
+        else {
+            panic!()
+        };
+        assert!(
+            out.contains("level=debug") && out.contains("# ended: exit code 0"),
+            "{out}"
+        );
+        assert!(!out.contains("line 1"), "{out}");
+        let ToolOutcome::Ok(out) = t
+            .execute(
+                "read_log",
+                &json!({"name": "run1", "filter": "error", "context": 1}),
+            )
+            .await
+        else {
+            panic!()
+        };
+        assert!(out.contains("1 match"), "{out}");
+        assert!(out.contains("> [+") && out.contains("ERROR boom"), "{out}");
+        assert!(
+            out.contains("line 5") && out.contains("level=debug"),
+            "context: {out}"
+        );
+        let ToolOutcome::Err(e) = t.execute("read_log", &json!({"name": "nope"})).await else {
+            panic!()
+        };
+        assert!(e.contains("no log named"), "{e}");
+        let _ = std::fs::remove_dir_all(&ws);
     }
 
     #[tokio::test]

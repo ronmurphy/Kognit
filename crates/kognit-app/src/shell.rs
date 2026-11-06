@@ -6,6 +6,7 @@
 //! `echo $ANTHROPIC_API_KEY` goes nowhere. Approval is handled by the caller
 //! (`doc_tools.rs`); this module only knows how to run things.
 
+use std::io::Write;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -71,6 +72,22 @@ pub async fn run_shell_full(
     command: &str,
     timeout: Duration,
 ) -> Result<CommandResult, String> {
+    run_shell_with(root, command, timeout, &[], None).await
+}
+
+/// The runner behind `run_shell` / `run_shell_full`, with two extras used by
+/// `run_command`'s logging option: `extra_env` is set for the command (e.g.
+/// `RUST_LOG=debug`), and `log_file`, when given, receives every output line
+/// as it arrives, prefixed with the seconds since the command started. The
+/// file is written during the run, so a program that hangs or is killed
+/// still leaves a complete log behind.
+pub async fn run_shell_with(
+    root: &Path,
+    command: &str,
+    timeout: Duration,
+    extra_env: &[(String, String)],
+    log_file: Option<&Path>,
+) -> Result<CommandResult, String> {
     // `2>&1` inside the shell keeps stdout/stderr in their real order.
     let wrapped = format!("( {command} ) 2>&1");
     let mut cmd = tokio::process::Command::new("sh");
@@ -83,8 +100,16 @@ pub async fn run_shell_full(
         // Start from a clean environment and copy back only safe variables.
         .env_clear()
         .envs(std::env::vars().filter(|(k, _)| !is_secret_name(k)))
+        .envs(extra_env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         // If the future is dropped (timeout), kill the child too.
         .kill_on_drop(true);
+
+    let sink = match log_file {
+        Some(path) => Some(Arc::new(Mutex::new(LogSink::create(
+            path, command, root, extra_env,
+        )?))),
+        None => None,
+    };
 
     let mut child = cmd
         .spawn()
@@ -97,10 +122,10 @@ pub async fn run_shell_full(
     let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
-    let reader = tokio::spawn(pump(stdout, Arc::clone(&buf)));
+    let reader = tokio::spawn(pump(stdout, Arc::clone(&buf), sink.clone()));
     // `2>&1` above merges stderr into stdout, so this pipe is normally
     // empty; it is drained anyway so the child can never block on it.
-    let err_reader = tokio::spawn(pump(stderr, Arc::clone(&buf)));
+    let err_reader = tokio::spawn(pump(stderr, Arc::clone(&buf), sink.clone()));
 
     let status = tokio::time::timeout(timeout, child.wait()).await;
     let (exit_code, timed_out) = match status {
@@ -126,24 +151,107 @@ pub async fn run_shell_full(
         }
         output.push_str(&format!("(killed after {}s)", timeout.as_secs()));
     }
-    Ok(CommandResult {
+    let result = CommandResult {
         exit_code,
         timed_out,
         output,
-    })
+    };
+    if let Some(sink) = sink {
+        sink.lock().expect("log lock").finish(&result.status());
+    }
+    Ok(result)
 }
 
-/// Copy everything from `pipe` into `buf`, chunk by chunk, until it closes.
-async fn pump<R: AsyncReadExt + Unpin>(mut pipe: R, buf: Arc<Mutex<Vec<u8>>>) {
+/// Copy everything from `pipe` into `buf` (and the log, if any), chunk by
+/// chunk, until it closes.
+async fn pump<R: AsyncReadExt + Unpin>(
+    mut pipe: R,
+    buf: Arc<Mutex<Vec<u8>>>,
+    sink: Option<Arc<Mutex<LogSink>>>,
+) {
     let mut chunk = [0u8; 8192];
     loop {
         match pipe.read(&mut chunk).await {
             Ok(0) | Err(_) => break, // closed, or the child is gone
-            Ok(n) => buf
-                .lock()
-                .expect("buffer lock")
-                .extend_from_slice(&chunk[..n]),
+            Ok(n) => {
+                buf.lock()
+                    .expect("buffer lock")
+                    .extend_from_slice(&chunk[..n]);
+                if let Some(s) = &sink {
+                    s.lock().expect("log lock").feed(&chunk[..n]);
+                }
+            }
         }
+    }
+}
+
+/// Writes a command's output to a log file line by line, each line prefixed
+/// with `[+12.345s]`: the seconds since the command started. Timestamps are
+/// what make a log useful for debugging ("the hang starts after the third
+/// request"), and most programs do not print their own.
+pub struct LogSink {
+    file: std::fs::File,
+    start: std::time::Instant,
+    /// Bytes of a line whose newline has not arrived yet.
+    partial: Vec<u8>,
+}
+
+impl LogSink {
+    fn create(
+        path: &Path,
+        command: &str,
+        root: &Path,
+        extra_env: &[(String, String)],
+    ) -> Result<Self, String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut file = std::fs::File::create(path)
+            .map_err(|e| format!("could not create log {}: {e}", path.display()))?;
+        let env = if extra_env.is_empty() {
+            String::new()
+        } else {
+            let pairs: Vec<String> = extra_env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            format!("# env: {}\n", pairs.join(" "))
+        };
+        writeln!(
+            file,
+            "# command: {command}\n# cwd: {}\n# started: {} UTC\n{env}# [+seconds since start] line",
+            root.display(),
+            crate::workspace::now_utc(),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(Self {
+            file,
+            start: std::time::Instant::now(),
+            partial: Vec::new(),
+        })
+    }
+
+    fn stamp(&self) -> String {
+        format!("[+{:.3}s] ", self.start.elapsed().as_secs_f64())
+    }
+
+    /// Add raw output bytes; complete lines are written at once, the
+    /// unfinished tail waits for its newline.
+    fn feed(&mut self, bytes: &[u8]) {
+        self.partial.extend_from_slice(bytes);
+        while let Some(nl) = self.partial.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.partial.drain(..=nl).collect();
+            let text = String::from_utf8_lossy(&line[..nl]);
+            let _ = writeln!(self.file, "{}{}", self.stamp(), text);
+        }
+    }
+
+    /// Flush a last unterminated line and record how the command ended.
+    fn finish(&mut self, status: &str) {
+        if !self.partial.is_empty() {
+            let text = String::from_utf8_lossy(&self.partial).into_owned();
+            let _ = writeln!(self.file, "{}{}", self.stamp(), text);
+            self.partial.clear();
+        }
+        let _ = writeln!(self.file, "{}# ended: {status}", self.stamp());
+        let _ = self.file.flush();
     }
 }
 
@@ -1010,6 +1118,41 @@ Caused by:
         assert!(r.output.starts_with("started\noops\n"), "{}", r.output);
         assert!(r.output.ends_with("(killed after 0s)"), "{}", r.output);
         assert!(!r.output.contains("never"));
+    }
+
+    #[tokio::test]
+    async fn logged_run_writes_timestamped_lines_during_the_run() {
+        let dir = std::env::temp_dir().join(format!("kognit-logrun-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("logs").join("demo.log");
+        let env = vec![("RUST_LOG".to_owned(), "debug".to_owned())];
+        // Prints, sleeps past the timeout, never finishes: the log must
+        // still hold the first line and say it was killed.
+        let r = run_shell_with(
+            &dir,
+            "echo first $RUST_LOG; printf partial; sleep 5",
+            Duration::from_millis(400),
+            &env,
+            Some(&log),
+        )
+        .await
+        .unwrap();
+        assert!(r.timed_out);
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.starts_with("# command: echo first"), "{text}");
+        assert!(text.contains("# env: RUST_LOG=debug"), "{text}");
+        assert!(text.contains("s] first debug\n"), "{text}");
+        assert!(
+            text.contains("s] partial\n"),
+            "unterminated line flushed: {text}"
+        );
+        assert!(text.trim_end().ends_with("# ended: timed out"), "{text}");
+        // Every output line carries a `[+N.NNNs]` stamp.
+        for line in text.lines().filter(|l| !l.starts_with('#')) {
+            assert!(line.starts_with("[+") && line.contains("s] "), "{line}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

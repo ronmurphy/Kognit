@@ -58,6 +58,11 @@ pub fn now_utc() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    format_utc(secs)
+}
+
+/// `YYYY-MM-DD HH:MM` for a Unix time in seconds.
+fn format_utc(secs: u64) -> String {
     let (hh, mm) = ((secs % 86_400) / 3_600, (secs % 3_600) / 60);
     let z = (secs / 86_400) as i64 + 719_468;
     let era = z.div_euclid(146_097);
@@ -103,6 +108,55 @@ pub fn remove_memory(root: &Path, needle: &str) -> Result<usize, String> {
 
 /// The folder Kognit keeps its per-workspace data in (memory, saved chats).
 pub const KOGNIT_DIR: &str = ".kognit";
+/// Where `run_command` saves logs when asked to (`log_name`).
+pub const LOGS_DIR: &str = ".kognit/logs";
+
+/// A log name the model may use: a file stem with letters, digits, `.`,
+/// `-` and `_`, no path parts. `.log` is added by `log_path`.
+pub fn valid_log_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+/// `<root>/.kognit/logs/<name>.log`, making sure `.kognit/` exists and is
+/// git-ignored. The caller has validated `name`.
+pub fn log_path(root: &Path, name: &str) -> Result<PathBuf, String> {
+    ensure_kognit_dir(root)?;
+    let name = name.strip_suffix(".log").unwrap_or(name);
+    Ok(root.join(LOGS_DIR).join(format!("{name}.log")))
+}
+
+/// Saved logs, newest first: `(name, bytes, modified as "YYYY-MM-DD HH:MM")`.
+pub fn list_logs(root: &Path) -> Vec<(String, u64, String)> {
+    let Ok(entries) = std::fs::read_dir(root.join(LOGS_DIR)) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, u64, std::time::SystemTime)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            if path.extension()? != "log" {
+                return None;
+            }
+            let name = path.file_stem()?.to_str()?.to_owned();
+            let meta = e.metadata().ok()?;
+            Some((name, meta.len(), meta.modified().ok()?))
+        })
+        .collect();
+    out.sort_by_key(|e| std::cmp::Reverse(e.2));
+    out.into_iter()
+        .map(|(n, len, t)| {
+            let secs = t
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            (n, len, format_utc(secs))
+        })
+        .collect()
+}
 
 /// Create `.kognit/` in `root` and, if the workspace is a git repository,
 /// make sure `.gitignore` ignores it. Quiet housekeeping: saved chats hold
