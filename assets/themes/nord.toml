@@ -1,0 +1,28 @@
+# Nord (https://www.nordtheme.com). Polar Night for dark, Snow Storm for light.
+[dark]
+base = "#2e3440"
+surface = "#3b4252"
+raised = "#434c5e"
+hover = "#4c566a"
+active = "#5a6579"
+border = "#4c566a"
+accent = "#88c0d0"
+text = "#eceff4"
+muted = "#c4ccd8"
+ok = "#a3be8c"
+warn = "#ebcb8b"
+err = "#bf616a"
+
+[light]
+base = "#eceff4"
+surface = "#e5e9f0"
+raised = "#d8dee9"
+hover = "#cfd6e1"
+active = "#c2cad6"
+border = "#d0d6e0"
+accent = "#5e81ac"
+text = "#2e3440"
+muted = "#4c566a"
+ok = "#4e7a3a"
+warn = "#8a6d1e"
+err = "#bf616a"

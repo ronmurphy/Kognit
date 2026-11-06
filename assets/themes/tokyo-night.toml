@@ -1,0 +1,28 @@
+# Tokyo Night (https://github.com/enkia/tokyo-night-vscode-theme). Night for dark, Day for light.
+[dark]
+base = "#1a1b26"
+surface = "#16161e"
+raised = "#1f2335"
+hover = "#292e42"
+active = "#3b4261"
+border = "#292e42"
+accent = "#7aa2f7"
+text = "#c0caf5"
+muted = "#a9b1d6"
+ok = "#9ece6a"
+warn = "#e0af68"
+err = "#f7768e"
+
+[light]
+base = "#e1e2e7"
+surface = "#d6d8df"
+raised = "#c4c8da"
+hover = "#b4b9cd"
+active = "#a1a6c5"
+border = "#b4b9cd"
+accent = "#2959aa"
+text = "#343b58"
+muted = "#565a6e"
+ok = "#587539"
+warn = "#8c6c3e"
+err = "#c53b53"

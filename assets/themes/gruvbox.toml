@@ -1,0 +1,28 @@
+# Gruvbox (https://github.com/morhetz/gruvbox), medium contrast.
+[dark]
+base = "#282828"
+surface = "#32302f"
+raised = "#3c3836"
+hover = "#504945"
+active = "#665c54"
+border = "#3c3836"
+accent = "#83a598"
+text = "#ebdbb2"
+muted = "#a89984"
+ok = "#b8bb26"
+warn = "#fabd2f"
+err = "#fb4934"
+
+[light]
+base = "#fbf1c7"
+surface = "#f2e5bc"
+raised = "#ebdbb2"
+hover = "#d5c4a1"
+active = "#bdae93"
+border = "#d5c4a1"
+accent = "#076678"
+text = "#3c3836"
+muted = "#7c6f64"
+ok = "#79740e"
+warn = "#b57614"
+err = "#9d0006"

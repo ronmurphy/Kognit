@@ -1,0 +1,28 @@
+# Catppuccin (https://catppuccin.com). Mocha for dark, Latte for light.
+[dark]
+base = "#1e1e2e"
+surface = "#181825"
+raised = "#313244"
+hover = "#45475a"
+active = "#585b70"
+border = "#313244"
+accent = "#89b4fa"
+text = "#cdd6f4"
+muted = "#a6adc8"
+ok = "#a6e3a1"
+warn = "#f9e2af"
+err = "#f38ba8"
+
+[light]
+base = "#eff1f5"
+surface = "#e6e9ef"
+raised = "#dce0e8"
+hover = "#ccd0da"
+active = "#bcc0cc"
+border = "#ccd0da"
+accent = "#1e66f5"
+text = "#4c4f69"
+muted = "#6c6f85"
+ok = "#40a02b"
+warn = "#df8e1d"
+err = "#d20f39"
