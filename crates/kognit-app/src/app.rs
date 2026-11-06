@@ -454,22 +454,32 @@ impl KognitApp {
                     egui::pos2(buttons_left - 12.0, rect.bottom()),
                 );
                 if gap.width() > 40.0 {
+                    // Not selectable: a selectable label grabs the drag for
+                    // text selection (and shows an I-beam), which stole the
+                    // window drag from the middle of the bar.
                     ui.put(
                         gap,
-                        egui::Label::new(egui::RichText::new(title).color(p.muted)).truncate(),
+                        egui::Label::new(egui::RichText::new(title).color(p.muted))
+                            .truncate()
+                            .selectable(false),
                     );
                 }
             });
     }
 
     /// Invisible strips along the window edges that resize it, for the
-    /// frameless window. Drawn in the foreground layer so they win over
-    /// whatever panel is underneath.
-    fn resize_edges(&self, ctx: &egui::Context) {
+    /// frameless window. Registered on the root `ui` at the very end of the
+    /// frame: egui gives overlapping widgets of one layer to the one added
+    /// last, so these win over the panels and the title bar along the
+    /// border. (A separate foreground layer does not work: egui only
+    /// hit-tests a layer whose own area covers the pointer.)
+    fn resize_edges(&self, ui: &mut egui::Ui) {
         use egui::{CursorIcon as C, ResizeDirection as D};
         if !self.settings.custom_title_bar {
             return;
         }
+        let ctx = ui.ctx().clone();
+        let ctx = &ctx;
         if ctx.input(|i| {
             i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
         }) {
@@ -543,21 +553,16 @@ impl KognitApp {
                 ),
             ),
         ];
-        egui::Area::new(egui::Id::unique("kognit_resize_edges"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(r.min)
-            .interactable(true)
-            .show(ctx, |ui| {
-                for (name, dir, cursor, rect) in regions {
-                    let resp = ui.interact(rect, ui.scope_id().with(name), egui::Sense::drag());
-                    if resp.hovered() || resp.dragged() {
-                        ctx.set_cursor_icon(cursor);
-                    }
-                    if resp.drag_started() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
-                    }
-                }
-            });
+        for (name, dir, cursor, rect) in regions {
+            let id = egui::Id::unique("kognit_resize_edge").with(name);
+            let resp = ui.interact(rect, id, egui::Sense::drag());
+            if resp.hovered() || resp.dragged() {
+                ctx.set_cursor_icon(cursor);
+            }
+            if resp.drag_started() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+            }
+        }
     }
 
     fn menus(&mut self, ui: &mut egui::Ui) {
@@ -1870,6 +1875,6 @@ impl eframe::App for KognitApp {
             self.settings_window(ctx);
         }
         self.unsaved_changes_dialog(ctx);
-        self.resize_edges(ctx);
+        self.resize_edges(ui);
     }
 }
