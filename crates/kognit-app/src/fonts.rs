@@ -24,6 +24,8 @@ use egui::{FontData, FontDefinitions, FontFamily};
 const JETBRAINS_MONO_NERD: &[u8] =
     include_bytes!("../../../assets/fonts/JetBrainsMonoNerdFont-Regular.ttf");
 const NOTO_SYMBOLS: &[u8] = include_bytes!("../../../assets/fonts/NotoSansSymbols2-Regular.ttf");
+/// The bold weight, for the "strong" face in quiet code highlighting.
+const JETBRAINS_MONO_BOLD: &[u8] = include_bytes!("../../../assets/fonts/JetBrainsMono-Bold.ttf");
 
 /// What got loaded, for the Settings window.
 #[derive(Debug, Default, Clone)]
@@ -57,6 +59,22 @@ pub fn install_fonts(ctx: &egui::Context) -> FontReport {
         Arc::new(FontData::from_static(NOTO_SYMBOLS)),
     );
     push_fallback(&mut fonts, "noto-symbols");
+
+    // Bold monospace, its own family: egui has no weight axis, so "bold" is
+    // a different font. Regular and symbols follow as fallbacks for glyphs
+    // the bold file lacks (Nerd Font icons).
+    fonts.font_data.insert(
+        "jetbrains-mono-bold".to_owned(),
+        Arc::new(FontData::from_static(JETBRAINS_MONO_BOLD)),
+    );
+    fonts.families.insert(
+        FontFamily::Name(crate::code_theme::BOLD_FAMILY.into()),
+        vec![
+            "jetbrains-mono-bold".to_owned(),
+            "jetbrains-mono-nerd".to_owned(),
+            "noto-symbols".to_owned(),
+        ],
+    );
 
     // User fonts, if any.
     if let Some(dir) = user_font_dir() {

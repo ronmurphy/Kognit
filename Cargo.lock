@@ -2219,6 +2219,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "syntect",
  "tokio",
  "toml",
  "tracing",

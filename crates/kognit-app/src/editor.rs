@@ -63,6 +63,12 @@ pub struct EditorPane {
     pub mode: ViewMode,
     last_change: Option<Instant>,
     md_cache: CommonMarkCache,
+    /// Which theme generation the Markdown cache's code theme matches.
+    md_theme_key: u64,
+    /// Last highlighted text: `(key, job)`, so typing a character does not
+    /// re-run syntect over an unchanged file (egui caches the final layout
+    /// by job, so a cached job is all that is needed).
+    hl_cache: Option<(u64, egui::text::LayoutJob)>,
     pub status: String,
     /// Cursor and selection as of the last frame.
     pub caret: Caret,
@@ -86,6 +92,8 @@ impl EditorPane {
             mode: ViewMode::Edit,
             last_change: None,
             md_cache: CommonMarkCache::default(),
+            md_theme_key: u64::MAX,
+            hl_cache: None,
             status: String::new(),
             caret: Caret::default(),
             find: FindState::default(),
@@ -509,31 +517,42 @@ impl EditorPane {
 
     fn text_edit(&mut self, ui: &mut egui::Ui, read_only: bool) {
         let language = language_for(self.doc.path()).to_owned();
-        let theme = egui_extras::syntax_highlighting::CodeTheme::from_memory(ui.ctx(), ui.style());
+        let palette = crate::theme::palette(ui.ctx());
+        let mode = crate::theme::code_colors();
+        let theme_key = crate::code_theme::theme_key(mode);
+        let size = egui::TextStyle::Monospace.resolve(ui.style()).size;
+        let id = self.widget_id();
+        // Taken out of `self` for the frame: the layouter below needs it
+        // while the widgets also call methods on `self` (context menu).
+        let mut cache = self.hl_cache.take();
 
         // A "layouter" tells TextEdit how to turn text into coloured glyphs.
-        // We hand the job to egui_extras, which uses syntect under the hood.
+        // Ours runs syntect with a theme built from the palette, and keeps
+        // the last job so an unchanged file is not re-highlighted each frame.
         let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
-            let mut job = egui_extras::syntax_highlighting::highlight(
-                ui.ctx(),
-                ui.style(),
-                &theme,
-                buf.as_str(),
-                &language,
-            );
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            buf.as_str().hash(&mut h);
+            language.hash(&mut h);
+            theme_key.hash(&mut h);
+            size.to_bits().hash(&mut h);
+            let key = h.finish();
+            let hit = matches!(&cache, Some((k, _)) if *k == key);
+            let mut job = if hit {
+                cache.as_ref().map(|(_, j)| j.clone()).unwrap_or_default()
+            } else {
+                let job =
+                    crate::code_theme::highlight(buf.as_str(), &language, &palette, mode, size);
+                cache = Some((key, job.clone()));
+                job
+            };
             job.wrap.max_width = wrap_width;
-            // Code set like a page: a little air between lines.
-            for section in &mut job.sections {
-                let size = section.format.font_id.size;
-                section.format.line_height = Some(size * 1.35);
-            }
             ui.fonts_mut(|f| f.layout_job(job))
         };
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let id = self.widget_id();
                 let response = ui.add_sized(
                     ui.available_size(),
                     egui::TextEdit::multiline(&mut self.text)
@@ -636,6 +655,7 @@ impl EditorPane {
                     ui.ctx().request_repaint_after(TYPING_GROUP_IDLE);
                 }
             });
+        self.hl_cache = cache;
     }
 
     fn preview(&mut self, ui: &mut egui::Ui) {
@@ -651,7 +671,17 @@ impl EditorPane {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                CommonMarkViewer::new().show(ui, &mut self.md_cache, &md);
+                let mode = crate::theme::code_colors();
+                crate::code_theme::ensure_markdown_theme(
+                    &mut self.md_cache,
+                    &mut self.md_theme_key,
+                    crate::code_theme::theme_key(mode),
+                    mode,
+                );
+                CommonMarkViewer::new()
+                    .syntax_theme_dark(crate::code_theme::DARK_TM)
+                    .syntax_theme_light(crate::code_theme::LIGHT_TM)
+                    .show(ui, &mut self.md_cache, &md);
             });
     }
 }

@@ -87,7 +87,16 @@ layer can be understood on its own.
 
 ### Themes
 
-**View ▸ Theme** has two parts. *Mode* is dark, light or follow the system.
+**View ▸ Theme** has three parts. *Mode* is dark, light or follow the system.
+*Code* is how code is coloured: **Quiet** (the default) sets keywords and
+names in bold, strings in the accent, comments faded and numbers in the
+warn hue, so code reads like a page and colour is kept for what the AI is
+doing; **Full colour** gives every token type its own colour. Both come
+from the palette, in the editor, the chat's code blocks and the Markdown
+preview alike, so a Nord theme colours code in Nord. A theme file can set
+the full-colour tokens in a `[dark.syntax]` / `[light.syntax]` table
+(`keyword`, `string`, `number`, `type`, `function`, `comment`); unset ones
+are derived from the palette.
 *Palette* is the colour set: Kognit's own, or Nord, Catppuccin, Gruvbox and
 Tokyo Night, which ship as plain files under `assets/themes/` (each with a
 dark and a light side). Themes are data: Settings ▸ Theme file ▸ **Create
