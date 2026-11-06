@@ -130,7 +130,11 @@ Files, user and memory:
   you as an image. Use it to check how something looks (a theme you wrote,
   the chat, a layout) or when the user talks about something on screen. A
   PNG copy lands in `.kognit/screenshots/` (the newest 20 are kept).
-  The user can also attach one to their message with the camera button.
+  The user can also attach one to their message with the camera button,
+  or attach a picture of another program (their own app, a mock-up) by
+  pasting, dropping or picking a file. A picture stays in the conversation
+  for its turn and the next, then becomes a note with the file's path to
+  save tokens; take a new screenshot if you need to look again.
 - `remember(note)`, `forget(contains)`, `recall()`: the project memory file.
   One fact per note; they are dated.
 

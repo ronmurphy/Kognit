@@ -63,7 +63,13 @@ layer can be understood on its own.
   `screenshot` photographs the Kognit window and hands Claude the picture,
   so it can check a theme or a layout it changed; the picture shows in the
   chat and a PNG goes to `.kognit/screenshots/`. The camera button beside
-  Send attaches a screenshot to your own message, on either backend.
+  Send attaches a screenshot to your own message, on either backend. A
+  picture of anything else, say a Spectacle shot of the program you are
+  building, goes in three ways: Ctrl+V in the chat box with the picture on
+  the clipboard, drag the file onto the window, or the paperclip button.
+  Pictures are expensive to keep re-sending (the API gets the whole
+  conversation every turn), so each one is sent with its own turn and the
+  next, then replaced by a note naming the file.
 - Git awareness: `git_status`, `git_diff`, and `git_log` are read-only and
   need no approval. `git_commit` commits only the files it names, refuses
   ignored and secret-looking files, and shows you the message and file list

@@ -33,7 +33,7 @@ egui_extras = { version = "0.37", features = ["syntect", "all_loaders"] }
 egui_commonmark = { version = "0.26", features = ["better_syntax_highlighting"] }
 # PNG encoding and scaling for screenshots sent to the model (the same
 # crate egui_extras already uses to decode images).
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 # Syntax highlighting themed from Kognit's palette (same build as egui_extras uses).
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
 # Native file/folder dialogs via the XDG desktop portal (no GTK headers needed).
@@ -49,7 +49,7 @@ portable-pty = "0.9"
 vt100 = "0.18"
 # Read the system clipboard for Edit > Paste from a menu click (egui only
 # exposes paste as a keyboard event, so the menu item reads arboard itself).
-arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+arboard = { version = "3", default-features = false, features = ["wayland-data-control", "image-data"] }
 # Agent Client Protocol: talk to external coding agents (Claude Code via an
 # adapter, Gemini CLI, ...) as JSON-RPC subprocesses. `process` = spawning.
 agent-client-protocol = { version = "5", features = ["process"] }

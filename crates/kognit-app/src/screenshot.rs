@@ -11,6 +11,10 @@
 //! - the camera button in the chat: the user attaches a picture to their
 //!   next message, on either backend.
 //!
+//! Pictures from elsewhere (a Spectacle shot of the program being built,
+//! pasted with Ctrl+V, dropped on the window, or picked from a file) go
+//! through the same path: decoded, scaled, saved as PNG, attached.
+//!
 //! Pictures are also saved as PNG files under `.kognit/screenshots/` (the
 //! newest few are kept) so the transcript can show them and an ACP agent
 //! can read them with its own file tools.
@@ -44,18 +48,49 @@ pub fn capture(ctx: &egui::Context) -> oneshot::Receiver<Arc<egui::ColorImage>> 
 /// `max_edge`. Returns the bytes and the final `(width, height)`.
 pub fn encode_png(img: &egui::ColorImage, max_edge: u32) -> Result<(Vec<u8>, (u32, u32)), String> {
     let [w, h] = img.size;
-    let (w, h) = (w as u32, h as u32);
-    if w == 0 || h == 0 {
-        return Err("the window has no pixels to capture".into());
-    }
     // egui stores pixels as RGBA with premultiplied alpha; the window is
     // opaque, so forcing alpha to 255 just makes the PNG plain RGB-looking.
     let mut raw = img.as_raw().to_vec();
     for px in raw.chunks_exact_mut(4) {
         px[3] = 255;
     }
-    let mut rgba = image::RgbaImage::from_raw(w, h, raw)
+    import_rgba(w as u32, h as u32, raw, max_edge)
+}
+
+/// Raw RGBA pixels (what the clipboard hands us) to a scaled PNG.
+pub fn import_rgba(
+    w: u32,
+    h: u32,
+    rgba: Vec<u8>,
+    max_edge: u32,
+) -> Result<(Vec<u8>, (u32, u32)), String> {
+    if w == 0 || h == 0 {
+        return Err("the image has no pixels".into());
+    }
+    let rgba = image::RgbaImage::from_raw(w, h, rgba)
         .ok_or_else(|| "pixel buffer does not match the image size".to_owned())?;
+    encode_rgba(rgba, max_edge)
+}
+
+/// An image file's bytes (PNG, JPEG, GIF, WebP, BMP) to a scaled PNG.
+pub fn import_file_bytes(bytes: &[u8], max_edge: u32) -> Result<(Vec<u8>, (u32, u32)), String> {
+    let decoded =
+        image::load_from_memory(bytes).map_err(|e| format!("not an image I can read: {e}"))?;
+    encode_rgba(decoded.to_rgba8(), max_edge)
+}
+
+/// Files the attach paths accept, by extension.
+pub fn is_image_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .is_some_and(|e| matches!(e.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"))
+}
+
+/// The shared tail: scale so the longest edge is at most `max_edge`, then
+/// encode as PNG. Returns the bytes and the final `(width, height)`.
+fn encode_rgba(mut rgba: image::RgbaImage, max_edge: u32) -> Result<(Vec<u8>, (u32, u32)), String> {
+    let (w, h) = rgba.dimensions();
     let longest = w.max(h);
     if longest > max_edge {
         let scale = max_edge as f32 / longest as f32;
@@ -148,6 +183,19 @@ mod tests {
         let img = egui::ColorImage::filled([30, 20], egui::Color32::RED);
         let (_, size) = encode_png(&img, 500).unwrap();
         assert_eq!(size, (30, 20));
+    }
+
+    #[test]
+    fn image_files_are_decoded_scaled_and_recognised() {
+        // Encode a wide PNG, then import it as a "file from elsewhere".
+        let img = egui::ColorImage::filled([1200, 300], egui::Color32::GREEN);
+        let (png, _) = encode_png(&img, 2000).unwrap();
+        let (_, size) = import_file_bytes(&png, 600).unwrap();
+        assert_eq!(size, (600, 150));
+        assert!(import_file_bytes(b"not an image", 600).is_err());
+        assert!(is_image_file(Path::new("/tmp/Spectacle.PNG")));
+        assert!(is_image_file(Path::new("shot.webp")));
+        assert!(!is_image_file(Path::new("notes.md")));
     }
 
     #[test]
