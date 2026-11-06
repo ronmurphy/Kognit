@@ -21,11 +21,11 @@ use kognit_ai::{require_str, ToolExecutor, ToolOutcome, ToolSpec};
 use kognit_core::{Document, Edit};
 use serde_json::{json, Value};
 
-use crate::shell::is_secret_name;
 use crate::shell::{
     cargo_test_command, detect_checker, detect_test_runner, parse_cargo_test, parse_diagnostics,
     run_shell, run_shell_full, shell_quote, tail_lines, truncate_middle, CommandResult, TestReport,
 };
+use crate::shell::{is_secret_name, valid_package_name};
 
 use crate::workspace::{
     append_memory, display_rel, list_files, load_memory, read_text_file, remove_memory,
@@ -735,12 +735,39 @@ impl WorkspaceTools {
         }
     }
 
-    async fn get_diagnostics(&mut self) -> ToolOutcome {
+    /// An optional, validated `package` argument (a crate name for `-p`).
+    /// `Err` carries the message for a bad one; `Ok(None)` means absent.
+    fn package_arg(input: &Value) -> Result<Option<String>, String> {
+        let Some(p) = input
+            .get("package")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        else {
+            return Ok(None);
+        };
+        if !valid_package_name(p) {
+            return Err(format!(
+                "`{p}` is not a crate name (letters, digits, - and _ only). It is the \
+                 `name` under [package] in the crate's Cargo.toml, e.g. kognit-core."
+            ));
+        }
+        Ok(Some(p.to_owned()))
+    }
+
+    async fn get_diagnostics(&mut self, input: &Value) -> ToolOutcome {
         let root = match self.root() {
             Ok(r) => r.to_path_buf(),
             Err(e) => return ToolOutcome::Err(e),
         };
-        let Some((kind, command)) = detect_checker(&root) else {
+        let package = match Self::package_arg(input) {
+            Ok(p) => p,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        if package.is_some() && !root.join("Cargo.toml").exists() {
+            return ToolOutcome::Err("`package` only applies to Cargo workspaces".into());
+        }
+        let Some((kind, command)) = detect_checker(&root, package.as_deref()) else {
             return ToolOutcome::Err(
                 "No supported project found (looked for Cargo.toml or tsconfig.json). \
                  Use run_command with the project's own checker."
@@ -827,7 +854,11 @@ impl WorkspaceTools {
             .and_then(Value::as_u64)
             .unwrap_or(MAX_COMMAND_TIMEOUT)
             .clamp(1, MAX_COMMAND_TIMEOUT);
-        let command = cargo_test_command(filter);
+        let package = match Self::package_arg(input) {
+            Ok(p) => p,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let command = cargo_test_command(filter, package.as_deref());
 
         let note = match self.approve_command("Run tests", &command).await {
             Ok(n) => n,
@@ -1341,8 +1372,17 @@ impl ToolExecutor for WorkspaceTools {
                  TypeScript (tsc) projects. Your pending edits are written to disk \
                  first (with the user's approval) so the check covers them. Call it \
                  after making code changes to \
-                 confirm they compile, and when the user asks to fix the build.",
-                json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+                 confirm they compile, and when the user asks to fix the build. In a \
+                 Cargo workspace, `package` checks one crate (cargo check -p), which \
+                 is much faster when only that crate changed; leave it out to check \
+                 everything, e.g. before finishing.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "package": { "type": "string", "description": "Cargo only: a crate name from its Cargo.toml [package] name, e.g. kognit-core. Omit for the whole workspace." }
+                    },
+                    "additionalProperties": false
+                }),
             ),
             ToolSpec::new(
                 "run_tests",
@@ -1358,6 +1398,7 @@ impl ToolExecutor for WorkspaceTools {
                     "type": "object",
                     "properties": {
                         "filter": { "type": "string", "description": "Only run tests whose path contains this text." },
+                        "package": { "type": "string", "description": "Only this crate (cargo test -p), by its Cargo.toml [package] name. Omit for the whole workspace." },
                         "timeout_secs": { "type": "integer", "description": "Default and max 600." }
                     },
                     "additionalProperties": false
@@ -1510,7 +1551,7 @@ impl ToolExecutor for WorkspaceTools {
             "get_selection" => self.get_selection(),
             "insert_at_cursor" => self.insert_at_cursor(input),
             "run_command" => self.run_command(input).await,
-            "get_diagnostics" => self.get_diagnostics().await,
+            "get_diagnostics" => self.get_diagnostics(input).await,
             "run_tests" => self.run_tests(input).await,
             "ask_user" => self.ask_user(input).await,
             "remember" => self.remember(input),
@@ -1844,6 +1885,21 @@ mod tests {
         let out = t.execute("run_tests", &json!({"filter": "tests::a"})).await;
         assert!(
             matches!(out, ToolOutcome::Err(ref e) if e.contains("did not allow")),
+            "{out:?}"
+        );
+        // A package that is not a crate name is refused before any card.
+        let out = t
+            .execute("run_tests", &json!({"package": "x; rm -rf /"}))
+            .await;
+        assert!(
+            matches!(out, ToolOutcome::Err(ref e) if e.contains("not a crate name")),
+            "{out:?}"
+        );
+        let out = t
+            .execute("get_diagnostics", &json!({"package": "--all"}))
+            .await;
+        assert!(
+            matches!(out, ToolOutcome::Err(ref e) if e.contains("not a crate name")),
             "{out:?}"
         );
         // A filter that is really a harness flag is refused before any card.

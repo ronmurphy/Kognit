@@ -175,13 +175,35 @@ pub struct Diagnostic {
 }
 
 /// Which checker fits this workspace, and the command to run it.
-pub fn detect_checker(root: &Path) -> Option<(&'static str, String)> {
+/// Is `name` something cargo accepts after `-p`? Crate names are letters,
+/// digits, `-` and `_`, so anything else (spaces, `;`, `..`) is refused
+/// before it can reach the shell or be mistaken for a flag.
+pub fn valid_package_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// `-p <package>` for cargo, or nothing. The caller has validated `package`.
+fn cargo_package_flag(package: Option<&str>) -> String {
+    package.map(|p| format!(" -p {p}")).unwrap_or_default()
+}
+
+/// Which checker fits this workspace, and the command to run it. `package`
+/// narrows a Cargo workspace to one crate (`-p`), which keeps the
+/// edit-check loop fast when only one crate changed.
+pub fn detect_checker(root: &Path, package: Option<&str>) -> Option<(&'static str, String)> {
     if root.join("Cargo.toml").exists() {
         // `--message-format=short` prints one `file:line:col: level: msg` per
         // diagnostic, which is trivial to parse and cheap in tokens.
         return Some((
             "cargo",
-            "cargo check --all-targets --message-format=short".to_owned(),
+            format!(
+                "cargo check{} --all-targets --message-format=short",
+                cargo_package_flag(package)
+            ),
         ));
     }
     if root.join("tsconfig.json").exists() {
@@ -274,11 +296,15 @@ pub fn detect_test_runner(root: &Path) -> Option<&'static str> {
 
 /// The `cargo test` command line, optionally limited to tests whose name
 /// contains `filter`.
-pub fn cargo_test_command(filter: Option<&str>) -> String {
-    // `--workspace`: test every crate, not only the one in the root folder.
+pub fn cargo_test_command(filter: Option<&str>, package: Option<&str>) -> String {
+    // `--workspace`: test every crate, not only the one in the root folder;
+    // with a `package`, `-p` tests just that crate instead.
     // `--no-fail-fast`: keep going after a test binary fails, so one run
     // reports every failure instead of stopping at the first crate.
-    let mut command = String::from("cargo test --workspace --no-fail-fast");
+    let mut command = match package {
+        Some(p) => format!("cargo test -p {p} --no-fail-fast"),
+        None => String::from("cargo test --workspace --no-fail-fast"),
+    };
     if let Some(filter) = filter {
         // Arguments after `--` go to the test binaries themselves; libtest
         // then runs only the tests whose full path contains the filter.
@@ -836,13 +862,38 @@ Caused by:
     #[test]
     fn test_command_quotes_the_filter() {
         assert_eq!(
-            cargo_test_command(None),
+            cargo_test_command(None, None),
             "cargo test --workspace --no-fail-fast"
         );
         assert_eq!(
-            cargo_test_command(Some("tests::it's")),
+            cargo_test_command(Some("tests::it's"), None),
             "cargo test --workspace --no-fail-fast -- 'tests::it'\\''s'"
         );
+        assert_eq!(
+            cargo_test_command(Some("parses"), Some("kognit-core")),
+            "cargo test -p kognit-core --no-fail-fast -- 'parses'"
+        );
+    }
+
+    #[test]
+    fn package_names_and_checker_scope() {
+        assert!(valid_package_name("kognit-core"));
+        assert!(valid_package_name("my_crate2"));
+        assert!(!valid_package_name(""));
+        assert!(!valid_package_name("--release"));
+        assert!(!valid_package_name("a b"));
+        assert!(!valid_package_name("x; rm -rf /"));
+        let root = std::env::temp_dir().join(format!("kognit-checker-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("Cargo.toml"), "").unwrap();
+        let (_, cmd) = detect_checker(&root, Some("kognit-app")).unwrap();
+        assert_eq!(
+            cmd,
+            "cargo check -p kognit-app --all-targets --message-format=short"
+        );
+        let (_, cmd) = detect_checker(&root, None).unwrap();
+        assert!(cmd.starts_with("cargo check --all-targets"), "{cmd}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

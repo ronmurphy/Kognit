@@ -130,7 +130,7 @@ the trait in `doc_tools.rs` as `WorkspaceTools`, which exposes these tools:
 | `get_selection` | editor | what the user highlighted, with line numbers |
 | `insert_at_cursor` | editor snapshot | add text at the user's cursor |
 | `run_command` | shell | `sh -c` in the workspace root; **approval required**; pending edits are flushed to disk first |
-| `get_diagnostics` | shell | `cargo check` / `tsc` parsed to file:line; **approval required**; same flush |
+| `get_diagnostics` | shell | `cargo check` / `tsc` parsed to file:line; optional `package` (`-p`); **approval required**; same flush |
 | `run_tests` | shell | `cargo test --workspace --no-fail-fast [-- filter]` parsed to counts plus each failing test's name, location and assertion; raw log tail if nothing parsed; **approval required**; same flush |
 | `ask_user` | user | pause with a question and optional answers |
 | `git_status` / `git_diff` / `git_log` | shell | read-only git, no approval; `git_status` can list ignored paths |

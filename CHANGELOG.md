@@ -9,7 +9,14 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-06
 
-### ACP session mode picker and a `git_commit` tool - commit: pending
+### `package` scope for get_diagnostics and run_tests - commit: pending
+- Both tools take an optional `package` (a crate name) and run `cargo check
+  -p` / `cargo test -p` for just that crate, so the edit-check loop on a
+  workspace stays fast. Names are validated (letters, digits, `-`, `_`)
+  before they reach the shell. Asked for by both test agents.
+- Files: `crates/kognit-app/src/{shell,doc_tools}.rs`.
+
+### ACP session mode picker and a `git_commit` tool - commit 9b6cf41
 - ACP: when the agent offers session modes (Claude Code: ask before edits,
   accept edits, plan, ...), a **Mode** dropdown appears in the chat header.
   Picking one sends `session/set_mode` between turns; the agent's

@@ -100,12 +100,11 @@ the same rules:
   failing test's name, location and assertion, log tail when nothing
   parses; plain libtest output is parsed, no nightly needed). Next: more
   runners (`npm test` / vitest, pytest, `go test`) as a detector plus a
-  parser each; a `package` scope (`-p crate`) so a workspace run stays fast;
+  parser each; ~~a `package` scope~~ done;
   `--format json` when it is stable; `include_passed: true` to list
   passing tests by name.
 - Richer `get_diagnostics`: rustc notes, suggestions and a few lines of
-  context around each error, and a `package`/`path` scope so the loop
-  stays fast on a workspace.
+  context around each error. (~~`package` scope~~ done.)
 - ~~`git_status`, `git_diff`, `git_log`~~ done. `git_show` / `git_blame`
   for a line range next (regression hunting).
 - ~~`git_commit`~~ done: approval-gated, only the named paths, ignored and
