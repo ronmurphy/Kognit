@@ -25,6 +25,27 @@ mod workspace;
 
 use std::path::PathBuf;
 
+/// The Node K from `assets/icons`, decoded for winit. An unreadable PNG
+/// (it cannot happen with the committed file) falls back to no icon.
+fn window_icon() -> egui::IconData {
+    let png = include_bytes!("../../../assets/icons/png/kognit_256.png");
+    match image::load_from_memory(png) {
+        Ok(img) => {
+            let rgba = img.into_rgba8();
+            let (width, height) = rgba.dimensions();
+            egui::IconData {
+                rgba: rgba.into_raw(),
+                width,
+                height,
+            }
+        }
+        Err(e) => {
+            tracing::warn!("window icon: {e}");
+            egui::IconData::default()
+        }
+    }
+}
+
 fn main() -> eframe::Result {
     // `RUST_LOG=kognit=debug,kognit_ai=trace cargo run` to see logs. (The
     // binary is named `kognit`, so that is the log target, not `kognit_app`.)
@@ -56,6 +77,12 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Kognit")
+            // Window icon (taskbar, alt-tab on X11). The 256px PNG is
+            // compiled in; winit wants raw RGBA, so decode it here.
+            .with_icon(std::sync::Arc::new(window_icon()))
+            // On Wayland the compositor finds the icon by app id, which
+            // must match the desktop file name (`kognit.desktop`).
+            .with_app_id("kognit")
             .with_inner_size(size)
             .with_min_inner_size([800.0, 500.0])
             .with_maximized(saved.window_maximized)

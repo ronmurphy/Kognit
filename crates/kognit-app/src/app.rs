@@ -22,6 +22,9 @@ use crate::review::{review_ui, ReviewAction};
 use crate::tabs::Tabs;
 use crate::terminal::TerminalPanel;
 
+/// The Node K at 32px for the title bar (drawn at 18px on screen).
+const ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/png/kognit_32.png");
+
 pub struct KognitApp {
     settings: Settings,
     rt: tokio::runtime::Runtime,
@@ -427,13 +430,27 @@ impl KognitApp {
                 // not reserve room for each other and the pieces overlapped.
                 let btn = egui::vec2(34.0, 28.0);
                 let buttons_left = rect.right() - 6.0 - 3.0 * btn.x;
+                // The app icon at the far left, 18px, then the menus.
+                let icon_size = 18.0;
+                let icon_rect = egui::Rect::from_center_size(
+                    egui::pos2(rect.left() + 8.0 + icon_size / 2.0, rect.center().y),
+                    egui::vec2(icon_size, icon_size),
+                );
+                // `from_bytes` registers the compiled-in PNG under a URI the
+                // image loader caches, so it is decoded once.
+                ui.put(
+                    icon_rect,
+                    egui::Image::from_bytes("bytes://kognit-icon-32.png", ICON_PNG)
+                        .fit_to_exact_size(icon_rect.size()),
+                );
+                let menus_left = icon_rect.right() + 6.0;
                 // The menu bar widget takes all the width it is given, so it
                 // gets a fixed region rather than being measured.
-                let menus_right = rect.left() + 220.0;
+                let menus_right = menus_left + 220.0;
                 ui.scope_builder(
                     egui::UiBuilder::new()
                         .max_rect(egui::Rect::from_min_max(
-                            egui::pos2(rect.left() + 6.0, rect.top()),
+                            egui::pos2(menus_left, rect.top()),
                             egui::pos2(menus_right, rect.bottom()),
                         ))
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),

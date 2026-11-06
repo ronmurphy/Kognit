@@ -172,6 +172,16 @@ export ANTHROPIC_API_KEY=sk-ant-...
 cargo run --release -p kognit-app -- /path/to/a/folder
 ```
 
+To have Kognit in your application menu and taskbar with its icon (the
+Node K, see `assets/icons/`), install it for your user, no sudo:
+
+```bash
+tools/install-desktop.sh
+```
+
+That builds a release binary into `~/.local/bin`, puts the icons in the
+hicolor theme and writes `~/.local/share/applications/kognit.desktop`.
+
 Kognit looks for the key in this order, so pick whichever is convenient:
 
 1. The **File ▸ Settings** window (saved to `~/.config/kognit/config.toml`).

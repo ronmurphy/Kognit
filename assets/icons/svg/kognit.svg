@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+    <defs>
+      <linearGradient id="tile" gradientUnits="userSpaceOnUse" x1="70" y1="20" x2="430" y2="492">
+        <stop offset="0" stop-color="#2C3446"/>
+        <stop offset="1" stop-color="#0D1017"/>
+      </linearGradient>
+      <linearGradient id="rim" gradientUnits="userSpaceOnUse" x1="0" y1="20" x2="0" y2="492">
+        <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.22"/>
+        <stop offset="0.55" stop-color="#FFFFFF" stop-opacity="0.04"/>
+        <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.10"/>
+      </linearGradient>
+      <linearGradient id="mark" gradientUnits="userSpaceOnUse" x1="150" y1="130" x2="350" y2="390">
+        <stop offset="0" stop-color="#FFFFFF"/>
+        <stop offset="1" stop-color="#D7DCE6"/>
+      </linearGradient>
+    </defs>
+    <rect x="20" y="20" width="472" height="472" rx="110" ry="110" fill="url(#tile)"/>
+    <rect x="21.5" y="21.5" width="469" height="469" rx="108.5" ry="108.5" fill="none" stroke="url(#rim)" stroke-width="2.4"/>
+    <g fill="none" stroke="url(#mark)" stroke-width="42" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M176 142 L176 370"/>
+    <path d="M196 250 L312 158"/>
+    <path d="M196 262 L330 366"/>
+    </g>
+    <circle cx="330" cy="146" r="27" fill="#FF9A4D"/>
+  </svg>

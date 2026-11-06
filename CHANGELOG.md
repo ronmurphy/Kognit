@@ -9,7 +9,20 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### Plain Ctrl+V attaches a clipboard picture too - commit: pending
+### The Node K icon: window, title bar, desktop entry - commit: pending
+- Brad's icon set lives in `assets/icons/` (SVG master and size-specific
+  drawings, nine PNG sizes, symbolic variant, generator scripts, design
+  notes). Four of the pushed PNGs were WebP files with a .png name and five
+  sizes were missing; all nine are re-rendered from the SVGs.
+- The window carries the icon (taskbar, alt-tab) and declares app id
+  `kognit`, which is how Wayland matches a window to `kognit.desktop`.
+  The title bar shows the K at 18px left of the menus.
+- `tools/install-desktop.sh`: release build to `~/.local/bin`, icons into
+  the hicolor theme, desktop entry with the full binary path; no sudo.
+- Files: `assets/icons/`, `crates/kognit-app/src/{main,app}.rs`,
+  `tools/install-desktop.sh`, `.gitignore` (ignores the generated `dist/`).
+
+### Plain Ctrl+V attaches a clipboard picture too - commit: 306f8c9
 - Plain Ctrl+V did nothing: egui's window layer swallows it as a
   clipboard shortcut and raises a PasteImage event instead of a key press,
   so the chat now listens for that event. Ctrl+Shift+V (which egui passes
