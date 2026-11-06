@@ -9,7 +9,14 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### Attach any picture, and stop re-sending old ones - commit: pending
+### Plain Ctrl+V attaches a clipboard picture too - commit: pending
+- Plain Ctrl+V did nothing: egui's window layer swallows it as a
+  clipboard shortcut and raises a PasteImage event instead of a key press,
+  so the chat now listens for that event. Ctrl+Shift+V (which egui passes
+  through as a key) keeps working by reading the clipboard itself.
+- Files: `crates/kognit-app/src/chat.rs`.
+
+### Attach any picture, and stop re-sending old ones - commit: 13b4deb
 - Pictures from other programs, e.g. a Spectacle shot of the app being
   built: Ctrl+V in the chat box with the picture on the clipboard, drag an
   image file onto the window ("Drop an image here to attach it"), or the
