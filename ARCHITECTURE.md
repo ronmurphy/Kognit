@@ -387,6 +387,19 @@ and shows them in a log tab named after the command, so `cargo test` run by
 Claude Code is still visible in the terminal panel, just not stoppable from
 there.
 
+## Theme
+
+`theme.rs` owns every colour and spacing value. A `Palette` per theme
+(dark, light) defines layers rather than lines: `base` for the editor and
+terminal, `surface` for side panels, `raised` for the menu, status bar,
+cards and inputs, plus `border`, `accent` and the semantic `ok`/`warn`/
+`err`. `theme::apply` runs every frame and re-installs the visuals and
+spacing only when egui's resolved theme changes, so the View menu's
+System / Dark / Light choice keeps working. Panels pass `panel_frame` /
+`base_frame` so they are edge to edge with no separator lines; `ui.separator()`
+draws a 1px `border` line because that is what the non-interactive widget
+stroke is set to. The plan for the rest of the UI is in `docs/UI-DESIGN.md`.
+
 ## Things that are intentionally not here yet
 
 - **Multiple documents at once (tabs).** One at a time keeps the snapshot model trivial.

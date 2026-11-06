@@ -14,6 +14,7 @@ mod fonts;
 mod review;
 mod shell;
 mod terminal;
+mod theme;
 mod workspace;
 
 use std::path::PathBuf;

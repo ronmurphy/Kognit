@@ -1099,7 +1099,8 @@ impl ChatPanel {
         ui.horizontal(|ui| {
             // The pickers need the room; drop the heading in a narrow panel.
             if ui.available_width() > 620.0 {
-                ui.heading("Chat");
+                let p = crate::theme::palette(ui.ctx());
+                crate::theme::pane_title(ui, &p, "Chat");
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
@@ -1387,7 +1388,7 @@ impl ChatPanel {
                 } => {
                     let (icon, color) = match result {
                         None => ("⏳", ui.visuals().weak_text_color()),
-                        Some((_, false)) => ("✓", egui::Color32::from_rgb(90, 170, 90)),
+                        Some((_, false)) => ("✓", crate::theme::palette(ui.ctx()).ok),
                         Some((_, true)) => ("✗", ui.visuals().error_fg_color),
                     };
                     let tool_text = match result {
