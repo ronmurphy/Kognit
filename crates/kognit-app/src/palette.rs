@@ -57,7 +57,11 @@ pub const COMMANDS: &[(CommandId, &str, &str)] = &[
     (CommandId::Find, "Find", "Ctrl+F"),
     (CommandId::GoToLine, "Go to Line", "Ctrl+G"),
     (CommandId::SelectAll, "Select All", "Ctrl+A"),
-    (CommandId::ToggleTerminal, "Toggle Terminal", "Ctrl+`"),
+    (
+        CommandId::ToggleTerminal,
+        "Toggle Panel (Terminal, Problems, Logs)",
+        "Ctrl+`",
+    ),
     (CommandId::NewChat, "New Chat", ""),
     (CommandId::RefreshFolder, "Refresh Folder", ""),
     (CommandId::Settings, "Settings", ""),

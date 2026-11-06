@@ -21,6 +21,7 @@ use kognit_ai::{require_str, ToolExecutor, ToolOutcome, ToolSpec};
 use kognit_core::{Document, Edit};
 use serde_json::{json, Value};
 
+use crate::shell::Diagnostic;
 use crate::shell::{
     cargo_test_command, detect_checker, detect_test_runner, parse_cargo_test, parse_diagnostics,
     run_shell, run_shell_full, shell_quote, tail_lines, truncate_middle, CommandResult, TestReport,
@@ -111,6 +112,9 @@ pub struct WorkspaceTools {
     fs_events: Vec<FsEvent>,
     /// Where to mirror command output for the user (the terminal panel).
     output_log: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    /// Where to send parsed diagnostics for the Problems tab:
+    /// `(source command, diagnostics)`.
+    problems: Option<tokio::sync::mpsc::UnboundedSender<(String, Vec<Diagnostic>)>>,
     /// Documents whose pending edits were written to disk so a command or
     /// checker could see them. Their final text is written again when the
     /// run ends and they are reviewed in keep-or-revert (applied) mode.
@@ -158,6 +162,7 @@ impl WorkspaceTools {
             interact: None,
             fs_events: Vec::new(),
             output_log: None,
+            problems: None,
             flushed: HashSet::new(),
         }
     }
@@ -181,6 +186,21 @@ impl WorkspaceTools {
             self.order.push(key);
         }
         self
+    }
+
+    /// Send parsed diagnostics to the GUI's Problems tab.
+    pub fn with_problems(
+        mut self,
+        tx: tokio::sync::mpsc::UnboundedSender<(String, Vec<Diagnostic>)>,
+    ) -> Self {
+        self.problems = Some(tx);
+        self
+    }
+
+    fn publish_problems(&self, source: &str, diags: Vec<Diagnostic>) {
+        if let Some(tx) = &self.problems {
+            let _ = tx.send((source.to_owned(), diags));
+        }
     }
 
     /// Mirror command output to the GUI's terminal panel.
@@ -1005,6 +1025,7 @@ impl WorkspaceTools {
             result.output, result.exit_code
         ));
         let diags = parse_diagnostics(&result.output);
+        self.publish_problems(&command, diags.clone());
         let errors = diags.iter().filter(|d| d.level == "error").count();
         let warnings = diags.len() - errors;
         if diags.is_empty() {
@@ -1095,6 +1116,40 @@ impl WorkspaceTools {
             result.status()
         ));
         let report = parse_cargo_test(&result.output);
+        // Failing tests go to the Problems tab too, at their panic location.
+        let problems: Vec<Diagnostic> = report
+            .failures
+            .iter()
+            .map(|f| {
+                let (file, line, col) = f
+                    .location
+                    .as_deref()
+                    .and_then(|l| {
+                        let mut it = l.rsplitn(3, ':');
+                        let col = it.next()?.parse().ok()?;
+                        let line = it.next()?.parse().ok()?;
+                        Some((it.next()?.to_owned(), line, col))
+                    })
+                    .unwrap_or_default();
+                Diagnostic {
+                    file,
+                    line,
+                    col,
+                    level: "error".into(),
+                    message: format!(
+                        "test {}: {}",
+                        f.name,
+                        f.message.lines().next().unwrap_or("failed")
+                    ),
+                }
+            })
+            .collect();
+        if report.is_empty() {
+            // The tests did not even compile: show the compile errors.
+            self.publish_problems(&command, parse_diagnostics(&result.output));
+        } else {
+            self.publish_problems(&command, problems);
+        }
         ToolOutcome::Ok(format!(
             "{note}{}",
             format_test_report(&command, &result, &report, filter)
@@ -2184,6 +2239,41 @@ mod tests {
         assert!(
             out.contains("[exit code 0]") && out.contains("hi\n"),
             "{out}"
+        );
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// A real `cargo check` on a one-file crate with a type error: the
+    /// diagnostics reach the Problems channel as well as the model.
+    #[tokio::test]
+    async fn diagnostics_are_published_to_the_problems_channel() {
+        let ws = temp_ws();
+        std::fs::write(
+            ws.join("Cargo.toml"),
+            "[package]\nname = \"diag_demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(ws.join("src")).unwrap();
+        std::fs::write(
+            ws.join("src/main.rs"),
+            "fn main() { let x: u32 = \"s\"; }\n",
+        )
+        .unwrap();
+        let (ptx, mut prx) = tokio::sync::mpsc::unbounded_channel();
+        let mut t = WorkspaceTools::new(Some(ws.clone()), None, "", CaretInfo::default())
+            .with_interact(auto_yes())
+            .with_problems(ptx);
+        let ToolOutcome::Ok(out) = t.execute("get_diagnostics", &json!({})).await else {
+            panic!("get_diagnostics failed")
+        };
+        assert!(out.contains("error"), "{out}");
+        let (source, diags) = prx.try_recv().expect("problems published");
+        assert!(source.starts_with("cargo check"), "{source}");
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.level == "error" && d.file.ends_with("main.rs") && d.line == 1),
+            "{diags:?}"
         );
         let _ = std::fs::remove_dir_all(&ws);
     }

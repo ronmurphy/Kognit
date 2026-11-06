@@ -71,6 +71,9 @@ pub struct KognitApp {
     /// Command output from tools, mirrored into the terminal's log tab.
     output_log_tx: tokio::sync::mpsc::UnboundedSender<String>,
     output_log_rx: tokio::sync::mpsc::UnboundedReceiver<String>,
+    problems_tx: tokio::sync::mpsc::UnboundedSender<(String, Vec<crate::shell::Diagnostic>)>,
+    problems_rx: tokio::sync::mpsc::UnboundedReceiver<(String, Vec<crate::shell::Diagnostic>)>,
+    bottom: crate::bottom::BottomPanel,
     /// Further changed documents waiting their turn.
     review_queue: VecDeque<FileChange>,
     /// Development aid: a prompt from `KOGNIT_DEV_PROMPT` to send on the
@@ -90,6 +93,8 @@ impl KognitApp {
         let settings = Settings::load();
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
         let (output_log_tx, output_log_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (problems_tx, problems_rx) = tokio::sync::mpsc::unbounded_channel();
+        let bottom_tab = crate::bottom::Tab::from_setting(&settings.bottom_tab);
 
         let mut app = Self {
             settings,
@@ -117,6 +122,9 @@ impl KognitApp {
             acp_waiters: Vec::new(),
             output_log_tx,
             output_log_rx,
+            problems_tx,
+            problems_rx,
+            bottom: crate::bottom::BottomPanel::new(bottom_tab),
             review_queue: VecDeque::new(),
             dev_prompt: std::env::var("KOGNIT_DEV_PROMPT")
                 .ok()
@@ -330,6 +338,7 @@ impl KognitApp {
             instructions,
             memory,
             output_log: Some(self.output_log_tx.clone()),
+            problems: Some(self.problems_tx.clone()),
         }
     }
 
@@ -783,9 +792,9 @@ impl KognitApp {
                 if ui
                     .add(
                         egui::Button::new(if self.settings.terminal_open {
-                            "Hide Terminal"
+                            "Hide Panel"
                         } else {
-                            "Show Terminal"
+                            "Show Panel"
                         })
                         .shortcut_text("Ctrl+`"),
                     )
@@ -2016,6 +2025,14 @@ impl eframe::App for KognitApp {
         if logged && !self.settings.terminal_open {
             self.settings.terminal_open = true;
         }
+        while let Ok((source, diags)) = self.problems_rx.try_recv() {
+            let has_errors = diags.iter().any(|d| d.level == "error");
+            if self.bottom.set_problems(&source, diags) && has_errors {
+                // Errors are worth bringing forward; warnings wait their turn.
+                self.settings.terminal_open = true;
+                self.bottom.tab = crate::bottom::Tab::Problems;
+            }
+        }
         self.editor.suppress_shortcuts = self.settings.terminal_open && self.terminal.focused;
         self.terminal.shell = self.settings.terminal_shell.clone();
 
@@ -2097,14 +2114,24 @@ impl eframe::App for KognitApp {
 
         if self.settings.terminal_open {
             let root = self.files.root().map(PathBuf::from);
+            let mut jump = None;
             egui::Panel::bottom("terminal")
                 .resizable(true)
                 .default_size(240.0)
                 .frame(crate::theme::panel_frame(p.surface))
                 .show_separator_line(false)
                 .show(ui, |ui| {
-                    self.terminal.ui(ui, root);
+                    jump = self.bottom.ui(ui, &p, &mut self.terminal, root.as_deref());
                 });
+            if let Some(j) = jump {
+                self.open_file(j.path);
+                self.editor.goto_line(ctx, j.line);
+            }
+            let tab = self.bottom.tab.to_setting();
+            if self.settings.bottom_tab != tab {
+                self.settings.bottom_tab = tab.to_owned();
+                let _ = self.settings.save();
+            }
         }
 
         egui::CentralPanel::default()
