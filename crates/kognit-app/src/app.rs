@@ -307,163 +307,182 @@ impl KognitApp {
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
-        egui::Panel::top("menu").show(ui, |ui| {
-            egui::MenuBar::new().ui(ui, |ui| {
-                ui.menu_button("File", |ui| {
-                    if ui.button("New").clicked() {
-                        if !self.editor.doc.is_dirty() {
-                            self.editor.set_document(Document::new());
-                        } else {
-                            self.status = "Save or discard changes first".into();
-                        }
-                        ui.close();
-                    }
-                    if ui.button("Open File…").clicked() {
-                        if let Some(p) = rfd::FileDialog::new().pick_file() {
-                            self.request_open_file(p);
-                        }
-                        ui.close();
-                    }
-                    if ui.button("Open Folder…").clicked() {
-                        if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                            self.open_folder(p);
-                        }
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui
-                        .add_enabled(self.editor.doc.path().is_some(), egui::Button::new("Save"))
-                        .clicked()
-                    {
-                        self.editor.save();
-                        ui.close();
-                    }
-                    if ui.button("Save As…").clicked() {
-                        if let Some(p) = rfd::FileDialog::new().save_file() {
-                            match self.editor.doc.save_as(p) {
-                                Ok(()) => self.files.refresh(),
-                                Err(e) => self.status = format!("Save failed: {e}"),
-                            }
-                        }
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button("Settings…").clicked() {
-                        self.show_settings = true;
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button("Quit").clicked() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                });
-                ui.menu_button("Edit", |ui| {
-                    let editing = self.review.is_none() && !self.chat.is_busy();
-                    let has_sel = self.editor.caret.selection.is_some();
-                    let item = |ui: &mut egui::Ui, enabled: bool, label: &str, key: &str| {
-                        ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(key))
-                            .clicked()
-                    };
-                    if item(ui, editing && self.editor.doc.can_undo(), "Undo", "Ctrl+Z") {
-                        self.editor.doc.undo();
-                        self.editor.sync_from_doc();
-                        ui.close();
-                    }
-                    if item(
-                        ui,
-                        editing && self.editor.doc.can_redo(),
-                        "Redo",
-                        "Ctrl+Shift+Z",
-                    ) {
-                        self.editor.doc.redo();
-                        self.editor.sync_from_doc();
-                        ui.close();
-                    }
-                    ui.separator();
-                    if item(ui, editing && has_sel, "Cut", "Ctrl+X") {
-                        self.editor.cut(ctx);
-                        ui.close();
-                    }
-                    if item(ui, has_sel, "Copy", "Ctrl+C") {
-                        self.editor.copy(ctx);
-                        ui.close();
-                    }
-                    if item(ui, editing, "Paste", "Ctrl+V") {
-                        self.editor.paste(ctx);
-                        ui.close();
-                    }
-                    if item(ui, true, "Select All", "Ctrl+A") {
-                        self.editor.select_all(ctx);
-                        ui.close();
-                    }
-                    ui.separator();
-                    if item(ui, true, "Find…", "Ctrl+F") {
-                        self.editor.open_find();
-                        ui.close();
-                    }
-                    if item(ui, true, "Go to Line…", "Ctrl+G") {
-                        self.editor.open_goto();
-                        ui.close();
-                    }
-                    ui.separator();
-                    if item(ui, has_sel, "Ask Claude about selection", "") {
-                        self.editor.ask_claude = self.editor.selected_text();
-                        ui.close();
-                    }
-                });
-                ui.menu_button("View", |ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(if self.settings.terminal_open {
-                                "Hide Terminal"
+        let p = crate::theme::palette(ctx);
+        egui::Panel::top("menu")
+            .frame(
+                egui::Frame::NONE
+                    .fill(p.raised)
+                    .inner_margin(egui::Margin::symmetric(6, 4)),
+            )
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                egui::MenuBar::new().ui(ui, |ui| {
+                    ui.menu_button("File", |ui| {
+                        if ui.button("New").clicked() {
+                            if !self.editor.doc.is_dirty() {
+                                self.editor.set_document(Document::new());
                             } else {
-                                "Show Terminal"
-                            })
-                            .shortcut_text("Ctrl+`"),
-                        )
-                        .clicked()
-                    {
-                        self.toggle_terminal(ctx);
-                        ui.close();
-                    }
-                    ui.separator();
-                    ui.label(egui::RichText::new("Theme").weak().small());
-                    let mut pref = ctx.options(|o| o.theme_preference);
-                    let before = pref;
-                    ui.radio_value(&mut pref, egui::ThemePreference::System, "Follow system");
-                    ui.radio_value(&mut pref, egui::ThemePreference::Dark, "Dark");
-                    ui.radio_value(&mut pref, egui::ThemePreference::Light, "Light");
-                    if pref != before {
-                        ctx.set_theme(pref);
-                    }
+                                self.status = "Save or discard changes first".into();
+                            }
+                            ui.close();
+                        }
+                        if ui.button("Open File…").clicked() {
+                            if let Some(p) = rfd::FileDialog::new().pick_file() {
+                                self.request_open_file(p);
+                            }
+                            ui.close();
+                        }
+                        if ui.button("Open Folder…").clicked() {
+                            if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                                self.open_folder(p);
+                            }
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui
+                            .add_enabled(
+                                self.editor.doc.path().is_some(),
+                                egui::Button::new("Save"),
+                            )
+                            .clicked()
+                        {
+                            self.editor.save();
+                            ui.close();
+                        }
+                        if ui.button("Save As…").clicked() {
+                            if let Some(p) = rfd::FileDialog::new().save_file() {
+                                match self.editor.doc.save_as(p) {
+                                    Ok(()) => self.files.refresh(),
+                                    Err(e) => self.status = format!("Save failed: {e}"),
+                                }
+                            }
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("Settings…").clicked() {
+                            self.show_settings = true;
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("Quit").clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    });
+                    ui.menu_button("Edit", |ui| {
+                        let editing = self.review.is_none() && !self.chat.is_busy();
+                        let has_sel = self.editor.caret.selection.is_some();
+                        let item = |ui: &mut egui::Ui, enabled: bool, label: &str, key: &str| {
+                            ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(key))
+                                .clicked()
+                        };
+                        if item(ui, editing && self.editor.doc.can_undo(), "Undo", "Ctrl+Z") {
+                            self.editor.doc.undo();
+                            self.editor.sync_from_doc();
+                            ui.close();
+                        }
+                        if item(
+                            ui,
+                            editing && self.editor.doc.can_redo(),
+                            "Redo",
+                            "Ctrl+Shift+Z",
+                        ) {
+                            self.editor.doc.redo();
+                            self.editor.sync_from_doc();
+                            ui.close();
+                        }
+                        ui.separator();
+                        if item(ui, editing && has_sel, "Cut", "Ctrl+X") {
+                            self.editor.cut(ctx);
+                            ui.close();
+                        }
+                        if item(ui, has_sel, "Copy", "Ctrl+C") {
+                            self.editor.copy(ctx);
+                            ui.close();
+                        }
+                        if item(ui, editing, "Paste", "Ctrl+V") {
+                            self.editor.paste(ctx);
+                            ui.close();
+                        }
+                        if item(ui, true, "Select All", "Ctrl+A") {
+                            self.editor.select_all(ctx);
+                            ui.close();
+                        }
+                        ui.separator();
+                        if item(ui, true, "Find…", "Ctrl+F") {
+                            self.editor.open_find();
+                            ui.close();
+                        }
+                        if item(ui, true, "Go to Line…", "Ctrl+G") {
+                            self.editor.open_goto();
+                            ui.close();
+                        }
+                        ui.separator();
+                        if item(ui, has_sel, "Ask Claude about selection", "") {
+                            self.editor.ask_claude = self.editor.selected_text();
+                            ui.close();
+                        }
+                    });
+                    ui.menu_button("View", |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(if self.settings.terminal_open {
+                                    "Hide Terminal"
+                                } else {
+                                    "Show Terminal"
+                                })
+                                .shortcut_text("Ctrl+`"),
+                            )
+                            .clicked()
+                        {
+                            self.toggle_terminal(ctx);
+                            ui.close();
+                        }
+                        ui.separator();
+                        ui.label(egui::RichText::new("Theme").weak().small());
+                        let mut pref = ctx.options(|o| o.theme_preference);
+                        let before = pref;
+                        ui.radio_value(&mut pref, egui::ThemePreference::System, "Follow system");
+                        ui.radio_value(&mut pref, egui::ThemePreference::Dark, "Dark");
+                        ui.radio_value(&mut pref, egui::ThemePreference::Light, "Light");
+                        if pref != before {
+                            ctx.set_theme(pref);
+                        }
+                    });
                 });
             });
-        });
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::bottom("status").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let msg = if !self.editor.status.is_empty() {
-                    std::mem::take(&mut self.editor.status)
-                } else {
-                    String::new()
-                };
-                if !msg.is_empty() {
-                    self.status = msg;
-                }
-                ui.weak(&self.status);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(name) = self.chat.acp_agent_name() {
-                        ui.weak(format!("agent: {name}"));
-                    } else if let Some(err) = &self.provider_error {
-                        ui.colored_label(ui.visuals().warn_fg_color, err);
-                    } else if let Some((inp, out)) = self.chat.last_usage() {
-                        ui.weak(format!("last turn: {inp} in / {out} out tokens"));
+        let p = crate::theme::palette(ui.ctx());
+        egui::Panel::bottom("status")
+            .frame(
+                egui::Frame::NONE
+                    .fill(p.raised)
+                    .inner_margin(egui::Margin::symmetric(10, 3)),
+            )
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let msg = if !self.editor.status.is_empty() {
+                        std::mem::take(&mut self.editor.status)
+                    } else {
+                        String::new()
+                    };
+                    if !msg.is_empty() {
+                        self.status = msg;
                     }
+                    ui.weak(&self.status);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if let Some(name) = self.chat.acp_agent_name() {
+                            ui.weak(format!("agent: {name}"));
+                        } else if let Some(err) = &self.provider_error {
+                            ui.colored_label(ui.visuals().warn_fg_color, err);
+                        } else if let Some((inp, out)) = self.chat.last_usage() {
+                            ui.weak(format!("last turn: {inp} in / {out} out tokens"));
+                        }
+                    });
                 });
             });
-        });
     }
 
     fn settings_window(&mut self, ctx: &egui::Context) {
@@ -1174,6 +1193,7 @@ impl eframe::App for KognitApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
+        crate::theme::apply(ctx);
         // 1. Absorb anything the background agent produced since last frame.
         self.poll_models();
         self.chat.set_auto_approve(self.settings.auto_approve_tools);
@@ -1240,22 +1260,33 @@ impl eframe::App for KognitApp {
         self.menu_bar(ui);
         self.status_bar(ui);
 
+        let p = crate::theme::palette(ctx);
         egui::Panel::left("files")
             .resizable(true)
             .default_size(220.0)
+            .frame(crate::theme::panel_frame(p.surface))
+            .show_separator_line(false)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.heading("Files");
+                    crate::theme::pane_title(ui, &p, "Files");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("refresh").clicked() {
+                        if ui
+                            .small_button("↻")
+                            .on_hover_text("Re-read the folder")
+                            .clicked()
+                        {
                             self.files.refresh();
                         }
                     });
                 });
                 if let Some(root) = self.files.root() {
-                    ui.weak(root.display().to_string());
+                    let name = root
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| root.display().to_string());
+                    ui.weak(name).on_hover_text(root.display().to_string());
                 }
-                ui.separator();
+                ui.add_space(4.0);
                 if let Some(path) = self.files.ui(ui) {
                     self.request_open_file(path);
                 }
@@ -1264,6 +1295,8 @@ impl eframe::App for KognitApp {
         egui::Panel::right("chat")
             .resizable(true)
             .default_size(420.0)
+            .frame(crate::theme::panel_frame(p.surface))
+            .show_separator_line(false)
             .show(ui, |ui| {
                 let agent = self.agent_context();
                 let header = HeaderOptions {
@@ -1283,22 +1316,26 @@ impl eframe::App for KognitApp {
             egui::Panel::bottom("terminal")
                 .resizable(true)
                 .default_size(240.0)
+                .frame(crate::theme::panel_frame(p.surface))
+                .show_separator_line(false)
                 .show(ui, |ui| {
                     self.terminal.ui(ui, root);
                 });
         }
 
-        egui::CentralPanel::default().show(ui, |ui| {
-            if let Some((_, review, applied)) = &mut self.review {
-                match review_ui(ui, review, *applied) {
-                    ReviewAction::None => {}
-                    ReviewAction::Apply => self.finish_review(true),
-                    ReviewAction::Discard => self.finish_review(false),
+        egui::CentralPanel::default()
+            .frame(crate::theme::base_frame(&p))
+            .show(ui, |ui| {
+                if let Some((_, review, applied)) = &mut self.review {
+                    match review_ui(ui, review, *applied) {
+                        ReviewAction::None => {}
+                        ReviewAction::Apply => self.finish_review(true),
+                        ReviewAction::Discard => self.finish_review(false),
+                    }
+                } else {
+                    self.editor.ui(ui, self.chat.is_busy());
                 }
-            } else {
-                self.editor.ui(ui, self.chat.is_busy());
-            }
-        });
+            });
 
         // 3. Floating windows.
         if self.show_settings {

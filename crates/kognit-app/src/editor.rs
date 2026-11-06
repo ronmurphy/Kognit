@@ -499,6 +499,7 @@ impl EditorPane {
                     egui::TextEdit::multiline(&mut self.text)
                         .id(id)
                         .code_editor()
+                        .frame(egui::Frame::NONE)
                         .interactive(!read_only)
                         .desired_width(f32::INFINITY)
                         .layouter(&mut layouter),

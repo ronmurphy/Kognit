@@ -9,7 +9,21 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-06
 
-### A guide to Kognit for the assistant, on both backends - commit: pending
+### UI overhaul phase 1: theme and spacing - commit: pending
+- New `theme.rs`: one palette per theme built from layers (`base` for the
+  editor and terminal, `surface` for side panels, `raised` for the menu,
+  status bar, cards and inputs), a cyan accent for selection, focus and
+  links, thin 1px borders instead of egui's two-tone separators, 4px widget
+  and 6px window rounding, soft shadows, and roomier spacing. Every panel
+  is edge to edge in its layer; the editor text sits directly on `base`
+  with no box. Pane titles are small muted caps ("FILES", "CHAT"). Diff and
+  tool-result colours come from the palette. Dark and light both covered;
+  the View menu's theme choice still applies.
+- `docs/UI-DESIGN.md` holds the plan for the remaining phases (tabs, title
+  bar and command palette, bottom panel).
+- Files: `crates/kognit-app/src/{theme,app,editor,chat,review,main}.rs`.
+
+### A guide to Kognit for the assistant, on both backends - commit 1f8c724
 - `docs/AGENT-GUIDE.md`: what Kognit is, how the review and approval flow
   works, the `.kognit/` folder, good habits, and a reference for every
   tool. Compiled into the binary. The API model gets the `common` and

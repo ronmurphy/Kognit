@@ -73,18 +73,8 @@ pub fn review_ui(ui: &mut egui::Ui, review: &mut DiffReview, applied: bool) -> R
 
     // Colours that read on both light and dark themes: a faint tint for the
     // row background and a stronger one for the +/- gutter.
-    let dark = ui.visuals().dark_mode;
-    let (add_bg, del_bg) = if dark {
-        (
-            egui::Color32::from_rgba_unmultiplied(40, 120, 60, 60),
-            egui::Color32::from_rgba_unmultiplied(150, 50, 50, 60),
-        )
-    } else {
-        (
-            egui::Color32::from_rgba_unmultiplied(120, 220, 140, 90),
-            egui::Color32::from_rgba_unmultiplied(250, 150, 150, 90),
-        )
-    };
+    let palette = crate::theme::palette(ui.ctx());
+    let (add_bg, del_bg) = palette.diff_tints();
 
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -92,9 +82,7 @@ pub fn review_ui(ui: &mut egui::Ui, review: &mut DiffReview, applied: bool) -> R
             for (i, hunk) in review.hunks.iter_mut().enumerate() {
                 let frame_stroke = match hunk.decision {
                     Decision::Pending => ui.visuals().widgets.noninteractive.bg_stroke,
-                    Decision::Accepted => {
-                        egui::Stroke::new(1.5, egui::Color32::from_rgb(90, 170, 90))
-                    }
+                    Decision::Accepted => egui::Stroke::new(1.5, palette.ok),
                     Decision::Rejected => egui::Stroke::new(1.5, ui.visuals().error_fg_color),
                 };
                 egui::Frame::group(ui.style())

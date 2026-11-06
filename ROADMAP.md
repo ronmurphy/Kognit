@@ -149,8 +149,11 @@ the same rules:
 
 ## Editor and UI
 
-- Tabs / MDI (milestone 5). *(requested; also removes the save prompt
-  between multi-file reviews.)*
+- **UI overhaul** (see `docs/UI-DESIGN.md`): ~~1. theme and spacing~~ done;
+  2. tabs; 3. custom title bar and command palette; 4. bottom panel with
+  Terminal / Problems / Logs.
+- ~~Tabs / MDI (milestone 5)~~ part of the overhaul, phase 2. *(requested;
+  also removes the save prompt between multi-file reviews.)*
 - Better text view: line numbers, current-line highlight, bracket matching,
   soft wrap toggle, minimap maybe. Eventually the rope-backed view.
 - Split view: edit and preview side by side for Markdown.
