@@ -9,6 +9,17 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
+### Chat panel cannot vanish; long transcripts are windowed - commit: pending
+- Reported once when loading a month-long Claude Code session: the chat
+  panel disappeared. Two guards: the panel's width is now capped at 65% of
+  the window (a right panel that grows past the edge looks gone), and the
+  transcript's contents can no longer widen it (long code lines and URLs
+  clip instead). Also, only the newest 300 entries are drawn, with a
+  "Show earlier messages" button, and the whole-chat text for the copy menu
+  is built only when a menu opens instead of every frame, which with
+  thousands of turns was most of the frame time.
+- Files: `crates/kognit-app/src/{chat,app}.rs`.
+
 ### UI overhaul phase 4: bottom panel with Terminal, Problems and Logs - commit: pending
 - The terminal panel is now a bottom panel with three tabs. **Problems**
   holds the diagnostics from the last `get_diagnostics` and the failing

@@ -224,6 +224,9 @@ pub struct ChatPanel {
     acp_interact_tx: Option<kognit_ai::InteractSender>,
     /// Give the input box keyboard focus on the next frame.
     focus_input: bool,
+    /// How many of the newest entries are drawn (older ones on request), so
+    /// a month-long replayed session does not stall every frame.
+    visible: usize,
     /// Where chats are saved (set by the app each frame from the workspace).
     store_dir: Option<PathBuf>,
     /// Id of the chat on screen once it has been saved at least once.
@@ -274,6 +277,7 @@ impl ChatPanel {
             acp_tools: HashMap::new(),
             acp_interact_tx: None,
             focus_input: false,
+            visible: 300,
             store_dir: None,
             chat_id: None,
             chat_created: None,
@@ -790,6 +794,7 @@ impl ChatPanel {
     }
 
     pub fn clear(&mut self) {
+        self.visible = 300;
         self.autosave();
         self.chat_id = None;
         self.chat_created = None;
@@ -1471,42 +1476,14 @@ impl ChatPanel {
 
     /// The whole conversation as plain text, for copying.
     pub fn transcript_text(&self) -> String {
-        let mut out = String::new();
-        for e in &self.entries {
-            match e {
-                Entry::User(t) => out.push_str(&format!("You: {t}\n\n")),
-                Entry::Assistant { text, .. } if !text.trim().is_empty() => {
-                    out.push_str(&format!("Claude: {text}\n\n"))
-                }
-                Entry::Assistant { .. } => {}
-                Entry::Tool {
-                    name,
-                    summary,
-                    result,
-                } => {
-                    let status = match result {
-                        None => "pending".to_owned(),
-                        Some((_, false)) => "ok".to_owned(),
-                        Some((_, true)) => "error".to_owned(),
-                    };
-                    out.push_str(&format!("[tool {name} {summary} -> {status}]\n"));
-                    if let Some((r, _)) = result {
-                        out.push_str(&format!("{}\n", truncate(r, 4000)));
-                    }
-                    out.push('\n');
-                }
-                Entry::Info(t) => out.push_str(&format!("({t})\n\n")),
-                Entry::Error(t) => out.push_str(&format!("Error: {t}\n\n")),
-            }
-        }
-        out
+        transcript_text_of(&self.entries)
     }
 
     /// Right-click menu offered on every transcript entry.
     fn copy_menu(
         response: &egui::Response,
         this_text: &str,
-        whole: &str,
+        whole: &dyn Fn() -> String,
         copied: &mut Option<String>,
     ) {
         response.interact(egui::Sense::click()).context_menu(|ui| {
@@ -1515,7 +1492,7 @@ impl ChatPanel {
                 ui.close();
             }
             if ui.button("Copy whole chat").clicked() {
-                *copied = Some(whole.to_owned());
+                *copied = Some(whole());
                 ui.close();
             }
         });
@@ -1524,10 +1501,29 @@ impl ChatPanel {
     fn transcript(&mut self, ui: &mut egui::Ui) {
         self.refresh_code_theme();
         let show_thinking = self.show_thinking;
-        // Built lazily: only when a menu is opened does it get used.
-        let whole = self.transcript_text();
+        // Nothing in the transcript may widen the panel: a long code line or
+        // URL overflows and is clipped instead of pushing the panel past the
+        // window edge.
+        ui.set_max_width(ui.available_width());
+        // The whole-chat text is only built if a copy menu asks for it; with
+        // thousands of turns, building it every frame was most of the frame.
+        let entries = &self.entries;
+        let whole = || transcript_text_of(entries);
         let mut copied: Option<String> = None;
-        for (i, entry) in self.entries.iter().enumerate() {
+        // A very long transcript (a month of Claude Code) is windowed: the
+        // last `visible` turns are drawn, with a button for the rest.
+        let start = self.entries.len().saturating_sub(self.visible);
+        if start > 0 {
+            ui.vertical_centered(|ui| {
+                if ui
+                    .small_button(format!("Show {} earlier messages", start.min(300)))
+                    .clicked()
+                {
+                    self.visible += 300;
+                }
+            });
+        }
+        for (i, entry) in self.entries.iter().enumerate().skip(start) {
             match entry {
                 Entry::User(text) => {
                     let r = egui::Frame::group(ui.style())
@@ -1695,6 +1691,39 @@ fn themed_viewer() -> CommonMarkViewer<'static> {
     CommonMarkViewer::new()
         .syntax_theme_dark(crate::code_theme::DARK_TM)
         .syntax_theme_light(crate::code_theme::LIGHT_TM)
+}
+
+/// Plain text of a transcript, for copying and for recaps.
+pub(crate) fn transcript_text_of(entries: &[Entry]) -> String {
+    let mut out = String::new();
+    for e in entries {
+        match e {
+            Entry::User(t) => out.push_str(&format!("You: {t}\n\n")),
+            Entry::Assistant { text, .. } if !text.trim().is_empty() => {
+                out.push_str(&format!("Claude: {text}\n\n"))
+            }
+            Entry::Assistant { .. } => {}
+            Entry::Tool {
+                name,
+                summary,
+                result,
+            } => {
+                let status = match result {
+                    None => "pending".to_owned(),
+                    Some((_, false)) => "ok".to_owned(),
+                    Some((_, true)) => "error".to_owned(),
+                };
+                out.push_str(&format!("[tool {name} {summary} -> {status}]\n"));
+                if let Some((r, _)) = result {
+                    out.push_str(&format!("{}\n", truncate(r, 4000)));
+                }
+                out.push('\n');
+            }
+            Entry::Info(t) => out.push_str(&format!("({t})\n\n")),
+            Entry::Error(t) => out.push_str(&format!("Error: {t}\n\n")),
+        }
+    }
+    out
 }
 
 fn display_label(m: &ModelInfo) -> String {
