@@ -1624,14 +1624,29 @@ impl ChatPanel {
                 }
                 let ctrl_enter = response.has_focus()
                     && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
-                // Ctrl+V in the box with a picture on the clipboard attaches
-                // it; text on the clipboard pastes as usual.
-                if response.has_focus()
-                    && !self.busy
-                    && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::V))
-                {
+                // Ctrl+V with a picture on the clipboard attaches it; text
+                // pastes as usual. Plain Ctrl+V never reaches us as a key:
+                // egui's window layer turns it into a Paste event (text) or
+                // a PasteImage event (no text, an image), so listen for the
+                // latter. Ctrl+Shift+V is not a clipboard shortcut to egui
+                // and arrives as a key, so read the clipboard ourselves then.
+                if response.has_focus() && !self.busy {
+                    let pasted = ui.input(|i| {
+                        i.events.iter().find_map(|e| match e {
+                            egui::Event::PasteImage(img) => Some(img.clone()),
+                            _ => None,
+                        })
+                    });
                     let ctx = ui.ctx().clone();
-                    self.attach_clipboard_image(&ctx);
+                    if let Some(img) = pasted {
+                        let result =
+                            crate::screenshot::encode_png(&img, crate::screenshot::MAX_EDGE);
+                        self.attach_png(&ctx, "pasted image", result);
+                    } else if ui.input(|i| {
+                        i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::V)
+                    }) {
+                        self.attach_clipboard_image(&ctx);
+                    }
                 }
                 ui.horizontal(|ui| {
                     let send = ui
