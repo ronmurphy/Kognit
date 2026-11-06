@@ -417,6 +417,21 @@ reviews, the agent and double clicks) pins. `pin_if_touched` runs each
 frame so typing in a preview keeps it. Open files and the active one are
 saved in settings and restored with the workspace; previews are not.
 
+## Window chrome
+
+With `custom_title_bar` (the default) the window is created without
+decorations and `app.rs` draws a 36px `title_bar` panel: an invisible
+click-and-drag interaction registered first over the whole bar (so the
+widgets drawn after it win clicks) sends `ViewportCommand::StartDrag` on
+drag and toggles `Maximized` on double click; the menus, the title and the
+three window buttons are placed by explicit rectangles. `resize_edges`
+adds eight invisible drag strips along the window border in the foreground
+layer, each sending `BeginResize(direction)` and setting the matching
+cursor; they are skipped when maximised. The system title bar can be
+restored from Settings, which sends `Decorations(true)` live and is read
+in `main.rs` before the window is built. egui 0.37 and winit implement the
+moves on X11 and Wayland.
+
 ## Theme
 
 `theme.rs` owns every colour and spacing value. A `Palette` per theme
