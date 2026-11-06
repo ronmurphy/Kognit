@@ -38,7 +38,9 @@ command environment is scrubbed of them and the commit tool refuses them.
 - `.kognit/theme.toml`: an optional project theme. `[dark]` and `[light]`
   tables of `#rrggbb` colours; keys `base`, `surface`, `raised`, `hover`,
   `active`, `border`, `accent`, `text`, `muted`, `ok`, `warn`, `err`, all
-  optional (unset keys keep the built-in value). Kognit applies it the
+  optional (unset keys keep the built-in value); an optional
+  `[dark.syntax]` / `[light.syntax]` table sets `keyword`, `string`,
+  `number`, `type`, `function`, `comment` for full-colour code. Kognit applies it the
   moment the file is saved, so when the user asks for a theme, write this
   file with `open_file(".kognit/theme.toml", create: true)` and
   `write_document`; they see it as soon as they accept the review. Keep

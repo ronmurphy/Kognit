@@ -13,6 +13,14 @@ ok = "#a6e3a1"
 warn = "#f9e2af"
 err = "#f38ba8"
 
+[dark.syntax]
+keyword = "#cba6f7"
+string = "#a6e3a1"
+number = "#fab387"
+type = "#f9e2af"
+function = "#89b4fa"
+comment = "#7f849c"
+
 [light]
 base = "#eff1f5"
 surface = "#e6e9ef"
@@ -26,3 +34,11 @@ muted = "#6c6f85"
 ok = "#40a02b"
 warn = "#df8e1d"
 err = "#d20f39"
+
+[light.syntax]
+keyword = "#8839ef"
+string = "#40a02b"
+number = "#fe640b"
+type = "#df8e1d"
+function = "#1e66f5"
+comment = "#7c7f93"

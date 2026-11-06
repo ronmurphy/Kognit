@@ -51,6 +51,14 @@ pub struct Settings {
     /// "builtin", "user", "project", or a shipped palette's name.
     #[serde(default = "default_palette")]
     pub theme_palette: String,
+    /// "quiet" (attention-based: bold keywords, accent strings) or "full"
+    /// (the usual rainbow, in the palette's colours).
+    #[serde(default = "default_code_colors")]
+    pub code_colors: String,
+}
+
+fn default_code_colors() -> String {
+    "quiet".to_owned()
 }
 
 fn default_palette() -> String {
@@ -83,6 +91,7 @@ impl Default for Settings {
             open_list_collapsed: false,
             custom_title_bar: true,
             theme_palette: "auto".to_owned(),
+            code_colors: "quiet".to_owned(),
         }
     }
 }

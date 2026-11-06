@@ -9,7 +9,22 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-06
 
-### UI overhaul phase 3c: themes are data - commit: pending
+### UI overhaul phase 3d: code colours from the theme, quiet by default - commit: pending
+- Code is highlighted from the palette, so every theme colours code in
+  its own colours, in the editor, the chat's code blocks and the Markdown
+  preview. Two flavours in View ▸ Theme ▸ Code: **Quiet** (default:
+  keywords and defined names bold in the text colour, using the bold
+  JetBrains Mono now embedded; comments faded; strings in the accent;
+  numbers in the warn hue; errors red) and **Full colour** (each token type
+  in a colour from the palette's new `syntax` table, which shipped palettes
+  set from their schemes and theme files may set; unset keys are derived).
+- The editor runs syntect itself with the generated theme and caches the
+  layout job until the text, language, theme or font size changes. The
+  Markdown renderer gets the same mapping as a generated `.tmTheme`.
+- Files: `crates/kognit-app/src/{code_theme,theme,editor,chat,app,fonts,config}.rs`,
+  `assets/themes/*.toml`, `assets/fonts/JetBrainsMono-Bold.ttf` (now used).
+
+### UI overhaul phase 3c: themes are data - commits ac43926, 68058b5
 - `~/.config/kognit/theme.toml` (user) or `.kognit/theme.toml` (project,
   wins) override the built-in palettes: `[dark]` and `[light]` tables of
   `#rrggbb` colours, every key optional. The files are watched (mtime, once

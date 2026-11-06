@@ -31,6 +31,8 @@ egui = "0.37"
 egui_extras = { version = "0.37", features = ["syntect", "all_loaders"] }
 # Renders Markdown (headings, lists, code blocks, images) inside egui.
 egui_commonmark = { version = "0.26", features = ["better_syntax_highlighting"] }
+# Syntax highlighting themed from Kognit's palette (same build as egui_extras uses).
+syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
 # Native file/folder dialogs via the XDG desktop portal (no GTK headers needed).
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal", "pollster"] }
 # Where to put config.toml on each OS.

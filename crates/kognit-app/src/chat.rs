@@ -171,6 +171,8 @@ pub struct ChatPanel {
     streaming_thinking: String,
     rx: Option<mpsc::UnboundedReceiver<UiEvent>>,
     md_cache: CommonMarkCache,
+    /// Which theme generation the Markdown cache's code theme matches.
+    md_theme_key: u64,
     last_usage: Option<(u64, u64)>,
     show_thinking: bool,
     /// Something the model needs to know before the next turn, e.g. that the
@@ -233,6 +235,7 @@ impl ChatPanel {
             streaming_thinking: String::new(),
             rx: None,
             md_cache: CommonMarkCache::default(),
+            md_theme_key: u64::MAX,
             last_usage: None,
             show_thinking: true,
             pending_note: None,
@@ -715,6 +718,18 @@ impl ChatPanel {
         self.streaming_text.clear();
         self.streaming_thinking.clear();
         self.pending_note = None;
+    }
+
+    /// Make sure the Markdown cache carries the current palette's code
+    /// theme. Called before anything is rendered each frame.
+    fn refresh_code_theme(&mut self) {
+        let mode = crate::theme::code_colors();
+        crate::code_theme::ensure_markdown_theme(
+            &mut self.md_cache,
+            &mut self.md_theme_key,
+            crate::code_theme::theme_key(mode),
+            mode,
+        );
     }
 
     /// Tell the panel where to save chats (the workspace's `.kognit/chats`).
@@ -1348,6 +1363,7 @@ impl ChatPanel {
     }
 
     fn transcript(&mut self, ui: &mut egui::Ui) {
+        self.refresh_code_theme();
         let show_thinking = self.show_thinking;
         // Built lazily: only when a menu is opened does it get used.
         let whole = self.transcript_text();
@@ -1380,7 +1396,7 @@ impl ChatPanel {
                                 .id_salt(("thinking", i))
                                 .show(ui, |ui| ui.weak(thinking));
                             }
-                            CommonMarkViewer::new().show(ui, &mut self.md_cache, text);
+                            themed_viewer().show(ui, &mut self.md_cache, text);
                         })
                         .response;
                     Self::copy_menu(&r, text, &whole, &mut copied);
@@ -1453,7 +1469,7 @@ impl ChatPanel {
             }
             if !self.streaming_text.is_empty() {
                 ui.label(egui::RichText::new("Claude").strong().small());
-                CommonMarkViewer::new().show(ui, &mut self.md_cache, &self.streaming_text);
+                themed_viewer().show(ui, &mut self.md_cache, &self.streaming_text);
             }
         }
     }
@@ -1512,6 +1528,14 @@ fn system_prompt(agent: &AgentContext) -> String {
             None => String::new(),
         },
     )
+}
+
+/// A Markdown viewer whose code blocks use the palette's code colours
+/// (registered with the cache by `refresh_code_theme`).
+fn themed_viewer() -> CommonMarkViewer<'static> {
+    CommonMarkViewer::new()
+        .syntax_theme_dark(crate::code_theme::DARK_TM)
+        .syntax_theme_light(crate::code_theme::LIGHT_TM)
 }
 
 fn display_label(m: &ModelInfo) -> String {

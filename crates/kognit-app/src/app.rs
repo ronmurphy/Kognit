@@ -843,6 +843,24 @@ impl KognitApp {
                             tracing::warn!("could not save settings: {e}");
                         }
                     }
+                    ui.separator();
+                    ui.label(egui::RichText::new("Code").weak().small());
+                    use crate::code_theme::CodeColors;
+                    let mut code = CodeColors::from_setting(&self.settings.code_colors);
+                    let before = code;
+                    ui.radio_value(&mut code, CodeColors::Quiet, "Quiet")
+                        .on_hover_text(
+                            "Bold keywords, accent strings, faded comments. Colour is kept \
+                             for what the AI is doing.",
+                        );
+                    ui.radio_value(&mut code, CodeColors::Full, "Full colour")
+                        .on_hover_text("Every token type in its own colour, from the palette.");
+                    if code != before {
+                        self.settings.code_colors = code.to_setting().to_owned();
+                        if let Err(e) = self.settings.save() {
+                            tracing::warn!("could not save settings: {e}");
+                        }
+                    }
                 });
             });
         });
@@ -1934,6 +1952,9 @@ impl eframe::App for KognitApp {
             let root = self.files.root().map(PathBuf::from);
             crate::theme::set_choice(crate::theme::Choice::from_setting(
                 &self.settings.theme_palette,
+            ));
+            crate::theme::set_code_colors(crate::code_theme::CodeColors::from_setting(
+                &self.settings.code_colors,
             ));
             crate::theme::apply(ctx, root.as_deref());
         }

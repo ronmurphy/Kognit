@@ -436,6 +436,24 @@ restored from Settings, which sends `Decorations(true)` live and is read
 in `main.rs` before the window is built. egui 0.37 and winit implement the
 moves on X11 and Wayland.
 
+## Code colours
+
+`code_theme.rs` turns a `Palette` into a syntect `Theme` in one of two
+flavours. *Quiet* maps syntect scopes onto Rougier's attention faces:
+keywords and defined names strong (text colour, the bold JetBrains Mono
+registered as the `mono-bold` family in `fonts.rs`, since egui has no
+weight axis), comments faded (`muted`, italic), strings salient
+(`accent`), numbers and constants popping out (`warn`), errors `err`.
+*Full* uses the palette's `syntax` colours (settable per theme file,
+derived otherwise). The editor's layouter calls `highlight`, which runs
+syntect itself and caches the last `LayoutJob` by a hash of text, language,
+theme generation and font size; the Markdown renderer cannot take a theme
+object, so `tm_theme_xml` writes the same mapping as a `.tmTheme` plist and
+`ensure_markdown_theme` registers it (dark and light) with each
+`CommonMarkCache` whenever the generation changes, clearing the rendered
+blocks so they recolour. The flavour is in Settings (`code_colors`) and in
+the theme store so a change bumps the generation.
+
 ## Theme
 
 Which palette is in use is a `Choice` (Settings `theme_palette`): built-in,

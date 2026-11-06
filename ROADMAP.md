@@ -151,8 +151,8 @@ the same rules:
 
 - **UI overhaul** (see `docs/UI-DESIGN.md`): ~~1. theme and spacing~~ done;
   ~~2. open documents (Open list + header line)~~ done; ~~3a. custom title
-  bar~~ done; ~~3b. command palette~~ done; ~~3c. theme file~~ done; 3d.
-  quiet attention-based highlighting; 4. bottom panel with
+  bar~~ done; ~~3b. command palette~~ done; ~~3c. theme file~~ done; ~~3d.
+  quiet attention-based highlighting~~ done; 4. bottom panel with
   Terminal / Problems / Logs; 5. rearrangeable panes (`egui_tiles`).
 - ~~Tabs / MDI (milestone 5)~~ part of the overhaul, phase 2. *(requested;
   also removes the save prompt between multi-file reviews.)*

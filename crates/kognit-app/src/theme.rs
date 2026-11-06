@@ -49,11 +49,65 @@ pub struct Palette {
     pub ok: Color32,
     pub warn: Color32,
     pub err: Color32,
+    /// Colours for the "full" code highlighting.
+    pub syntax: Syntax,
+}
+
+/// Token colours for full syntax highlighting. Themes may set them in a
+/// `[dark.syntax]` / `[light.syntax]` table; otherwise they are derived
+/// from the palette (`Syntax::derived`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Syntax {
+    pub keyword: Color32,
+    pub string: Color32,
+    pub number: Color32,
+    pub type_: Color32,
+    pub function: Color32,
+    pub comment: Color32,
+}
+
+impl Syntax {
+    /// Sensible token colours from a palette that sets none: keywords in
+    /// the accent, strings in `ok`, numbers in `warn`, types between accent
+    /// and text, functions in text, comments muted.
+    pub fn derived(
+        base: Color32,
+        accent: Color32,
+        text: Color32,
+        muted: Color32,
+        ok: Color32,
+        warn: Color32,
+    ) -> Self {
+        let _ = base;
+        Self {
+            keyword: accent,
+            string: ok,
+            number: warn,
+            type_: mix(accent, text, 0.5),
+            function: text,
+            comment: muted,
+        }
+    }
+}
+
+/// Linear blend of two colours, `t` towards `b`.
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let ch = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(ch(a.r(), b.r()), ch(a.g(), b.g()), ch(a.b(), b.b()))
 }
 
 impl Palette {
     pub fn dark() -> Self {
+        let (base, accent, text, muted, ok, warn) = (
+            Color32::from_rgb(0x16, 0x16, 0x16),
+            Color32::from_rgb(0x4f, 0xc1, 0xe9),
+            Color32::from_rgb(0xe6, 0xe6, 0xe6),
+            Color32::from_rgb(0x9a, 0x9a, 0x9a),
+            Color32::from_rgb(0x6c, 0xc0, 0x70),
+            Color32::from_rgb(0xe0, 0xb3, 0x4a),
+        );
         Self {
+            syntax: Syntax::derived(base, accent, text, muted, ok, warn),
             base: Color32::from_rgb(0x16, 0x16, 0x16),
             surface: Color32::from_rgb(0x1e, 0x1e, 0x1e),
             raised: Color32::from_rgb(0x25, 0x25, 0x25),
@@ -70,7 +124,16 @@ impl Palette {
     }
 
     pub fn light() -> Self {
+        let (base, accent, text, muted, ok, warn) = (
+            Color32::from_rgb(0xff, 0xff, 0xff),
+            Color32::from_rgb(0x1a, 0x73, 0xe8),
+            Color32::from_rgb(0x1f, 0x1f, 0x1f),
+            Color32::from_rgb(0x6b, 0x6b, 0x6b),
+            Color32::from_rgb(0x2e, 0x8b, 0x3a),
+            Color32::from_rgb(0xb0, 0x7a, 0x00),
+        );
         Self {
+            syntax: Syntax::derived(base, accent, text, muted, ok, warn),
             base: Color32::from_rgb(0xff, 0xff, 0xff),
             surface: Color32::from_rgb(0xf5, 0xf5, 0xf5),
             raised: Color32::from_rgb(0xec, 0xec, 0xec),
@@ -125,6 +188,22 @@ impl Palette {
         set(&mut self.ok, &spec.ok);
         set(&mut self.warn, &spec.warn);
         set(&mut self.err, &spec.err);
+        // Syntax colours: re-derive from the (possibly changed) palette, then
+        // apply any the file sets explicitly.
+        self.syntax = Syntax::derived(
+            self.base,
+            self.accent,
+            self.text,
+            self.muted,
+            self.ok,
+            self.warn,
+        );
+        set(&mut self.syntax.keyword, &spec.syntax.keyword);
+        set(&mut self.syntax.string, &spec.syntax.string);
+        set(&mut self.syntax.number, &spec.syntax.number);
+        set(&mut self.syntax.type_, &spec.syntax.type_);
+        set(&mut self.syntax.function, &spec.syntax.function);
+        set(&mut self.syntax.comment, &spec.syntax.comment);
         self
     }
 
@@ -143,6 +222,14 @@ impl Palette {
             ok: Some(hex(self.ok)),
             warn: Some(hex(self.warn)),
             err: Some(hex(self.err)),
+            syntax: SyntaxSpec {
+                keyword: Some(hex(self.syntax.keyword)),
+                string: Some(hex(self.syntax.string)),
+                number: Some(hex(self.syntax.number)),
+                type_: Some(hex(self.syntax.type_)),
+                function: Some(hex(self.syntax.function)),
+                comment: Some(hex(self.syntax.comment)),
+            },
         }
     }
 
@@ -174,6 +261,21 @@ pub struct PaletteSpec {
     pub ok: Option<String>,
     pub warn: Option<String>,
     pub err: Option<String>,
+    /// `[dark.syntax]` / `[light.syntax]`: colours for full highlighting.
+    #[serde(default)]
+    pub syntax: SyntaxSpec,
+}
+
+/// The optional `syntax` table of a theme file.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SyntaxSpec {
+    pub keyword: Option<String>,
+    pub string: Option<String>,
+    pub number: Option<String>,
+    #[serde(rename = "type")]
+    pub type_: Option<String>,
+    pub function: Option<String>,
+    pub comment: Option<String>,
 }
 
 /// A whole theme file.
@@ -241,6 +343,7 @@ impl Choice {
 #[derive(Default)]
 struct Store {
     choice: Option<Choice>,
+    code_colors: crate::code_theme::CodeColors,
     file: Option<ThemeFile>,
     /// Which file it came from (for the Settings window).
     source: Option<PathBuf>,
@@ -270,6 +373,26 @@ pub fn workspace_theme_path(root: &Path) -> PathBuf {
 /// Where the loaded theme came from, if a file is in use.
 pub fn theme_source() -> Option<PathBuf> {
     store().lock().expect("theme store").source.clone()
+}
+
+/// Bumped whenever the loaded palette or the code-colour flavour changes;
+/// caches of coloured things compare it.
+pub fn generation() -> u64 {
+    store().lock().expect("theme store").generation
+}
+
+/// Quiet or full code colours. Bumps the generation so highlighted text
+/// and Markdown code blocks recolour.
+pub fn set_code_colors(mode: crate::code_theme::CodeColors) {
+    let mut store = store().lock().expect("theme store");
+    if store.code_colors != mode {
+        store.code_colors = mode;
+        store.generation += 1;
+    }
+}
+
+pub fn code_colors() -> crate::code_theme::CodeColors {
+    store().lock().expect("theme store").code_colors
 }
 
 /// Tell the theme which palette to use. Takes effect on the next frame.
@@ -322,8 +445,14 @@ pub fn parse_theme(text: &str) -> Result<ThemeFile, String> {
     Ok(file)
 }
 
-fn spec_entries(s: &PaletteSpec) -> [(&'static str, Option<&str>); 12] {
+fn spec_entries(s: &PaletteSpec) -> [(&'static str, Option<&str>); 18] {
     [
+        ("syntax.keyword", s.syntax.keyword.as_deref()),
+        ("syntax.string", s.syntax.string.as_deref()),
+        ("syntax.number", s.syntax.number.as_deref()),
+        ("syntax.type", s.syntax.type_.as_deref()),
+        ("syntax.function", s.syntax.function.as_deref()),
+        ("syntax.comment", s.syntax.comment.as_deref()),
         ("base", s.base.as_deref()),
         ("surface", s.surface.as_deref()),
         ("raised", s.raised.as_deref()),
