@@ -9,7 +9,18 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-06
 
-### UI overhaul phase 3a: Kognit's own title bar - commit: pending
+### UI overhaul phase 3b: command palette - commit: pending
+- Ctrl+P opens a palette under the title bar that fuzzy-matches workspace
+  files (characters in order; consecutive letters and word starts score
+  higher; `dt` finds `doc_tools.rs`). `>` or Ctrl+Shift+P switches to
+  commands: New, Open, Save, Save All, Close, Close Others, Close Saved,
+  Next/Previous File, Find, Go to Line, Select All, Toggle Terminal, New
+  Chat, Refresh Folder, Settings, Theme Dark/Light/System, Quit.
+  Up/Down/Enter/Esc; click outside closes. The window title in the title
+  bar is now a quiet box that opens the palette on click.
+- Files: `crates/kognit-app/src/{palette,app,main}.rs`.
+
+### UI overhaul phase 3a: Kognit's own title bar - commits ae6416a, bd02c59, 356229f, 550c430, 484121a
 - The window is frameless by default and draws its own 36px title bar:
   menus left, "folder · file" in the middle, minimise / maximise / close
   right. The empty bar drags the window, double-click maximises, and the

@@ -85,6 +85,14 @@ layer can be understood on its own.
 - Settings window for API key, model, effort level, thinking display, review
   mode, and API base URL.
 
+### Command palette
+
+Ctrl+P opens a box under the title bar: type a few letters of a file name
+and press Enter to open it (fuzzy: `dt` finds `doc_tools.rs`). Type `>`
+first, or press Ctrl+Shift+P, to run a command by name instead: Save All,
+Close Saved Files, Toggle Terminal, New Chat, Settings, Theme, and the
+rest. Clicking the window title in the title bar opens it too.
+
 ### The window
 
 Kognit draws its own title bar: the menus on the left, the folder and file
