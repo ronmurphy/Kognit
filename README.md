@@ -139,6 +139,12 @@ part of the bar to move the window, double-click it to maximise, and drag
 any window edge to resize. If your desktop handles windows better with its
 own decorations (some tiling window managers do), turn on **Settings ▸
 Window ▸ Use the system title bar**; it applies at once and is remembered.
+The window size is remembered too, and is never larger than the screen.
+
+**View ▸ Panels** lists the parts of the window with a tick each: Files
+(Ctrl+B), Chat (Ctrl+Shift+B) and the bottom Panel (Ctrl+`); the editor is
+always shown. **View ▸ Reset Layout** forgets dragged panel sizes if one has
+ended up somewhere silly.
 
 ## Running it
 

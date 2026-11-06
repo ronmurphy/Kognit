@@ -342,6 +342,21 @@ impl KognitApp {
         }
     }
 
+    /// Flip one boolean setting and save.
+    fn toggle_setting(&mut self, field: impl Fn(&mut Settings) -> &mut bool) {
+        let slot = field(&mut self.settings);
+        *slot = !*slot;
+        if let Err(e) = self.settings.save() {
+            tracing::warn!("could not save settings: {e}");
+        }
+    }
+
+    /// Forget every remembered panel size, scroll position and collapsed
+    /// state. The way back when a panel has been dragged somewhere silly.
+    fn reset_layout(ctx: &egui::Context) {
+        ctx.memory_mut(|m| m.data.clear());
+    }
+
     fn toggle_terminal(&mut self, ctx: &egui::Context) {
         self.settings.terminal_open = !self.settings.terminal_open;
         if self.settings.terminal_open && self.terminal.sessions.is_empty() {
@@ -789,18 +804,56 @@ impl KognitApp {
                 }
             });
             ui.menu_button("View", |ui| {
+                // The parts of the window, each a tick: off and on.
+                ui.label(egui::RichText::new("Panels").weak().small());
+                let mut files = self.settings.show_files;
                 if ui
                     .add(
-                        egui::Button::new(if self.settings.terminal_open {
-                            "Hide Panel"
-                        } else {
-                            "Show Panel"
-                        })
+                        egui::Button::new(format!("{} Files", tick(files))).shortcut_text("Ctrl+B"),
+                    )
+                    .clicked()
+                {
+                    files = !files;
+                }
+                let mut chat = self.settings.show_chat;
+                if ui
+                    .add(
+                        egui::Button::new(format!("{} Chat", tick(chat)))
+                            .shortcut_text("Ctrl+Shift+B"),
+                    )
+                    .clicked()
+                {
+                    chat = !chat;
+                }
+                ui.add_enabled(false, egui::Button::new(format!("{} Editor", tick(true))))
+                    .on_disabled_hover_text("The editor is always shown.");
+                if files != self.settings.show_files || chat != self.settings.show_chat {
+                    self.settings.show_files = files;
+                    self.settings.show_chat = chat;
+                    if let Err(e) = self.settings.save() {
+                        tracing::warn!("could not save settings: {e}");
+                    }
+                    ui.close();
+                }
+                if ui
+                    .add(
+                        egui::Button::new(format!(
+                            "{} Panel (Terminal, Problems, Logs)",
+                            tick(self.settings.terminal_open)
+                        ))
                         .shortcut_text("Ctrl+`"),
                     )
                     .clicked()
                 {
                     self.toggle_terminal(ctx);
+                    ui.close();
+                }
+                if ui
+                    .button("Reset Layout")
+                    .on_hover_text("Forget dragged panel sizes and scroll positions")
+                    .clicked()
+                {
+                    Self::reset_layout(ctx);
                     ui.close();
                 }
                 ui.separator();
@@ -1682,6 +1735,14 @@ impl KognitApp {
         if ctx.input_mut(|i| i.consume_shortcut(&term)) {
             self.toggle_terminal(ctx);
         }
+        {
+            use egui::{Key, KeyboardShortcut as Ks, Modifiers as M};
+            if ctx.input_mut(|i| i.consume_shortcut(&Ks::new(M::COMMAND | M::SHIFT, Key::B))) {
+                self.toggle_setting(|s| &mut s.show_chat);
+            } else if ctx.input_mut(|i| i.consume_shortcut(&Ks::new(M::COMMAND, Key::B))) {
+                self.toggle_setting(|s| &mut s.show_files);
+            }
+        }
         let save = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::S);
         if ctx.input_mut(|i| i.consume_shortcut(&save)) {
             if self.editor.doc.path().is_some() {
@@ -1787,6 +1848,9 @@ impl KognitApp {
             C::GoToLine => self.editor.open_goto(),
             C::SelectAll => self.editor.select_all(ctx),
             C::ToggleTerminal => self.toggle_terminal(ctx),
+            C::ToggleFiles => self.toggle_setting(|s| &mut s.show_files),
+            C::ToggleChat => self.toggle_setting(|s| &mut s.show_chat),
+            C::ResetLayout => Self::reset_layout(ctx),
             C::NewChat => self.chat.clear(),
             C::RefreshFolder => self.files.refresh(),
             C::Settings => self.show_settings = true,
@@ -1946,12 +2010,24 @@ impl KognitApp {
     }
 }
 
+/// A tick mark for an on/off menu item.
+fn tick(on: bool) -> &'static str {
+    if on {
+        "✓"
+    } else {
+        "  "
+    }
+}
+
 impl eframe::App for KognitApp {
     /// Called when the window closes: the chat on screen is saved so a
     /// conversation is never lost to a quit.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.chat.save_now();
         self.save_session();
+        if let Err(e) = self.settings.save() {
+            tracing::warn!("could not save settings: {e}");
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -2041,6 +2117,17 @@ impl eframe::App for KognitApp {
             self.chat.prefill("About the selected text: ");
         }
 
+        // Remember the window size (saved on exit) so it comes back as left.
+        ctx.input(|i| {
+            let vp = i.viewport();
+            self.settings.window_maximized = vp.maximized.unwrap_or(false);
+            if !self.settings.window_maximized {
+                if let Some(r) = vp.inner_rect {
+                    self.settings.window_size = Some([r.width(), r.height()]);
+                }
+            }
+        });
+
         // A close request with unsaved tabs is turned into a question.
         if ctx.input(|i| i.viewport().close_requested())
             && !self.quit_confirmed
@@ -2055,65 +2142,69 @@ impl eframe::App for KognitApp {
         self.status_bar(ui);
 
         let p = crate::theme::palette(ctx);
-        egui::Panel::left("files")
-            .resizable(true)
-            .default_size(220.0)
-            .frame(crate::theme::panel_frame(p.surface))
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    crate::theme::pane_title(ui, &p, "Files");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .small_button("↻")
-                            .on_hover_text("Re-read the folder")
-                            .clicked()
-                        {
-                            self.files.refresh();
-                        }
+        if self.settings.show_files {
+            egui::Panel::left("files")
+                .resizable(true)
+                .default_size(220.0)
+                .frame(crate::theme::panel_frame(p.surface))
+                .show_separator_line(false)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        crate::theme::pane_title(ui, &p, "Files");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .small_button("↻")
+                                .on_hover_text("Re-read the folder")
+                                .clicked()
+                            {
+                                self.files.refresh();
+                            }
+                        });
                     });
-                });
-                if let Some(root) = self.files.root() {
-                    let name = root
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_else(|| root.display().to_string());
-                    ui.weak(name).on_hover_text(root.display().to_string());
-                }
-                ui.add_space(4.0);
-                self.open_section(ui, &p);
-                ui.add_space(8.0);
-                crate::theme::pane_title(ui, &p, "Folder");
-                if let Some((path, pinned)) = self.files.ui(ui) {
-                    if pinned {
-                        self.request_open_file(path);
-                    } else {
-                        self.open_preview_file(path);
+                    if let Some(root) = self.files.root() {
+                        let name = root
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| root.display().to_string());
+                        ui.weak(name).on_hover_text(root.display().to_string());
                     }
-                }
-            });
+                    ui.add_space(4.0);
+                    self.open_section(ui, &p);
+                    ui.add_space(8.0);
+                    crate::theme::pane_title(ui, &p, "Folder");
+                    if let Some((path, pinned)) = self.files.ui(ui) {
+                        if pinned {
+                            self.request_open_file(path);
+                        } else {
+                            self.open_preview_file(path);
+                        }
+                    }
+                });
+        }
 
-        egui::Panel::right("chat")
-            .resizable(true)
-            .default_size(420.0)
-            // Never wider than most of the window: a panel that grows past
-            // the edge looks like it vanished.
-            .size_range(280.0..=(ctx.content_rect().width() * 0.65).max(280.0))
-            .frame(crate::theme::panel_frame(p.surface))
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                let agent = self.agent_context();
-                let header = HeaderOptions {
-                    models: &self.models,
-                    current_model: &self.settings.model,
-                    current_effort: &self.settings.effort,
-                    backend: Backend::from_setting(&self.settings.backend),
-                };
-                let action = self
-                    .chat
-                    .ui(ui, &self.rt, self.provider.clone(), &agent, header);
-                self.apply_header_action(action);
-            });
+        if self.settings.show_chat {
+            egui::Panel::right("chat")
+                .resizable(true)
+                .default_size(420.0)
+                // Never wider than most of the window: a panel that grows past
+                // the edge looks like it vanished.
+                .size_range(280.0..=(ctx.content_rect().width() * 0.65).max(280.0))
+                .frame(crate::theme::panel_frame(p.surface))
+                .show_separator_line(false)
+                .show(ui, |ui| {
+                    let agent = self.agent_context();
+                    let header = HeaderOptions {
+                        models: &self.models,
+                        current_model: &self.settings.model,
+                        current_effort: &self.settings.effort,
+                        backend: Backend::from_setting(&self.settings.backend),
+                    };
+                    let action = self
+                        .chat
+                        .ui(ui, &self.rt, self.provider.clone(), &agent, header);
+                    self.apply_header_action(action);
+                });
+        }
 
         if self.settings.terminal_open {
             let root = self.files.root().map(PathBuf::from);
