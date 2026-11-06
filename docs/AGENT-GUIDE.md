@@ -35,6 +35,14 @@ command environment is scrubbed of them and the commit tool refuses them.
 - `.kognit/logs/<name>.log`: output of commands run with a log name, one
   `[+seconds]` timestamp per line, written while the program runs.
 - `.kognit/chats/`: saved conversations.
+- `.kognit/theme.toml`: an optional project theme. `[dark]` and `[light]`
+  tables of `#rrggbb` colours; keys `base`, `surface`, `raised`, `hover`,
+  `active`, `border`, `accent`, `text`, `muted`, `ok`, `warn`, `err`, all
+  optional (unset keys keep the built-in value). Kognit applies it the
+  moment the file is saved, so when the user asks for a theme, write this
+  file with `open_file(".kognit/theme.toml", create: true)` and
+  `write_document`; they see it as soon as they accept the review. Keep
+  text on surface above 4.5:1 contrast.
 
 A `KOGNIT.md`, `CLAUDE.md` or `AGENTS.md` in the workspace root is the
 project's own instructions; follow it.

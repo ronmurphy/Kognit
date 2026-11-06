@@ -438,6 +438,16 @@ moves on X11 and Wayland.
 
 ## Theme
 
+Palettes can come from a file: `.kognit/theme.toml` in the workspace, else
+`~/.config/kognit/theme.toml`, parsed into `ThemeFile { dark, light }` of
+optional `#rrggbb` strings and laid over the built-in palette
+(`with_overrides`), so a file may set one key. `poll_theme_files` stats the
+two candidates at most once a second and bumps a generation counter when
+the loaded file changes; `apply` re-installs the style when the theme or
+the generation changed. `check_contrast` computes WCAG-style luminance
+ratios for text, muted text, hover, active, accent and border and warns
+(debug builds) below sensible minimums; the built-ins are tested to pass.
+
 `theme.rs` owns every colour and spacing value. A `Palette` per theme
 (dark, light) defines layers rather than lines: `base` for the editor and
 terminal, `surface` for side panels, `raised` for the menu, status bar,

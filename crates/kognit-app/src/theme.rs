@@ -10,8 +10,22 @@
 //! The user's choice (System / Dark / Light) stays in egui's
 //! `ThemePreference`; `apply` is called every frame and re-applies the
 //! matching palette only when the resolved theme changes.
+//!
+//! Themes are data. The built-in palettes can be overridden by a
+//! `theme.toml` with `[dark]` and `[light]` tables of `#rrggbb` colours:
+//! `~/.config/kognit/theme.toml` for the user, `.kognit/theme.toml` in the
+//! workspace for a project (the project one wins). Missing keys fall back
+//! to the built-in value, so a file can change just the accent. The files
+//! are watched (by modification time, once a second) and re-applied when
+//! they change, so the in-app assistant can write one and the user sees it
+//! at once.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Instant, SystemTime};
 
 use egui::{Color32, CornerRadius, Margin, Stroke, Vec2};
+use serde::{Deserialize, Serialize};
 
 /// The layered colour set for one theme. Dark values are the ones in the
 /// design mock-up; light mirrors them.
@@ -72,10 +86,63 @@ impl Palette {
         }
     }
 
-    pub fn for_theme(theme: egui::Theme) -> Self {
+    /// The built-in palette for a theme.
+    pub fn builtin(theme: egui::Theme) -> Self {
         match theme {
             egui::Theme::Dark => Self::dark(),
             egui::Theme::Light => Self::light(),
+        }
+    }
+
+    /// The palette in use for a theme: the built-in one, overridden by any
+    /// loaded theme file.
+    pub fn for_theme(theme: egui::Theme) -> Self {
+        let base = Self::builtin(theme);
+        let store = store().lock().expect("theme store");
+        match (&store.file, theme) {
+            (Some(f), egui::Theme::Dark) => base.with_overrides(&f.dark),
+            (Some(f), egui::Theme::Light) => base.with_overrides(&f.light),
+            (None, _) => base,
+        }
+    }
+
+    /// Apply the colours set in `spec` on top of `self`.
+    fn with_overrides(mut self, spec: &PaletteSpec) -> Self {
+        let set = |slot: &mut Color32, value: &Option<String>| {
+            if let Some(c) = value.as_deref().and_then(parse_hex) {
+                *slot = c;
+            }
+        };
+        set(&mut self.base, &spec.base);
+        set(&mut self.surface, &spec.surface);
+        set(&mut self.raised, &spec.raised);
+        set(&mut self.hover, &spec.hover);
+        set(&mut self.active, &spec.active);
+        set(&mut self.border, &spec.border);
+        set(&mut self.accent, &spec.accent);
+        set(&mut self.text, &spec.text);
+        set(&mut self.muted, &spec.muted);
+        set(&mut self.ok, &spec.ok);
+        set(&mut self.warn, &spec.warn);
+        set(&mut self.err, &spec.err);
+        self
+    }
+
+    /// The palette as a file section, every key written out.
+    fn to_spec(self) -> PaletteSpec {
+        PaletteSpec {
+            base: Some(hex(self.base)),
+            surface: Some(hex(self.surface)),
+            raised: Some(hex(self.raised)),
+            hover: Some(hex(self.hover)),
+            active: Some(hex(self.active)),
+            border: Some(hex(self.border)),
+            accent: Some(hex(self.accent)),
+            text: Some(hex(self.text)),
+            muted: Some(hex(self.muted)),
+            ok: Some(hex(self.ok)),
+            warn: Some(hex(self.warn)),
+            err: Some(hex(self.err)),
         }
     }
 
@@ -90,26 +157,288 @@ impl Palette {
     }
 }
 
+// ---- Theme files -----------------------------------------------------------
+
+/// One `[dark]` / `[light]` table of a theme file. Every key is optional.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PaletteSpec {
+    pub base: Option<String>,
+    pub surface: Option<String>,
+    pub raised: Option<String>,
+    pub hover: Option<String>,
+    pub active: Option<String>,
+    pub border: Option<String>,
+    pub accent: Option<String>,
+    pub text: Option<String>,
+    pub muted: Option<String>,
+    pub ok: Option<String>,
+    pub warn: Option<String>,
+    pub err: Option<String>,
+}
+
+/// A whole theme file.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ThemeFile {
+    #[serde(default)]
+    pub dark: PaletteSpec,
+    #[serde(default)]
+    pub light: PaletteSpec,
+}
+
+/// What is loaded right now, and from where.
+#[derive(Default)]
+struct Store {
+    file: Option<ThemeFile>,
+    /// Which file it came from (for the Settings window).
+    source: Option<PathBuf>,
+    /// The candidates and their last seen modification times, to notice
+    /// edits without a file watcher.
+    watched: Vec<(PathBuf, Option<SystemTime>)>,
+    last_check: Option<Instant>,
+    /// Bumped whenever the loaded theme changes; `apply` compares it.
+    generation: u64,
+}
+
+fn store() -> &'static Mutex<Store> {
+    static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(Store::default()))
+}
+
+/// `~/.config/kognit/theme.toml`.
+pub fn user_theme_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("kognit").join("theme.toml"))
+}
+
+/// `<workspace>/.kognit/theme.toml`.
+pub fn workspace_theme_path(root: &Path) -> PathBuf {
+    root.join(crate::workspace::KOGNIT_DIR).join("theme.toml")
+}
+
+/// Where the loaded theme came from, if a file is in use.
+pub fn theme_source() -> Option<PathBuf> {
+    store().lock().expect("theme store").source.clone()
+}
+
+/// Write the built-in palettes as a theme file the user can edit. Does not
+/// overwrite an existing file.
+pub fn write_default_theme(path: &Path) -> Result<(), String> {
+    if path.exists() {
+        return Err(format!("{} already exists", path.display()));
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let file = ThemeFile {
+        dark: Palette::dark().to_spec(),
+        light: Palette::light().to_spec(),
+    };
+    let body = toml::to_string_pretty(&file).map_err(|e| e.to_string())?;
+    let text = format!(
+        "# Kognit theme. Colours are #rrggbb. Every key is optional: a missing one\n\
+         # keeps the built-in value, so a file can change only the accent.\n\
+         # Layers: base (editor) < surface (side panels) < raised (bars, cards)\n\
+         # < hover < active. border is the 1px line between panes; accent marks\n\
+         # what the AI is doing (selection, focus, links). Saved on change, applied\n\
+         # at once.\n\n{body}"
+    );
+    std::fs::write(path, text).map_err(|e| e.to_string())
+}
+
+/// Parse a theme file's text.
+pub fn parse_theme(text: &str) -> Result<ThemeFile, String> {
+    let file: ThemeFile = toml::from_str(text).map_err(|e| e.to_string())?;
+    for (name, spec) in [("dark", &file.dark), ("light", &file.light)] {
+        for (key, value) in spec_entries(spec) {
+            if let Some(v) = value {
+                if parse_hex(v).is_none() {
+                    return Err(format!("[{name}] {key} = {v:?} is not a #rrggbb colour"));
+                }
+            }
+        }
+    }
+    Ok(file)
+}
+
+fn spec_entries(s: &PaletteSpec) -> [(&'static str, Option<&str>); 12] {
+    [
+        ("base", s.base.as_deref()),
+        ("surface", s.surface.as_deref()),
+        ("raised", s.raised.as_deref()),
+        ("hover", s.hover.as_deref()),
+        ("active", s.active.as_deref()),
+        ("border", s.border.as_deref()),
+        ("accent", s.accent.as_deref()),
+        ("text", s.text.as_deref()),
+        ("muted", s.muted.as_deref()),
+        ("ok", s.ok.as_deref()),
+        ("warn", s.warn.as_deref()),
+        ("err", s.err.as_deref()),
+    ]
+}
+
+/// `#rrggbb` (or `#rgb`) to a colour.
+pub fn parse_hex(s: &str) -> Option<Color32> {
+    let h = s.trim().strip_prefix('#')?;
+    let v = u32::from_str_radix(h, 16).ok()?;
+    match h.len() {
+        6 => Some(Color32::from_rgb(
+            (v >> 16) as u8,
+            (v >> 8 & 0xff) as u8,
+            (v & 0xff) as u8,
+        )),
+        3 => {
+            let r = ((v >> 8) & 0xf) as u8;
+            let g = ((v >> 4) & 0xf) as u8;
+            let b = (v & 0xf) as u8;
+            Some(Color32::from_rgb(r * 17, g * 17, b * 17))
+        }
+        _ => None,
+    }
+}
+
+fn hex(c: Color32) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
+}
+
+/// Look at the candidate theme files (at most once a second) and reload if
+/// one changed. Returns true when the loaded theme changed.
+fn poll_theme_files(workspace: Option<&Path>) -> bool {
+    let mut store = store().lock().expect("theme store");
+    if store
+        .last_check
+        .is_some_and(|t| t.elapsed().as_secs_f32() < 1.0)
+    {
+        return false;
+    }
+    store.last_check = Some(Instant::now());
+    // Project file first: it wins when both exist.
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(root) = workspace {
+        candidates.push(workspace_theme_path(root));
+    }
+    if let Some(p) = user_theme_path() {
+        candidates.push(p);
+    }
+    let watched: Vec<(PathBuf, Option<SystemTime>)> = candidates
+        .iter()
+        .map(|p| {
+            (
+                p.clone(),
+                std::fs::metadata(p).and_then(|m| m.modified()).ok(),
+            )
+        })
+        .collect();
+    if watched == store.watched {
+        return false;
+    }
+    store.watched = watched;
+    // Something changed: load the first file that exists and parses.
+    let mut loaded: Option<(ThemeFile, PathBuf)> = None;
+    for p in &candidates {
+        let Ok(text) = std::fs::read_to_string(p) else {
+            continue;
+        };
+        match parse_theme(&text) {
+            Ok(f) => {
+                loaded = Some((f, p.clone()));
+                break;
+            }
+            Err(e) => tracing::warn!("theme file {} ignored: {e}", p.display()),
+        }
+    }
+    let (file, source) = match loaded {
+        Some((f, p)) => (Some(f), Some(p)),
+        None => (None, None),
+    };
+    if file != store.file {
+        store.file = file;
+        store.source = source;
+        store.generation += 1;
+        return true;
+    }
+    false
+}
+
+/// Relative luminance ratio between two colours (1 = same, 21 = max).
+fn contrast(a: Color32, b: Color32) -> f32 {
+    fn lum(c: Color32) -> f32 {
+        let ch = |v: u8| {
+            let v = v as f32 / 255.0;
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
+    }
+    let (l1, l2) = (lum(a) + 0.05, lum(b) + 0.05);
+    if l1 > l2 {
+        l1 / l2
+    } else {
+        l2 / l1
+    }
+}
+
+/// Warn (debug builds) when a palette would make something invisible: text
+/// on the surface below 4.5:1, or a hover / active fill that does not
+/// stand out from what it sits on. Returns the complaints so a test can
+/// check the built-ins pass.
+pub fn check_contrast(name: &str, p: &Palette) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut need = |what: &str, a: Color32, b: Color32, min: f32| {
+        let c = contrast(a, b);
+        if c < min {
+            out.push(format!("{name}: {what} contrast {c:.2} (< {min})"));
+        }
+    };
+    need("text on surface", p.text, p.surface, 4.5);
+    need("text on base", p.text, p.base, 4.5);
+    need("muted text on surface", p.muted, p.surface, 3.0);
+    // Hover and active fills sit on the side panels (rows, lists), so they
+    // are judged against `surface`.
+    need("hover fill on surface", p.hover, p.surface, 1.15);
+    need("active fill on surface", p.active, p.surface, 1.25);
+    need("accent on surface", p.accent, p.surface, 3.0);
+    need("border on surface", p.border, p.surface, 1.05);
+    if cfg!(debug_assertions) {
+        for line in &out {
+            tracing::warn!("theme: {line}");
+        }
+    }
+    out
+}
+
 /// The palette for the theme egui is currently showing.
 pub fn palette(ctx: &egui::Context) -> Palette {
     Palette::for_theme(ctx.theme())
 }
 
-/// Install the palette and spacing for the current theme, if they are not
-/// installed yet. Cheap to call every frame: it compares one enum.
-pub fn apply(ctx: &egui::Context) {
+/// Install the palette and spacing for the current theme when the theme
+/// or the theme file changed. Cheap to call every frame otherwise.
+pub fn apply(ctx: &egui::Context, workspace: Option<&Path>) {
+    let file_changed = poll_theme_files(workspace);
     let theme = ctx.theme();
+    let generation = store().lock().expect("theme store").generation;
     let key = egui::Id::unique("kognit_theme_applied");
-    let applied: Option<egui::Theme> = ctx.data(|d| d.get_temp(key));
-    if applied == Some(theme) {
+    let applied: Option<(egui::Theme, u64)> = ctx.data(|d| d.get_temp(key));
+    if !file_changed && applied == Some((theme, generation)) {
         return;
     }
     let p = Palette::for_theme(theme);
+    check_contrast(
+        match theme {
+            egui::Theme::Dark => "dark",
+            egui::Theme::Light => "light",
+        },
+        &p,
+    );
     let mut style = (*ctx.style_of(theme)).clone();
     style_spacing(&mut style);
     style.visuals = visuals(theme, &p);
     ctx.set_style_of(theme, style);
-    ctx.data_mut(|d| d.insert_temp(key, theme));
+    ctx.data_mut(|d| d.insert_temp(key, (theme, generation)));
+    ctx.request_repaint();
 }
 
 fn style_spacing(style: &mut egui::Style) {
@@ -219,6 +548,52 @@ pub fn pane_title(ui: &mut egui::Ui, p: &Palette, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn theme_files_parse_override_and_round_trip() {
+        assert_eq!(
+            parse_hex("#4fc1e9"),
+            Some(Color32::from_rgb(0x4f, 0xc1, 0xe9))
+        );
+        assert_eq!(parse_hex("#fff"), Some(Color32::WHITE));
+        assert_eq!(parse_hex("4fc1e9"), None);
+        assert_eq!(parse_hex("#12345"), None);
+
+        let file = parse_theme("[dark]\naccent = \"#ff0000\"\n").unwrap();
+        let p = Palette::dark().with_overrides(&file.dark);
+        assert_eq!(p.accent, Color32::from_rgb(255, 0, 0));
+        assert_eq!(p.base, Palette::dark().base, "unset keys keep the built-in");
+        assert!(parse_theme("[light]\ntext = \"blue\"\n").is_err());
+
+        let dir = std::env::temp_dir().join(format!("kognit-theme-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("theme.toml");
+        write_default_theme(&path).unwrap();
+        assert!(write_default_theme(&path).is_err(), "never overwrites");
+        let back = parse_theme(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(Palette::dark().with_overrides(&back.dark), Palette::dark());
+        assert_eq!(
+            Palette::light().with_overrides(&back.light),
+            Palette::light()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn built_in_palettes_pass_the_contrast_check() {
+        assert_eq!(
+            check_contrast("dark", &Palette::dark()),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            check_contrast("light", &Palette::light()),
+            Vec::<String>::new()
+        );
+        // A broken theme is reported.
+        let mut bad = Palette::dark();
+        bad.text = bad.surface;
+        assert!(!check_contrast("bad", &bad).is_empty());
+    }
 
     #[test]
     fn palettes_are_layered_and_readable() {
