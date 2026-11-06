@@ -62,7 +62,7 @@ pub fn now_utc() -> String {
 }
 
 /// `YYYY-MM-DD HH:MM` for a Unix time in seconds.
-fn format_utc(secs: u64) -> String {
+pub fn format_utc(secs: u64) -> String {
     let (hh, mm) = ((secs % 86_400) / 3_600, (secs % 3_600) / 60);
     let z = (secs / 86_400) as i64 + 719_468;
     let era = z.div_euclid(146_097);

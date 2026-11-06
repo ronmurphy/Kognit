@@ -23,9 +23,10 @@ history. See `ARCHITECTURE.md` for how things are built.
 - **Cost meter.** Session totals of tokens and dollars, priced per model.
 - ~~**Saved conversations**~~ done: autosaved per workspace under
   `.kognit/chats/`, History menu to reopen one; API chats resume with their
-  full history, ACP chats with a transcript recap. Next: ACP `session/load`
-  where the agent supports it; a `recall_chat` tool so the model can read an
-  earlier conversation by itself; export a chat as Markdown.
+  full history, ACP chats with a transcript recap. ~~ACP `session/load`~~
+  done: Claude Code's own sessions for the folder are listed in History and
+  resumed with full context. Next: a `recall_chat` tool so the model can
+  read an earlier conversation by itself; export a chat as Markdown.
 - ~~**Edit menu and editor basics.**~~ done (menu, context menu, find, go
   to line). Find-and-replace is the natural next step.
 - ~~**Built-in terminal.**~~ done: user shell (configurable), `run_command`

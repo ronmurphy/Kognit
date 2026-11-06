@@ -325,6 +325,17 @@ JSON-RPC flows over its stdin/stdout. The connection future runs on its own
 thread with a current-thread tokio runtime, and talks to the GUI only through
 an `AcpEvent` channel.
 
+Stored sessions: after `initialize`, if the agent reports `load_session`,
+Kognit sends `session/list` for the workspace and surfaces the result as
+`AcpEvent::Sessions` (the History menu). Starting the agent with a session
+id sends `session/load` instead of `session/new`; the agent replays the
+history as `user_message_chunk` / `agent_message_chunk` / tool-call
+notifications (`AcpEvent::UserText` is the one new kind) and then continues
+with its full context. `claude_sessions.rs` reads the same store Claude
+Code keeps on disk (`~/.claude/projects/<cwd, non-alphanumerics as "-">/
+<id>.jsonl`) so the list is available before an agent runs and on the API
+backend, which shows the transcript and sends a recap instead.
+
 What crosses that channel:
 
 - Streamed updates (text, thoughts, tool calls, plans) become transcript

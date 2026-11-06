@@ -204,6 +204,16 @@ pub struct ChatPanel {
     /// Modes the agent offers, `(id, name, description)`, and the current id.
     acp_modes: Vec<(String, String, String)>,
     acp_mode: Option<String>,
+    /// Stored Claude Code sessions for this folder, from the agent
+    /// (`session/list`) when it is connected, else read from disk.
+    acp_sessions: Vec<(String, String, String)>,
+    /// Session id to load when the agent next starts.
+    acp_resume: Option<String>,
+    /// A session the user picked in the History menu; handled in `ui`,
+    /// where the agent context is available.
+    pending_resume: Option<String>,
+    /// The open workspace, for Claude Code's per-folder session store.
+    workspace: Option<PathBuf>,
     /// A prompt sent before the agent finished starting up.
     acp_queued_prompt: Option<String>,
     /// ACP tool-call id -> index into `entries`, so updates find their row.
@@ -254,6 +264,10 @@ impl ChatPanel {
             acp_ready: false,
             acp_modes: Vec::new(),
             acp_mode: None,
+            acp_sessions: Vec::new(),
+            acp_resume: None,
+            pending_resume: None,
+            workspace: None,
             acp_queued_prompt: None,
             acp_tools: HashMap::new(),
             acp_interact_tx: None,
@@ -359,6 +373,14 @@ impl ChatPanel {
                     )));
                     self.acp_modes = available;
                     self.acp_mode = Some(current);
+                }
+                AcpEvent::Sessions(list) => self.acp_sessions = list,
+                AcpEvent::UserText(t) => {
+                    // A replayed turn from a loaded session.
+                    self.flush_streaming();
+                    if !t.trim().is_empty() {
+                        self.entries.push(Entry::User(t));
+                    }
                 }
                 AcpEvent::ModeChanged(id) => {
                     if self.acp_mode.as_deref() != Some(id.as_str()) {
@@ -485,6 +507,102 @@ impl ChatPanel {
     }
 
     /// Send a prompt to the ACP agent, starting it on first use.
+    /// Pick up a stored Claude Code session. Over ACP the agent loads it
+    /// (replaying the history, then continuing with full context). On the
+    /// API backend the transcript is shown and the next message carries a
+    /// recap, like a saved ACP chat.
+    fn resume_claude_session(&mut self, id: String, agent: &AgentContext) {
+        self.clear();
+        match self.backend {
+            Backend::Acp => {
+                self.acp_resume = Some(id.clone());
+                self.entries.push(Entry::Info(format!(
+                    "Resuming Claude Code session {}…",
+                    id.chars().take(8).collect::<String>()
+                )));
+                // Start the agent now, with no prompt; the replay fills the
+                // transcript and the user carries on from there.
+                self.ensure_acp_started(agent);
+            }
+            Backend::Api => {
+                let Some(root) = agent.workspace_root.as_deref() else {
+                    return;
+                };
+                match crate::claude_sessions::transcript(root, &id, 300) {
+                    Ok(items) => {
+                        for item in items {
+                            self.entries.push(match item {
+                                crate::claude_sessions::Item::User(t) => Entry::User(t),
+                                crate::claude_sessions::Item::Assistant { text, thinking } => {
+                                    Entry::Assistant { text, thinking }
+                                }
+                                crate::claude_sessions::Item::Tool { name, summary } => {
+                                    Entry::Tool {
+                                        name,
+                                        summary,
+                                        result: Some((String::new(), false)),
+                                    }
+                                }
+                            });
+                        }
+                        let recap = tail_chars(&self.transcript_text(), 8000);
+                        self.pending_note = Some(format!(
+                            "This conversation continues a Claude Code session; you do not \
+                             have its turns in memory. Here they are (most recent at the \
+                             end):\n-----\n{recap}\n-----\nContinue from here."
+                        ));
+                        self.entries.push(Entry::Info(
+                            "Claude Code session shown. The API backend cannot resume the \
+                             agent itself; your next message carries a recap. Switch to the \
+                             ACP backend to continue it with full context."
+                                .into(),
+                        ));
+                    }
+                    Err(e) => self
+                        .entries
+                        .push(Entry::Error(format!("Could not read session: {e}"))),
+                }
+            }
+        }
+        self.focus_input = true;
+    }
+
+    /// Spawn the ACP agent if it is not running. Returns false when it could
+    /// not be started (the error is already in the transcript).
+    fn ensure_acp_started(&mut self, agent: &AgentContext) -> bool {
+        if self.acp.is_some() {
+            return true;
+        }
+        if self.acp_command.trim().is_empty() {
+            self.entries
+                .push(Entry::Error("No ACP agent command set (Settings).".into()));
+            return false;
+        }
+        let command = match acp::resolve_command(&self.acp_command) {
+            Ok(c) => c,
+            Err(e) => {
+                self.entries.push(Entry::Error(e));
+                return false;
+            }
+        };
+        let cwd = agent
+            .workspace_root
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let (tx, rx) = mpsc::unbounded_channel();
+        let resume = self.acp_resume.take();
+        self.acp = Some(acp::start(&command, cwd, tx, resume));
+        self.acp_rx = Some(rx);
+        self.acp_ready = false;
+        let (itx, irx) = interact::channel();
+        self.acp_interact_tx = Some(itx);
+        self.interact_rx = Some(irx);
+        self.entries
+            .push(Entry::Info(format!("Starting agent: {command}")));
+        true
+    }
+
     fn submit_acp(&mut self, agent: &AgentContext, prompt: String, shown: String) {
         self.show_thinking = agent.show_thinking;
         self.entries.push(Entry::User(shown));
@@ -495,33 +613,8 @@ impl ChatPanel {
         } else {
             prompt
         };
-        if self.acp.is_none() {
-            if self.acp_command.trim().is_empty() {
-                self.entries
-                    .push(Entry::Error("No ACP agent command set (Settings).".into()));
-                return;
-            }
-            let command = match acp::resolve_command(&self.acp_command) {
-                Ok(c) => c,
-                Err(e) => {
-                    self.entries.push(Entry::Error(e));
-                    return;
-                }
-            };
-            let cwd = agent
-                .workspace_root
-                .clone()
-                .or_else(|| std::env::current_dir().ok())
-                .unwrap_or_else(|| PathBuf::from("."));
-            let (tx, rx) = mpsc::unbounded_channel();
-            self.acp = Some(acp::start(&command, cwd, tx));
-            self.acp_rx = Some(rx);
-            self.acp_ready = false;
-            let (itx, irx) = interact::channel();
-            self.acp_interact_tx = Some(itx);
-            self.interact_rx = Some(irx);
-            self.entries
-                .push(Entry::Info(format!("Starting agent: {command}")));
+        if !self.ensure_acp_started(agent) {
+            return;
         }
         self.busy = true;
         if self.acp_ready {
@@ -740,6 +833,13 @@ impl ChatPanel {
         }
     }
 
+    pub fn set_workspace(&mut self, root: Option<PathBuf>) {
+        if root != self.workspace {
+            self.workspace = root;
+            self.acp_sessions.clear();
+        }
+    }
+
     /// Write the conversation on screen to disk, if there is anything in it.
     /// Called after every completed turn, on New chat, and on exit, so the
     /// file on disk is never more than one turn behind.
@@ -838,11 +938,60 @@ impl ChatPanel {
             self.history_menu_open = true;
         }
         ui.set_min_width(320.0);
+        // Claude Code's own sessions for this folder: from the agent when
+        // it is connected (session/list), else read from ~/.claude.
+        if self.acp_sessions.is_empty() {
+            if let Some(root) = &self.workspace {
+                self.acp_sessions = crate::claude_sessions::list(root)
+                    .into_iter()
+                    .map(|s| (s.id, s.title, s.updated))
+                    .collect();
+            }
+        }
+        let mut resume: Option<String> = None;
+        if !self.acp_sessions.is_empty() {
+            ui.label(
+                egui::RichText::new("Claude Code sessions in this folder")
+                    .small()
+                    .strong(),
+            );
+            let hint = match self.backend {
+                Backend::Acp => "Resumes with full context",
+                Backend::Api => "Shows the transcript; switch to ACP to resume it",
+            };
+            egui::ScrollArea::vertical()
+                .id_salt("cc_sessions")
+                .max_height(220.0)
+                .show(ui, |ui| {
+                    for (id, title, updated) in self.acp_sessions.iter().take(40) {
+                        let title = if title.is_empty() {
+                            "(untitled)"
+                        } else {
+                            title
+                        };
+                        let text = format!("{title}\n{updated}");
+                        if ui
+                            .selectable_label(false, text)
+                            .on_hover_text(hint)
+                            .clicked()
+                        {
+                            resume = Some(id.clone());
+                        }
+                    }
+                });
+            ui.separator();
+        }
+        if let Some(id) = resume {
+            ui.close();
+            self.pending_resume = Some(id);
+            return;
+        }
         if self.saved_chats.is_empty() {
-            ui.label("No saved chats for this folder yet.");
+            ui.label("No saved Kognit chats for this folder yet.");
             ui.small("Chats are saved after each reply.");
             return;
         }
+        ui.label(egui::RichText::new("Kognit chats").small().strong());
         let mut load: Option<String> = None;
         let mut remove: Option<String> = None;
         egui::ScrollArea::vertical()
@@ -1115,6 +1264,11 @@ impl ChatPanel {
     ) -> HeaderAction {
         let mut action = HeaderAction::default();
         self.model_label = header.current_model.to_owned();
+        if let Some(id) = self.pending_resume.take() {
+            if !self.busy {
+                self.resume_claude_session(id, agent);
+            }
+        }
         ui.horizontal(|ui| {
             // The pickers need the room; drop the heading in a narrow panel.
             if ui.available_width() > 620.0 {
