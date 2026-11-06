@@ -105,6 +105,9 @@ pub struct AgentContext {
     pub doc_path: DocKey,
     pub doc_text: String,
     pub doc_title: String,
+    /// `(path, text)` of the other open tabs, so tools see unsaved text
+    /// there too.
+    pub open_buffers: Vec<(PathBuf, String)>,
     pub show_thinking: bool,
     /// Cursor and selection in the editor at send time.
     pub caret: CaretInfo,
@@ -1061,7 +1064,8 @@ impl ChatPanel {
             &agent.doc_text,
             agent.caret.clone(),
         )
-        .with_interact(interact_tx);
+        .with_interact(interact_tx)
+        .with_open_buffers(agent.open_buffers.clone());
         if let Some(tx) = &agent.output_log {
             executor = executor.with_output_log(tx.clone());
         }

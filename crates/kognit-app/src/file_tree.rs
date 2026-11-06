@@ -25,6 +25,19 @@ struct Node {
 pub struct FileTree {
     root: Option<PathBuf>,
     tree: Option<Node>,
+    /// The git branch of the root, read from `.git/HEAD` (no git process).
+    branch: Option<String>,
+}
+
+/// `main` from a `.git/HEAD` of `ref: refs/heads/main`; a short hash when
+/// detached; `None` outside a repository.
+fn read_branch(root: &Path) -> Option<String> {
+    let head = std::fs::read_to_string(root.join(".git/HEAD")).ok()?;
+    let head = head.trim();
+    match head.strip_prefix("ref: refs/heads/") {
+        Some(name) => Some(name.to_owned()),
+        None => Some(head.chars().take(7).collect()),
+    }
 }
 
 impl FileTree {
@@ -34,7 +47,12 @@ impl FileTree {
 
     pub fn set_root(&mut self, root: PathBuf) {
         self.tree = Some(read_dir_tree(&root, 0));
+        self.branch = read_branch(&root);
         self.root = Some(root);
+    }
+
+    pub fn branch(&self) -> Option<&str> {
+        self.branch.as_deref()
     }
 
     pub fn refresh(&mut self) {

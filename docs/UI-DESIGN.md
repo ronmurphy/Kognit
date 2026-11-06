@@ -83,7 +83,7 @@ sits directly on `base` with a left gutter.
 Light palette mirrors the same layers in reverse (base `#ffffff`, surface
 `#f5f5f5`, raised `#ececec`, accent `#1a73e8`).
 
-## 2. Tabs
+## 2. Tabs (done: `tabs.rs`, Open list, header line)
 
 ### Model
 

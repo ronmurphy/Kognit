@@ -13,6 +13,7 @@ mod file_tree;
 mod fonts;
 mod review;
 mod shell;
+mod tabs;
 mod terminal;
 mod theme;
 mod workspace;

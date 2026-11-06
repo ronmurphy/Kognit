@@ -162,6 +162,27 @@ impl WorkspaceTools {
         }
     }
 
+    /// Seed snapshots for files open in other tabs, so `read_file`,
+    /// `search_files` and `open_file` see their unsaved text, and an edit to
+    /// one of them is diffed against what the tab holds.
+    pub fn with_open_buffers(mut self, buffers: Vec<(PathBuf, String)>) -> Self {
+        for (path, text) in buffers {
+            let key = Some(path);
+            if self.docs.contains_key(&key) {
+                continue;
+            }
+            self.docs.insert(
+                key.clone(),
+                WorkDoc {
+                    original: text.clone(),
+                    doc: Document::from_text(text),
+                },
+            );
+            self.order.push(key);
+        }
+        self
+    }
+
     /// Mirror command output to the GUI's terminal panel.
     pub fn with_output_log(mut self, tx: tokio::sync::mpsc::UnboundedSender<String>) -> Self {
         self.output_log = Some(tx);

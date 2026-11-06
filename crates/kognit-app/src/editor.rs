@@ -23,12 +23,12 @@ pub struct Caret {
     pub selection: Option<(usize, usize)>,
 }
 
-/// Stable widget id so we can read the text widget's state back each frame.
-const EDITOR_ID: &str = "kognit_main_editor";
+/// Base for the text widget ids. Each pane mixes in its own number, so egui
+/// keeps a separate cursor and scroll position per tab.
+const EDITOR_ID: &str = "kognit_editor";
 
-fn editor_id() -> egui::Id {
-    egui::Id::unique(EDITOR_ID)
-}
+/// Hands out a fresh number per pane for the lifetime of the app.
+static NEXT_PANE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// State of the Find bar (Ctrl+F).
 #[derive(Default)]
@@ -50,6 +50,8 @@ pub struct GotoState {
 }
 
 pub struct EditorPane {
+    /// Which tab this is, for widget ids.
+    uid: u64,
     pub doc: Document,
     /// Mirror of `doc.text()` that egui's TextEdit can mutate directly.
     /// After each frame we push changes back into `doc`.
@@ -73,6 +75,7 @@ pub struct EditorPane {
 impl EditorPane {
     pub fn new() -> Self {
         Self {
+            uid: NEXT_PANE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             doc: Document::new(),
             text: String::new(),
             mode: ViewMode::Edit,
@@ -87,6 +90,11 @@ impl EditorPane {
         }
     }
 
+    /// The id of this pane's text widget.
+    fn widget_id(&self) -> egui::Id {
+        egui::Id::unique(EDITOR_ID).with(self.uid)
+    }
+
     // ---- Editing operations (Edit menu, context menu, shortcuts) ----------
 
     /// Move the caret, highlight `start..end`, focus the editor so it scrolls
@@ -94,7 +102,7 @@ impl EditorPane {
     pub fn set_selection(&mut self, ctx: &egui::Context, start: usize, end: usize) {
         let len = self.doc.char_len();
         let (start, end) = (start.min(len), end.min(len));
-        let id = editor_id();
+        let id = self.widget_id();
         let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
         state
             .cursor
@@ -405,9 +413,9 @@ impl EditorPane {
     }
 
     /// Draw the pane. `read_only` locks the text while the agent is editing.
-    pub fn ui(&mut self, ui: &mut egui::Ui, read_only: bool) {
-        self.toolbar(ui, read_only);
-        ui.separator();
+    pub fn ui(&mut self, ui: &mut egui::Ui, read_only: bool, branch: Option<&str>) {
+        self.header_line(ui, read_only, branch);
+        ui.add_space(6.0);
         if !read_only && !self.suppress_shortcuts {
             self.shortcuts(&ui.ctx().clone());
         }
@@ -431,44 +439,67 @@ impl EditorPane {
         }
     }
 
-    fn toolbar(&mut self, ui: &mut egui::Ui, read_only: bool) {
+    /// The header line: primary information on the left (file, dirty dot,
+    /// branch), secondary on the right (position, language, view toggle,
+    /// Save). Colour is used only for what the AI is doing.
+    fn header_line(&mut self, ui: &mut egui::Ui, read_only: bool, branch: Option<&str>) {
+        let p = crate::theme::palette(ui.ctx());
         ui.horizontal(|ui| {
+            ui.add_space(2.0);
             let dirty = if self.doc.is_dirty() { " ●" } else { "" };
-            ui.strong(format!("{}{dirty}", self.doc.title()));
+            ui.label(
+                egui::RichText::new(format!("{}{dirty}", self.doc.title()))
+                    .strong()
+                    .color(p.text),
+            );
+            if let Some(b) = branch {
+                ui.label(egui::RichText::new(format!(" {b}")).color(p.muted));
+            }
             if read_only {
+                ui.add_space(8.0);
                 ui.spinner();
-                ui.weak("Claude is editing…");
+                ui.label(egui::RichText::new("Claude is editing").color(p.accent));
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.is_markdown() {
-                    ui.selectable_value(&mut self.mode, ViewMode::Preview, "Preview");
-                    ui.selectable_value(&mut self.mode, ViewMode::Edit, "Edit");
-                    ui.separator();
-                }
-                if ui
-                    .add_enabled(self.doc.can_redo() && !read_only, egui::Button::new("Redo"))
-                    .clicked()
-                {
-                    self.doc.redo();
-                    self.sync_from_doc();
-                }
-                if ui
-                    .add_enabled(self.doc.can_undo() && !read_only, egui::Button::new("Undo"))
-                    .on_hover_text("Undo the last edit group (Ctrl+Z inside the text also works)")
-                    .clicked()
-                {
-                    self.doc.undo();
-                    self.sync_from_doc();
-                }
-                if ui
-                    .add_enabled(self.doc.is_dirty() && !read_only, egui::Button::new("Save"))
-                    .clicked()
-                {
+                if self.doc.is_dirty() && !read_only && ui.small_button("Save").clicked() {
                     self.save();
                 }
+                if self.is_markdown() {
+                    let label = match self.mode {
+                        ViewMode::Edit => "Preview",
+                        ViewMode::Preview => "Edit",
+                    };
+                    if ui.small_button(label).clicked() {
+                        self.mode = match self.mode {
+                            ViewMode::Edit => ViewMode::Preview,
+                            ViewMode::Preview => ViewMode::Edit,
+                        };
+                    }
+                }
+                let lang = language_for(self.doc.path());
+                if !lang.is_empty() {
+                    ui.label(egui::RichText::new(lang).color(p.muted));
+                }
+                let (line, col) = self.line_col(self.caret.cursor);
+                ui.label(egui::RichText::new(format!("Ln {line}, Col {col}")).color(p.muted));
             });
         });
+    }
+
+    /// 1-based line and column of a char offset.
+    pub fn line_col(&self, char_idx: usize) -> (usize, usize) {
+        let mut line = 1;
+        let mut col = 1;
+        for c in self.doc.text().chars().take(char_idx) {
+            if c == '\n' {
+                line += 1;
+                col = 1;
+            } else {
+                col += 1;
+            }
+        }
+        (line, col)
     }
 
     fn text_edit(&mut self, ui: &mut egui::Ui, read_only: bool) {
@@ -486,14 +517,18 @@ impl EditorPane {
                 &language,
             );
             job.wrap.max_width = wrap_width;
+            // Code set like a page: a little air between lines.
+            for section in &mut job.sections {
+                let size = section.format.font_id.size;
+                section.format.line_height = Some(size * 1.35);
+            }
             ui.fonts_mut(|f| f.layout_job(job))
         };
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                // One fixed id for the whole app (there is only one editor).
-                let id = egui::Id::unique(EDITOR_ID);
+                let id = self.widget_id();
                 let response = ui.add_sized(
                     ui.available_size(),
                     egui::TextEdit::multiline(&mut self.text)
