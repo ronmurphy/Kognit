@@ -86,7 +86,10 @@ impl Tabs {
     /// open.
     pub fn open(&mut self, path: &Path) -> Result<bool, String> {
         if let Some(i) = self.find(path) {
+            // Asking for the file outright (a review, the agent, a double
+            // click) makes a previewed tab permanent.
             self.active = i;
+            self.panes[i].preview = false;
             return Ok(true);
         }
         let doc = if path.exists() {
@@ -102,12 +105,87 @@ impl Tabs {
     pub fn open_doc(&mut self, doc: Document) {
         if self.active_is_blank() {
             self.panes[self.active].set_document(doc);
+            self.panes[self.active].preview = false;
             return;
         }
         let mut pane = EditorPane::new();
         pane.set_document(doc);
         self.panes.insert(self.active + 1, pane);
         self.active += 1;
+    }
+
+    /// Show `path` as a *preview*: if it is already open, focus it; otherwise
+    /// reuse the existing preview tab (there is at most one) or add one.
+    /// A single click in the tree opens files this way, so looking around
+    /// does not pile up tabs.
+    pub fn open_preview(&mut self, path: &Path) -> Result<(), String> {
+        if let Some(i) = self.find(path) {
+            self.active = i;
+            return Ok(());
+        }
+        let doc = if path.exists() {
+            Document::open(path).map_err(|e| format!("Could not open {}: {e}", path.display()))?
+        } else {
+            Document::with_path(path)
+        };
+        if let Some(i) = self
+            .panes
+            .iter()
+            .position(|p| p.preview && !p.doc.is_dirty())
+        {
+            self.panes[i].set_document(doc);
+            self.active = i;
+        } else {
+            self.open_doc(doc);
+            self.panes[self.active].preview = true;
+        }
+        Ok(())
+    }
+
+    /// Make tab `i` permanent.
+    pub fn pin(&mut self, i: usize) {
+        if let Some(p) = self.panes.get_mut(i) {
+            p.preview = false;
+        }
+    }
+
+    /// A preview tab that gets edited or saved becomes a real tab. Called
+    /// once per frame.
+    pub fn pin_if_touched(&mut self) {
+        for p in &mut self.panes {
+            if p.preview && p.doc.is_dirty() {
+                p.preview = false;
+            }
+        }
+    }
+
+    /// Close every tab except `keep` that has no unsaved changes. Returns how
+    /// many were closed.
+    pub fn close_others(&mut self, keep: usize) -> usize {
+        let before = self.panes.len();
+        let mut index = 0;
+        // The kept tab's new position is the number of surviving tabs before it.
+        let mut kept_position = 0;
+        self.panes.retain(|p| {
+            let this = index;
+            index += 1;
+            let survives = this == keep || p.doc.is_dirty();
+            if survives && this < keep {
+                kept_position += 1;
+            }
+            survives
+        });
+        if self.panes.is_empty() {
+            self.panes.push(EditorPane::new());
+        }
+        self.active = kept_position.min(self.panes.len() - 1);
+        before - self.panes.len()
+    }
+
+    /// Close every tab without unsaved changes, keeping the active one.
+    pub fn close_saved(&mut self) -> usize {
+        let active = self.active;
+        self.close_others(active)
     }
 
     pub fn new_untitled(&mut self) {
@@ -160,10 +238,12 @@ impl Tabs {
         first_err.map_or(Ok(()), Err)
     }
 
-    /// Paths of the open tabs, for restoring the session next time.
+    /// Paths of the pinned tabs, for restoring the session next time. A
+    /// preview is not worth bringing back.
     pub fn open_paths(&self) -> Vec<PathBuf> {
         self.panes
             .iter()
+            .filter(|p| !p.preview)
             .filter_map(|p| p.doc.path().map(Path::to_path_buf))
             .collect()
     }
@@ -244,6 +324,46 @@ mod tests {
         t.close(0);
         assert_eq!(t.len(), 1, "never zero tabs");
         assert!(t.doc.path().is_none());
+    }
+
+    #[test]
+    fn preview_tabs_are_reused_until_pinned_and_pruning_keeps_dirty_tabs() {
+        let a = temp_file("p1.txt", "1");
+        let b = temp_file("p2.txt", "2");
+        let c = temp_file("p3.txt", "3");
+        let mut t = Tabs::new();
+        t.open_preview(&a).unwrap();
+        assert_eq!(t.len(), 1);
+        assert!(t.preview);
+        // The next preview replaces the first; the list does not grow.
+        t.open_preview(&b).unwrap();
+        assert_eq!(t.len(), 1);
+        assert_eq!(t.doc.text(), "2");
+        // Editing pins it; the next preview then gets its own tab.
+        t.doc.set_text("2!");
+        t.pin_if_touched();
+        assert!(!t.preview);
+        t.open_preview(&c).unwrap();
+        assert_eq!(t.len(), 2);
+        assert!(t.preview);
+        // A pinned open of the previewed file keeps the tab, now pinned.
+        t.open(&c).unwrap();
+        t.pin(t.active_index());
+        assert!(!t.preview);
+        assert_eq!(t.open_paths().len(), 2);
+        // Close others keeps the dirty tab and the kept one.
+        t.open(&a).unwrap();
+        assert_eq!(t.len(), 3);
+        let closed = t.close_others(t.active_index());
+        assert_eq!(closed, 1, "only the clean p3 tab goes");
+        assert_eq!(t.doc.text(), "1");
+        assert!(
+            t.panes().any(|p| p.doc.text() == "2!"),
+            "dirty tab survives"
+        );
+        // Previews are not restored next time.
+        t.open_preview(&c).unwrap();
+        assert_eq!(t.open_paths().len(), 2);
     }
 
     #[test]

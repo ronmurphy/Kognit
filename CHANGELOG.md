@@ -9,7 +9,19 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-06
 
-### UI overhaul phase 2: several open documents - commit: pending
+### Preview tabs, pruning, and a foldable, resizable Open section - commit: pending
+- A single click in the folder tree opens a file as a preview (italic in
+  the Open list); the next single click replaces it, so browsing does not
+  pile up tabs. Double-click, middle-click, editing, saving, a review or
+  the agent opening the file pins it. Previews are not restored next time.
+- Row right-click menu and File menu: Keep open, Close, Close others,
+  Close saved (dirty tabs always survive pruning).
+- The Open section is a resizable top panel inside the side bar (drag its
+  bottom edge; at most 60% of the bar) whose rows scroll, and clicking its
+  title folds it to "OPEN (n)". The fold is remembered in settings.
+- Files: `crates/kognit-app/src/{tabs,app,editor,file_tree,config}.rs`.
+
+### UI overhaul phase 2: several open documents - commits 48357f6, 202e54d
 - `tabs.rs`: the editor holds a list of open documents, each with its own
   undo stack, cursor and scroll position. The side bar gains an **Open**
   list above the folder tree (a vertical tab list: dot for unsaved, × to
