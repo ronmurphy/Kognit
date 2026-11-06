@@ -11,7 +11,7 @@
 //! The editor is read-only while the agent runs, so the editor's text cannot
 //! drift from the snapshot taken from it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -116,9 +116,12 @@ pub struct WorkspaceTools {
     /// `(source command, diagnostics)`.
     problems: Option<tokio::sync::mpsc::UnboundedSender<(String, Vec<Diagnostic>)>>,
     /// Documents whose pending edits were written to disk so a command or
-    /// checker could see them. Their final text is written again when the
-    /// run ends and they are reviewed in keep-or-revert (applied) mode.
-    flushed: HashSet<DocKey>,
+    /// checker could see them, with the text that was written. A later edit
+    /// makes the document pending again (the text differs from what is on
+    /// disk), so the next command flushes it once more. Their final text is
+    /// written again when the run ends and they are reviewed in
+    /// keep-or-revert (applied) mode.
+    flushed: HashMap<DocKey, String>,
 }
 
 const MAX_GIT_LOG: u64 = 50;
@@ -163,7 +166,7 @@ impl WorkspaceTools {
             fs_events: Vec::new(),
             output_log: None,
             problems: None,
-            flushed: HashSet::new(),
+            flushed: HashMap::new(),
         }
     }
 
@@ -244,7 +247,7 @@ impl WorkspaceTools {
                     // A flushed document is already on disk (possibly in an
                     // older state if the model kept editing): write the final
                     // text so disk, editor and review all agree.
-                    let applied = self.flushed.contains(&key);
+                    let applied = self.flushed.contains_key(&key);
                     if applied {
                         if let Some(path) = &key {
                             let _ = write_file(path, wd.doc.text());
@@ -272,11 +275,17 @@ impl WorkspaceTools {
         let mut out: Vec<(DocKey, String)> = self
             .order
             .iter()
-            .filter(|k| k.is_some() && !self.flushed.contains(*k))
+            .filter(|k| k.is_some())
             .filter(|k| {
-                self.docs
-                    .get(*k)
-                    .is_some_and(|wd| wd.doc.text() != wd.original)
+                let Some(wd) = self.docs.get(*k) else {
+                    return false;
+                };
+                // Pending = differs from what the run started with, and from
+                // what was last written to disk (if anything was).
+                match self.flushed.get(*k) {
+                    Some(written) => wd.doc.text() != written,
+                    None => wd.doc.text() != wd.original,
+                }
             })
             .map(|k| (k.clone(), self.label_of(k)))
             .collect();
@@ -311,7 +320,7 @@ impl WorkspaceTools {
             let text = self.docs[&key].doc.text().to_owned();
             match write_file(path, &text) {
                 Ok(()) => {
-                    self.flushed.insert(key.clone());
+                    self.flushed.insert(key.clone(), text.clone());
                     if note.is_empty() {
                         note.push_str("Wrote pending edits to disk first: ");
                     } else {
@@ -2710,10 +2719,33 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("new\nx\n"), "{out}");
-        // Keep editing after the flush: the final text must reach the disk.
+        // Keep editing after the flush: the next command must see the newer
+        // text (the bug an agent reported: only the first flush happened).
         t.execute("open_file", &json!({"path": "note.txt"})).await;
         t.execute("write_document", &json!({"content": "newer\n"}))
             .await;
+        let ToolOutcome::Ok(out) = t
+            .execute("run_command", &json!({"command": "cat note.txt"}))
+            .await
+        else {
+            panic!()
+        };
+        assert!(
+            out.contains("Wrote pending edits to disk first: note.txt"),
+            "{out}"
+        );
+        assert!(
+            out.contains("newer\n"),
+            "second edit reached the disk: {out}"
+        );
+        // Unchanged since that flush: no write, no note.
+        let ToolOutcome::Ok(out) = t
+            .execute("run_command", &json!({"command": "cat note.txt"}))
+            .await
+        else {
+            panic!()
+        };
+        assert!(!out.contains("Wrote pending edits"), "{out}");
         let (changes, _) = t.into_changes();
         assert!(changes.iter().all(|c| c.applied));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "newer\n");

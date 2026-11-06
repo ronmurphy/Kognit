@@ -44,7 +44,10 @@ command environment is scrubbed of them and the commit tool refuses them.
   moment the file is saved, so when the user asks for a theme, write this
   file with `open_file(".kognit/theme.toml", create: true)` and
   `write_document`; they see it as soon as they accept the review. Keep
-  text on surface above 4.5:1 contrast.
+  text on surface above 4.5:1 contrast. `run_command` with
+  `cargo run -q -p kognit-app -- --check-theme <file>` prints every ratio
+  the app checks and exits 1 if one is too faint, so you can judge a theme
+  without seeing it.
 
 A `KOGNIT.md`, `CLAUDE.md` or `AGENTS.md` in the workspace root is the
 project's own instructions; follow it.

@@ -9,7 +9,18 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### View ▸ Panels toggles, remembered window size, and more vanishing-panel guards - commit: pending
+### Flush fix from the agent round, and `kognit --check-theme` - commit: pending
+- Fixed: a file flushed to disk before one command was not flushed again
+  after a further edit, so the next check still saw the old text (found by
+  the API agent during the theme round). Kognit now remembers what it
+  wrote and flushes again whenever the document differs from that.
+- `kognit --check-theme <theme.toml>` prints every contrast ratio the app
+  checks, for both sides and the syntax colours, and exits 1 on a failure.
+  Both agents asked for a way to judge a theme without the GUI; the agent
+  guide tells the assistant about it.
+- Files: `crates/kognit-app/src/{doc_tools,theme,main}.rs`, `docs/AGENT-GUIDE.md`.
+
+### View ▸ Panels toggles, remembered window size, and more vanishing-panel guards - commit: e38752c
 - View ▸ Panels: Files (Ctrl+B), Chat (Ctrl+Shift+B) and the bottom Panel
   (Ctrl+`) each with a tick, plus Reset Layout, which forgets dragged
   panel sizes. Also in the command palette.
@@ -20,7 +31,7 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
   used to widen the chat panel.
 - Files: `crates/kognit-app/src/{app,chat,config,main,palette}.rs`.
 
-### Chat panel cannot vanish; long transcripts are windowed - commit: pending
+### Chat panel cannot vanish; long transcripts are windowed - commit: f43c9d0
 - Reported once when loading a month-long Claude Code session: the chat
   panel disappeared. Two guards: the panel's width is now capped at 65% of
   the window (a right panel that grows past the edge looks gone), and the
@@ -31,7 +42,7 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
   thousands of turns was most of the frame time.
 - Files: `crates/kognit-app/src/{chat,app}.rs`.
 
-### UI overhaul phase 4: bottom panel with Terminal, Problems and Logs - commit: pending
+### UI overhaul phase 4: bottom panel with Terminal, Problems and Logs - commit: 929f718
 - The terminal panel is now a bottom panel with three tabs. **Problems**
   holds the diagnostics from the last `get_diagnostics` and the failing
   tests from the last `run_tests` (at their panic location), each clickable

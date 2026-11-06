@@ -121,7 +121,10 @@ project can carry its own at `.kognit/theme.toml`, which also shows up in
 the menu and wins in "Automatic", and that is a file Kognit's Claude can
 write: ask it for a theme and accept the review. In debug builds a contrast
 check warns when a theme makes text or hover states hard to see; the
-shipped palettes are tested against it.
+shipped palettes are tested against it. `kognit --check-theme <file>` prints
+the same ratios for any theme file and exits non-zero on a failure, so a
+theme can be checked from a terminal or by an agent that cannot see the
+window.
 
 ### Command palette
 
