@@ -26,15 +26,15 @@ use std::str::FromStr;
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
     CancelNotification, ClientCapabilities, ContentBlock, CreateTerminalRequest,
-    CreateTerminalResponse, FileSystemCapabilities, InitializeRequest, KillTerminalRequest,
-    KillTerminalResponse, ListSessionsRequest, LoadSessionRequest, NewSessionRequest,
-    PermissionOptionKind, PromptRequest, ReadTextFileRequest, ReadTextFileResponse,
-    ReleaseTerminalRequest, ReleaseTerminalResponse, RequestPermissionOutcome,
-    RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, SessionId,
-    SessionModeId, SessionNotification, SessionUpdate, SetSessionModeRequest, TerminalExitStatus,
-    TerminalOutputRequest, TerminalOutputResponse, TextContent, ToolCallContent,
-    WaitForTerminalExitRequest, WaitForTerminalExitResponse, WriteTextFileRequest,
-    WriteTextFileResponse,
+    CreateTerminalResponse, FileSystemCapabilities, ImageContent, InitializeRequest,
+    KillTerminalRequest, KillTerminalResponse, ListSessionsRequest, LoadSessionRequest,
+    NewSessionRequest, PermissionOptionKind, PromptRequest, ReadTextFileRequest,
+    ReadTextFileResponse, ReleaseTerminalRequest, ReleaseTerminalResponse,
+    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    SelectedPermissionOutcome, SessionId, SessionModeId, SessionNotification, SessionUpdate,
+    SetSessionModeRequest, TerminalExitStatus, TerminalOutputRequest, TerminalOutputResponse,
+    TextContent, ToolCallContent, WaitForTerminalExitRequest, WaitForTerminalExitResponse,
+    WriteTextFileRequest, WriteTextFileResponse,
 };
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::{AcpAgent, Agent, Client};
@@ -167,17 +167,37 @@ fn exit_status(e: &ExitInfo) -> TerminalExitStatus {
         .signal(e.signal.clone())
 }
 
+/// One user turn for the agent: text plus any screenshots the user
+/// attached, as `(path on disk, PNG bytes)`.
+#[derive(Debug, Default)]
+pub struct Prompt {
+    pub text: String,
+    pub images: Vec<(PathBuf, Vec<u8>)>,
+}
+
+impl Prompt {
+    /// Text only, no pictures. The GUI builds its prompts in place; the
+    /// tests use this.
+    #[cfg(test)]
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            images: Vec::new(),
+        }
+    }
+}
+
 /// The GUI's end of a running agent.
 pub struct AcpHandle {
-    prompts: mpsc::UnboundedSender<String>,
+    prompts: mpsc::UnboundedSender<Prompt>,
     cancels: mpsc::UnboundedSender<()>,
     modes: mpsc::UnboundedSender<String>,
 }
 
 impl AcpHandle {
     /// Send a user turn. Returns false if the agent is gone.
-    pub fn prompt(&self, text: String) -> bool {
-        self.prompts.send(text).is_ok()
+    pub fn prompt(&self, prompt: Prompt) -> bool {
+        self.prompts.send(prompt).is_ok()
     }
 
     /// Ask the agent to stop the current turn.
@@ -304,6 +324,31 @@ pub fn start(
     }
 }
 
+/// The content blocks for one user turn. Pictures go first (the model
+/// looks, then reads the question). An agent that cannot take images gets
+/// a note with the PNG's path, which its own file tools can open.
+fn prompt_blocks(prompt: Prompt, takes_images: bool) -> Vec<ContentBlock> {
+    let mut blocks = Vec::new();
+    let mut text = prompt.text;
+    for (path, png) in prompt.images {
+        if takes_images {
+            // A `let` keeps the encoded image alive while we borrow its parts
+            // (a temporary would be dropped at the end of the statement).
+            let encoded = kognit_ai::ImageSource::png(&png);
+            let (mime, data) = encoded.parts();
+            blocks.push(ContentBlock::Image(ImageContent::new(data, mime)));
+        } else {
+            text.push_str(&format!(
+                "\n\n[The user attached a screenshot of Kognit, saved at `{}`; read \
+                 that file to see it.]",
+                path.display()
+            ));
+        }
+    }
+    blocks.push(ContentBlock::Text(TextContent::new(text)));
+    blocks
+}
+
 fn text_of(block: &ContentBlock) -> String {
     match block {
         ContentBlock::Text(t) => t.text.clone(),
@@ -406,7 +451,7 @@ async fn run(
     command: String,
     cwd: PathBuf,
     events: mpsc::UnboundedSender<AcpEvent>,
-    mut prompts: mpsc::UnboundedReceiver<String>,
+    mut prompts: mpsc::UnboundedReceiver<Prompt>,
     mut cancels: mpsc::UnboundedReceiver<()>,
     mut modes: mpsc::UnboundedReceiver<String>,
     resume: Option<String>,
@@ -699,6 +744,9 @@ async fn run(
                 .map(|i| i.name)
                 .unwrap_or_else(|| "agent".into());
             let can_load = init.agent_capabilities.load_session;
+            // Whether `session/prompt` may carry image blocks. Claude Code
+            // says yes; an agent that says no gets the file path instead.
+            let takes_images = init.agent_capabilities.prompt_capabilities.image;
             // Stored sessions for this folder, so the History menu can
             // offer them. Claude Code lists what `claude --resume` would.
             if can_load {
@@ -779,8 +827,8 @@ async fn run(
             // One prompt at a time, for as long as the GUI keeps the handle.
             // Between prompts, mode changes are forwarded to the agent.
             loop {
-                let text = tokio::select! {
-                    Some(text) = prompts.recv() => text,
+                let prompt = tokio::select! {
+                    Some(p) = prompts.recv() => p,
                     Some(id) = modes.recv() => {
                         let req = SetSessionModeRequest::new(
                             sid.clone(),
@@ -804,7 +852,7 @@ async fn run(
                 let fut = cx
                     .send_request(PromptRequest::new(
                         sid.clone(),
-                        vec![ContentBlock::Text(TextContent::new(text))],
+                        prompt_blocks(prompt, takes_images),
                     ))
                     .block_task();
                 tokio::pin!(fut);
@@ -834,6 +882,43 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screenshots_become_image_blocks_or_a_path_note() {
+        let shot = (
+            PathBuf::from("/ws/.kognit/screenshots/shot-1.png"),
+            b"\x89PNG".to_vec(),
+        );
+        let prompt = Prompt {
+            text: "what is wrong here?".into(),
+            images: vec![shot.clone()],
+        };
+        // An agent that takes images gets the picture first, then the text.
+        let blocks = prompt_blocks(prompt, true);
+        assert_eq!(blocks.len(), 2);
+        match &blocks[0] {
+            ContentBlock::Image(img) => {
+                assert_eq!(img.mime_type, "image/png");
+                assert_eq!(img.data, "iVBORw==");
+            }
+            other => panic!("expected an image, got {other:?}"),
+        }
+        assert_eq!(text_of(&blocks[1]), "what is wrong here?");
+
+        // One that does not gets a note with the file to read.
+        let prompt = Prompt {
+            text: "what is wrong here?".into(),
+            images: vec![shot],
+        };
+        let blocks = prompt_blocks(prompt, false);
+        assert_eq!(blocks.len(), 1);
+        let text = text_of(&blocks[0]);
+        assert!(text.starts_with("what is wrong here?"), "{text}");
+        assert!(text.contains("shot-1.png"), "{text}");
+
+        // No pictures: just the text, as before.
+        assert_eq!(prompt_blocks(Prompt::text("hi"), true).len(), 1);
+    }
 
     #[test]
     fn resolves_commands_with_a_helpful_error() {
@@ -902,7 +987,7 @@ mod tests {
             tx,
             None,
         );
-        assert!(handle.prompt("add a line".into()));
+        assert!(handle.prompt(Prompt::text("add a line")));
 
         let mut saw_text = false;
         let mut saw_permission = false;

@@ -19,7 +19,7 @@ use tokio::sync::mpsc;
 
 use crate::provider::{ChatRequest, Provider, StreamEvent};
 use crate::tools::{ToolExecutor, ToolOutcome};
-use crate::types::{ContentBlock, Message, Role, StopReason};
+use crate::types::{ContentBlock, Message, Role, StopReason, ToolResultContent};
 use crate::{AiError, Result};
 
 /// Marker key the provider puts in a tool input when the streamed JSON could
@@ -62,6 +62,8 @@ pub enum AgentEvent {
         name: String,
         output: String,
         is_error: bool,
+        /// A picture the tool produced, saved on disk, for the transcript.
+        image: Option<std::path::PathBuf>,
     },
     /// The loop is over. `history` is the full conversation to keep for next time.
     Done {
@@ -196,18 +198,30 @@ async fn run_inner(
                 executor.execute(name, input).await
             };
 
-            let (content, is_error) = match outcome {
-                ToolOutcome::Ok(s) => (s, false),
-                ToolOutcome::Err(s) => (s, true),
+            // `content` is what the model sees; `output` and `image` are the
+            // transcript's copy (text only, plus a file path for a picture).
+            let (content, output, is_error, image) = match outcome {
+                ToolOutcome::Ok(s) => (ToolResultContent::Text(s.clone()), s, false, None),
+                ToolOutcome::Err(s) => (ToolResultContent::Text(s.clone()), s, true, None),
+                ToolOutcome::Image { text, image, file } => (
+                    ToolResultContent::Blocks(vec![
+                        ContentBlock::Text { text: text.clone() },
+                        ContentBlock::Image { source: image },
+                    ]),
+                    text,
+                    false,
+                    file,
+                ),
             };
             // Log a bounded preview; tool output can be a whole file.
-            let preview: String = content.chars().take(400).collect();
+            let preview: String = output.chars().take(400).collect();
             tracing::debug!(tool = name, is_error, %preview, "tool result");
             emit(AgentEvent::ToolResult {
                 id: id.to_owned(),
                 name: name.to_owned(),
-                output: content.clone(),
+                output,
                 is_error,
+                image,
             });
             results.push(ContentBlock::ToolResult {
                 tool_use_id: id.to_owned(),

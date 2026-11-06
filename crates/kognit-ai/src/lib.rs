@@ -25,7 +25,9 @@ pub use anthropic::{AnthropicConfig, AnthropicProvider};
 pub use interact::{InteractReceiver, InteractSender, UserPrompt, UserReply, UserRequest};
 pub use provider::{Provider, StreamEvent};
 pub use tools::{require_str, ToolExecutor, ToolOutcome};
-pub use types::{ContentBlock, Message, ModelInfo, Role, StopReason, ToolSpec};
+pub use types::{
+    ContentBlock, ImageSource, Message, ModelInfo, Role, StopReason, ToolResultContent, ToolSpec,
+};
 
 /// Errors from the AI layer. `thiserror` writes the `Display` and `Error`
 /// impls for us from the `#[error(...)]` attributes.

@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use kognit_ai::interact::{self, InteractSender, UserPrompt, UserReply};
-use kognit_ai::{require_str, ToolExecutor, ToolOutcome, ToolSpec};
+use kognit_ai::{require_str, ImageSource, ToolExecutor, ToolOutcome, ToolSpec};
 use kognit_core::{Document, Edit};
 use serde_json::{json, Value};
 
@@ -115,6 +115,8 @@ pub struct WorkspaceTools {
     /// Where to send parsed diagnostics for the Problems tab:
     /// `(source command, diagnostics)`.
     problems: Option<tokio::sync::mpsc::UnboundedSender<(String, Vec<Diagnostic>)>>,
+    /// The window, for the `screenshot` tool. `None` in tests: no window.
+    egui: Option<egui::Context>,
     /// Documents whose pending edits were written to disk so a command or
     /// checker could see them, with the text that was written. A later edit
     /// makes the document pending again (the text differs from what is on
@@ -166,6 +168,7 @@ impl WorkspaceTools {
             fs_events: Vec::new(),
             output_log: None,
             problems: None,
+            egui: None,
             flushed: HashMap::new(),
         }
     }
@@ -216,6 +219,12 @@ impl WorkspaceTools {
         if let Some(tx) = &self.output_log {
             let _ = tx.send(text);
         }
+    }
+
+    /// Give the tools the window, so `screenshot` can photograph it.
+    pub fn with_egui(mut self, ctx: egui::Context) -> Self {
+        self.egui = Some(ctx);
+        self
     }
 
     /// Connect the GUI channel used for approvals and questions.
@@ -1466,6 +1475,50 @@ impl WorkspaceTools {
         }
     }
 
+    /// Photograph the Kognit window and hand the picture to the model.
+    /// The capture happens on the GUI's next frame; we wait for it here.
+    async fn screenshot(&self) -> ToolOutcome {
+        let Some(ctx) = &self.egui else {
+            return ToolOutcome::Err("No window to capture (no GUI).".into());
+        };
+        let rx = crate::screenshot::capture(ctx);
+        let image = match tokio::time::timeout(std::time::Duration::from_secs(5), rx).await {
+            Ok(Ok(img)) => img,
+            // Minimised or hidden windows draw no frames, so nothing arrives.
+            _ => return ToolOutcome::Err("The window did not draw a frame to capture.".into()),
+        };
+        let (png, (w, h)) = match crate::screenshot::encode_png(&image, crate::screenshot::MAX_EDGE)
+        {
+            Ok(x) => x,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let dir = crate::screenshot::dir_for(self.root.as_deref());
+        let file = match crate::screenshot::save(&dir, &png) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                tracing::warn!("screenshot not saved: {e}");
+                None
+            }
+        };
+        let saved = file
+            .as_ref()
+            .map(|p| format!(" Saved as {}.", self.display_path(p)))
+            .unwrap_or_default();
+        ToolOutcome::Image {
+            text: format!("Screenshot of the Kognit window, {w}x{h} pixels.{saved}"),
+            image: ImageSource::png(&png),
+            file,
+        }
+    }
+
+    /// A path relative to the workspace when it is inside it, else as is.
+    fn display_path(&self, p: &Path) -> String {
+        match &self.root {
+            Some(root) => p.strip_prefix(root).unwrap_or(p).display().to_string(),
+            None => p.display().to_string(),
+        }
+    }
+
     async fn ask_user(&self, input: &Value) -> ToolOutcome {
         let question = match require_str(input, "question") {
             Ok(s) => s.to_owned(),
@@ -1827,6 +1880,14 @@ impl ToolExecutor for WorkspaceTools {
                 json!({ "type": "object", "properties": {}, "additionalProperties": false }),
             ),
             ToolSpec::new(
+                "screenshot",
+                "Take a picture of the Kognit window as it is right now and look at it. \
+                 Use it to check how something you changed looks (a theme, the chat, a \
+                 layout), or when the user mentions something on screen. The picture \
+                 comes back in the result; a PNG copy is saved under .kognit/screenshots/.",
+                json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+            ),
+            ToolSpec::new(
                 "ask_user",
                 "Pause and ask the user a question when the request is ambiguous or a \
                  decision is theirs to make. Offer short options when there are natural \
@@ -1860,6 +1921,7 @@ impl ToolExecutor for WorkspaceTools {
             "read_log" => self.read_log(input),
             "run_tests" => self.run_tests(input).await,
             "ask_user" => self.ask_user(input).await,
+            "screenshot" => self.screenshot().await,
             "remember" => self.remember(input),
             "forget" => self.forget(input),
             "recall" => self.recall(),

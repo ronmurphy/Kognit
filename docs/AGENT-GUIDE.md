@@ -126,6 +126,11 @@ Files, user and memory:
   follows a rename of the open file.
 - `ask_user(question, options?)`: pause and ask; the answer comes back as
   the tool result.
+- `screenshot()`: a picture of the Kognit window as it is now, returned to
+  you as an image. Use it to check how something looks (a theme you wrote,
+  the chat, a layout) or when the user talks about something on screen. A
+  PNG copy lands in `.kognit/screenshots/` (the newest 20 are kept).
+  The user can also attach one to their message with the camera button.
 - `remember(note)`, `forget(contains)`, `recall()`: the project memory file.
   One fact per note; they are dated.
 
@@ -146,8 +151,11 @@ is the client. What it does around you:
 - Output of commands you run is mirrored into Kognit's terminal panel, so
   the user sees it as it happens.
 - You cannot call Kognit's own tools yet (`get_diagnostics`, `read_log`,
-  `get_selection`). For a compile check run `cargo check --all-targets
-  --message-format=short` yourself; for tests, `cargo test --no-fail-fast`.
+  `get_selection`, `screenshot`). For a compile check run `cargo check
+  --all-targets --message-format=short` yourself; for tests, `cargo test
+  --no-fail-fast`. To see the window, ask the user to attach a screenshot
+  (the camera button by Send); it arrives as an image in the prompt, or as
+  a path under `.kognit/screenshots/` for you to read.
   Logs the user mentions are plain files under `.kognit/logs/`; memory is
   `.kognit/memory.md`, which you may read and append to (one dated bullet
   per fact).

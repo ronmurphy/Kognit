@@ -9,7 +9,25 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### Rosé Pine theme, from the two-agent theme round - commit: pending
+### Screenshots: a `screenshot` tool for the model, a camera button for you - commit: pending
+- `screenshot()`: the API model photographs the Kognit window and gets the
+  picture back as an image block in the tool result, so it can check a
+  theme or layout it changed. Pure egui (`request_screenshot`), so it works
+  on Wayland with no portal; only Kognit's own window is captured. The
+  picture shows inline in the chat, and a PNG lands in
+  `.kognit/screenshots/` (newest 20 kept). Scaled to 1568px on the long
+  edge, the size Claude works at.
+- Camera button beside Send (and "Chat: Attach Screenshot" in the palette):
+  attach a screenshot of the window to your next message, with thumbnails
+  you can remove. API: an image block before your text. ACP: an image block
+  when the agent takes them (Claude Code does), else a note with the file
+  path for the agent's own tools.
+- Wire format: tool results can now be a list of blocks (text and image);
+  saved chats with the old string shape still load.
+- Files: `crates/kognit-app/src/{screenshot,doc_tools,chat,acp,palette,app}.rs`,
+  `crates/kognit-ai/src/{types,tools,agent}.rs`, docs.
+
+### Rosé Pine theme, from the two-agent theme round - commit: c2de3e0
 - Both agents were given the same prompt ("add a Rosé Pine theme"). The
   API agent's version (branch `agent/theme`, commit 7a54840) is merged: it
   darkened Dawn's faint colours, which the ACP agent's (branch `agent/acp`,

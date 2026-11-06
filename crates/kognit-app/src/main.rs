@@ -16,6 +16,7 @@ mod file_tree;
 mod fonts;
 mod palette;
 mod review;
+mod screenshot;
 mod shell;
 mod tabs;
 mod terminal;

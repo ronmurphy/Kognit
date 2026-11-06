@@ -21,6 +21,8 @@ async-trait = "0.1"
 # which is how we read Server-Sent Events as they arrive.
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls", "charset", "http2"] }
 futures-util = "0.3"
+# Images go to the API as base64 text inside the JSON.
+base64 = "0.22"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt"] }

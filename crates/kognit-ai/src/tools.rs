@@ -9,7 +9,7 @@
 use async_trait::async_trait;
 use serde_json::Value;
 
-use crate::types::ToolSpec;
+use crate::types::{ImageSource, ToolSpec};
 
 /// What happened when a tool ran. Errors are *reported to the model* (as a
 /// `tool_result` with `is_error: true`) rather than aborting the loop, so the
@@ -18,6 +18,14 @@ use crate::types::ToolSpec;
 pub enum ToolOutcome {
     Ok(String),
     Err(String),
+    /// Success with a picture the model should look at, plus a line of text
+    /// about it. `file` is a copy on disk, if the tool kept one, so the GUI
+    /// can show the same picture to the user.
+    Image {
+        text: String,
+        image: ImageSource,
+        file: Option<std::path::PathBuf>,
+    },
 }
 
 /// `async` so a tool can wait on things (a subprocess, the user's Allow
