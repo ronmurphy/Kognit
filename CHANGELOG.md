@@ -9,7 +9,17 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### View ▸ Panels toggles, remembered window size, and more vanishing-panel guards - commit: pending
+### Rosé Pine theme - commit: pending
+- A fifth shipped palette in View ▸ Theme ▸ Palette: Rosé Pine, with Main
+  as the dark side and Dawn as the light side, plus full-colour syntax
+  tokens for both (keywords pine, strings gold, types foam, functions rose,
+  numbers iris).
+- Dawn's gold, rose and muted are about 2:1 on its cream background, so the
+  light `warn`, string, function and comment colours are darker shades of
+  the same hues (3.2:1 or better). Main is used as published.
+- Files: `assets/themes/rose-pine.toml`, `crates/kognit-app/src/theme.rs`.
+
+### View ▸ Panels toggles, remembered window size, and more vanishing-panel guards - commit: e38752c
 - View ▸ Panels: Files (Ctrl+B), Chat (Ctrl+Shift+B) and the bottom Panel
   (Ctrl+`) each with a tick, plus Reset Layout, which forgets dragged
   panel sizes. Also in the command palette.
@@ -20,7 +30,7 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
   used to widen the chat panel.
 - Files: `crates/kognit-app/src/{app,chat,config,main,palette}.rs`.
 
-### Chat panel cannot vanish; long transcripts are windowed - commit: pending
+### Chat panel cannot vanish; long transcripts are windowed - commit: f43c9d0
 - Reported once when loading a month-long Claude Code session: the chat
   panel disappeared. Two guards: the panel's width is now capped at 65% of
   the window (a right panel that grows past the edge looks gone), and the

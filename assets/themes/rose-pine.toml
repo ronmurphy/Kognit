@@ -1,0 +1,51 @@
+# Rosé Pine (https://rosepinetheme.com). Main for dark, Dawn for light.
+# Layers: base/surface/overlay are the palette's own three layers; hover and
+# active use its "highlight med" / "highlight high". Rosé Pine has no green,
+# so `ok` is foam (dark) / pine (light), as the scheme does for git "added".
+# `border` sits between overlay and highlight med, for quiet 1px lines.
+# Dawn's gold, rose and muted are about 2:1 on its cream, too faint for
+# code, so the light warn / string / function / comment are darker shades of
+# the same hues (each at least 3:1 on base and surface).
+[dark]
+base = "#191724"
+surface = "#1f1d2e"
+raised = "#26233a"
+hover = "#403d52"
+active = "#524f67"
+border = "#2e2b42"
+accent = "#c4a7e7"
+text = "#e0def4"
+muted = "#908caa"
+ok = "#9ccfd8"
+warn = "#f6c177"
+err = "#eb6f92"
+
+[dark.syntax]
+keyword = "#31748f"
+string = "#f6c177"
+number = "#c4a7e7"
+type = "#9ccfd8"
+function = "#ebbcba"
+comment = "#6e6a86"
+
+[light]
+base = "#fffaf3"
+surface = "#faf4ed"
+raised = "#f2e9e1"
+hover = "#dfdad9"
+active = "#cecacd"
+border = "#e8e1dc"
+accent = "#907aa9"
+text = "#575279"
+muted = "#797593"
+ok = "#286983"
+warn = "#b8761a"
+err = "#b4637a"
+
+[light.syntax]
+keyword = "#286983"
+string = "#b8761a"
+number = "#907aa9"
+type = "#56949f"
+function = "#c06a66"
+comment = "#8a85a0"

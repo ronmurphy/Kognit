@@ -303,6 +303,12 @@ pub const SHIPPED: &[(&str, &str)] = &[
         "Tokyo Night",
         include_str!("../../../assets/themes/tokyo-night.toml"),
     ),
+    // Non-ASCII names are fine: the name is also the value saved in
+    // Settings (`theme_palette`), and TOML strings are UTF-8.
+    (
+        "Rosé Pine",
+        include_str!("../../../assets/themes/rose-pine.toml"),
+    ),
 ];
 
 /// Which palette the user asked for (Settings `theme_palette`).
