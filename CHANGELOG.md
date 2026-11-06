@@ -9,7 +9,18 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-06
 
-### Preview tabs, pruning, and a foldable, resizable Open section - commit: pending
+### UI overhaul phase 3a: Kognit's own title bar - commit: pending
+- The window is frameless by default and draws its own 36px title bar:
+  menus left, "folder · file" in the middle, minimise / maximise / close
+  right. The empty bar drags the window, double-click maximises, and the
+  window edges and corners resize (cursor changes to match). Implemented
+  with egui's viewport commands, which winit carries out on X11 and
+  Wayland.
+- Settings ▸ Window ▸ "Use the system title bar" restores decorations at
+  once and is remembered (read in `main.rs` before the window is built).
+- Files: `crates/kognit-app/src/{app,config,main}.rs`.
+
+### Preview tabs, pruning, and a foldable, resizable Open section - commits 73e407b, a4c6e87
 - A single click in the folder tree opens a file as a preview (italic in
   the Open list); the next single click replaces it, so browsing does not
   pile up tabs. Double-click, middle-click, editing, saving, a review or

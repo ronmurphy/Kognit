@@ -85,6 +85,15 @@ layer can be understood on its own.
 - Settings window for API key, model, effort level, thinking display, review
   mode, and API base URL.
 
+### The window
+
+Kognit draws its own title bar: the menus on the left, the folder and file
+in the middle, minimise / maximise / close on the right. Drag the empty
+part of the bar to move the window, double-click it to maximise, and drag
+any window edge to resize. If your desktop handles windows better with its
+own decorations (some tiling window managers do), turn on **Settings ▸
+Window ▸ Use the system title bar**; it applies at once and is remembered.
+
 ## Running it
 
 You need a Rust toolchain (<https://rustup.rs>) and an Anthropic API key.

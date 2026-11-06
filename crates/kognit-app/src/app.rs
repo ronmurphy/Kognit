@@ -348,10 +348,14 @@ impl KognitApp {
         self.open_file(path);
     }
 
+    /// The menus, either in the system-decorated window's own top panel or
+    /// inside Kognit's title bar.
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        let ctx = &ctx;
-        let p = crate::theme::palette(ctx);
+        if self.settings.custom_title_bar {
+            self.title_bar(ui);
+            return;
+        }
+        let p = crate::theme::palette(ui.ctx());
         egui::Panel::top("menu")
             .frame(
                 egui::Frame::NONE
@@ -359,176 +363,371 @@ impl KognitApp {
                     .inner_margin(egui::Margin::symmetric(6, 4)),
             )
             .show_separator_line(false)
+            .show(ui, |ui| self.menus(ui));
+    }
+
+    /// Kognit's own title bar: menus on the left, the window title in the
+    /// middle, minimise / maximise / close on the right. The empty parts
+    /// drag the window and a double click toggles maximised, through egui's
+    /// viewport commands (winit does the real work on X11 and Wayland).
+    fn title_bar(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let p = crate::theme::palette(&ctx);
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        egui::Panel::top("title_bar")
+            .exact_size(36.0)
+            .frame(egui::Frame::NONE.fill(p.raised))
+            .show_separator_line(false)
             .show(ui, |ui| {
-                egui::MenuBar::new().ui(ui, |ui| {
-                    ui.menu_button("File", |ui| {
-                        if ui
-                            .add(egui::Button::new("New").shortcut_text("Ctrl+N"))
-                            .clicked()
-                        {
-                            self.editor.new_untitled();
-                            ui.close();
-                        }
-                        if ui.button("Open File…").clicked() {
-                            if let Some(p) = rfd::FileDialog::new().pick_file() {
-                                self.request_open_file(p);
+                let rect = ui.max_rect();
+                // Registered first, so every widget drawn after it sits on
+                // top and wins clicks; the bare background is left to drag.
+                let bar = ui.interact(
+                    rect,
+                    egui::Id::unique("kognit_title_bar_drag"),
+                    egui::Sense::click_and_drag(),
+                );
+                if bar.double_clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                } else if bar.drag_started_by(egui::PointerButton::Primary) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+                // Three regions laid out by hand: menus | title | buttons.
+                // Explicit rectangles, because nested horizontal layouts do
+                // not reserve room for each other and the pieces overlapped.
+                let btn = egui::vec2(34.0, 28.0);
+                let buttons_left = rect.right() - 6.0 - 3.0 * btn.x;
+                // The menu bar widget takes all the width it is given, so it
+                // gets a fixed region rather than being measured.
+                let menus_right = rect.left() + 220.0;
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(egui::Rect::from_min_max(
+                            egui::pos2(rect.left() + 6.0, rect.top()),
+                            egui::pos2(menus_right, rect.bottom()),
+                        ))
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    |ui| self.menus(ui),
+                );
+
+                let glyphs: [(&str, &str); 3] = [
+                    ("−", "Minimise"),
+                    (if maximized { "▣" } else { "▢" }, "Maximise"),
+                    ("✕", "Close"),
+                ];
+                for (k, (text, tip)) in glyphs.iter().enumerate() {
+                    let r = egui::Rect::from_min_size(
+                        egui::pos2(buttons_left + k as f32 * btn.x, rect.top() + 4.0),
+                        btn,
+                    );
+                    let clicked = ui
+                        .put(
+                            r,
+                            egui::Button::new(egui::RichText::new(*text).color(p.muted))
+                                .frame(false),
+                        )
+                        .on_hover_text(*tip)
+                        .clicked();
+                    if clicked {
+                        match k {
+                            0 => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                            1 => {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized))
                             }
-                            ui.close();
+                            _ => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                         }
-                        if ui.button("Open Folder…").clicked() {
-                            if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                                self.open_folder(p);
-                            }
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui
-                            .add_enabled(
-                                self.editor.doc.path().is_some(),
-                                egui::Button::new("Save"),
-                            )
-                            .clicked()
-                        {
-                            self.editor.save();
-                            ui.close();
-                        }
-                        if ui.button("Save As…").clicked() {
-                            if let Some(p) = rfd::FileDialog::new().save_file() {
-                                match self.editor.doc.save_as(p) {
-                                    Ok(()) => {
-                                        self.files.refresh();
-                                        self.save_session();
-                                    }
-                                    Err(e) => self.status = format!("Save failed: {e}"),
-                                }
-                            }
-                            ui.close();
-                        }
-                        if ui
-                            .add_enabled(
-                                !self.editor.dirty().is_empty(),
-                                egui::Button::new("Save All"),
-                            )
-                            .clicked()
-                        {
-                            if let Err(e) = self.editor.save_all() {
-                                self.status = format!("Save failed: {e}");
-                            }
-                            ui.close();
-                        }
-                        if ui
-                            .add(egui::Button::new("Close File").shortcut_text("Ctrl+W"))
-                            .clicked()
-                        {
-                            let i = self.editor.active_index();
-                            self.request_close_tab(i);
-                            ui.close();
-                        }
-                        if ui.button("Close Other Files").clicked() {
-                            let i = self.editor.active_index();
-                            let n = self.editor.close_others(i);
-                            self.status = format!("Closed {n} file(s)");
-                            self.save_session();
-                            ui.close();
-                        }
-                        if ui.button("Close Saved Files").clicked() {
-                            let n = self.editor.close_saved();
-                            self.status = format!("Closed {n} saved file(s)");
-                            self.save_session();
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui.button("Settings…").clicked() {
-                            self.show_settings = true;
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui.button("Quit").clicked() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                    });
-                    ui.menu_button("Edit", |ui| {
-                        let editing = self.review.is_none() && !self.chat.is_busy();
-                        let has_sel = self.editor.caret.selection.is_some();
-                        let item = |ui: &mut egui::Ui, enabled: bool, label: &str, key: &str| {
-                            ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(key))
-                                .clicked()
-                        };
-                        if item(ui, editing && self.editor.doc.can_undo(), "Undo", "Ctrl+Z") {
-                            self.editor.doc.undo();
-                            self.editor.sync_from_doc();
-                            ui.close();
-                        }
-                        if item(
-                            ui,
-                            editing && self.editor.doc.can_redo(),
-                            "Redo",
-                            "Ctrl+Shift+Z",
-                        ) {
-                            self.editor.doc.redo();
-                            self.editor.sync_from_doc();
-                            ui.close();
-                        }
-                        ui.separator();
-                        if item(ui, editing && has_sel, "Cut", "Ctrl+X") {
-                            self.editor.cut(ctx);
-                            ui.close();
-                        }
-                        if item(ui, has_sel, "Copy", "Ctrl+C") {
-                            self.editor.copy(ctx);
-                            ui.close();
-                        }
-                        if item(ui, editing, "Paste", "Ctrl+V") {
-                            self.editor.paste(ctx);
-                            ui.close();
-                        }
-                        if item(ui, true, "Select All", "Ctrl+A") {
-                            self.editor.select_all(ctx);
-                            ui.close();
-                        }
-                        ui.separator();
-                        if item(ui, true, "Find…", "Ctrl+F") {
-                            self.editor.open_find();
-                            ui.close();
-                        }
-                        if item(ui, true, "Go to Line…", "Ctrl+G") {
-                            self.editor.open_goto();
-                            ui.close();
-                        }
-                        ui.separator();
-                        if item(ui, has_sel, "Ask Claude about selection", "") {
-                            self.editor.ask_claude = self.editor.selected_text();
-                            ui.close();
-                        }
-                    });
-                    ui.menu_button("View", |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(if self.settings.terminal_open {
-                                    "Hide Terminal"
-                                } else {
-                                    "Show Terminal"
-                                })
-                                .shortcut_text("Ctrl+`"),
-                            )
-                            .clicked()
-                        {
-                            self.toggle_terminal(ctx);
-                            ui.close();
-                        }
-                        ui.separator();
-                        ui.label(egui::RichText::new("Theme").weak().small());
-                        let mut pref = ctx.options(|o| o.theme_preference);
-                        let before = pref;
-                        ui.radio_value(&mut pref, egui::ThemePreference::System, "Follow system");
-                        ui.radio_value(&mut pref, egui::ThemePreference::Dark, "Dark");
-                        ui.radio_value(&mut pref, egui::ThemePreference::Light, "Light");
-                        if pref != before {
-                            ctx.set_theme(pref);
-                        }
-                    });
-                });
+                    }
+                }
+
+                // The title sits in whatever is left between menus and buttons.
+                let folder = self
+                    .files
+                    .root()
+                    .and_then(|r| r.file_name())
+                    .map(|n| n.to_string_lossy().to_string());
+                let title = match folder {
+                    Some(f) => format!("{f}  ·  {}", self.editor.doc.title()),
+                    None => self.editor.doc.title(),
+                };
+                let gap = egui::Rect::from_min_max(
+                    egui::pos2(menus_right + 12.0, rect.top()),
+                    egui::pos2(buttons_left - 12.0, rect.bottom()),
+                );
+                if gap.width() > 40.0 {
+                    ui.put(
+                        gap,
+                        egui::Label::new(egui::RichText::new(title).color(p.muted)).truncate(),
+                    );
+                }
             });
+    }
+
+    /// Invisible strips along the window edges that resize it, for the
+    /// frameless window. Drawn in the foreground layer so they win over
+    /// whatever panel is underneath.
+    fn resize_edges(&self, ctx: &egui::Context) {
+        use egui::{CursorIcon as C, ResizeDirection as D};
+        if !self.settings.custom_title_bar {
+            return;
+        }
+        if ctx.input(|i| {
+            i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
+        }) {
+            return;
+        }
+        let r = ctx.viewport_rect();
+        let b = 6.0; // border width in points
+        let c = 14.0; // corner grab size
+        let regions: [(&str, D, C, egui::Rect); 8] = [
+            (
+                "n",
+                D::North,
+                C::ResizeNorth,
+                egui::Rect::from_min_max(
+                    egui::pos2(r.left() + c, r.top()),
+                    egui::pos2(r.right() - c, r.top() + b),
+                ),
+            ),
+            (
+                "s",
+                D::South,
+                C::ResizeSouth,
+                egui::Rect::from_min_max(
+                    egui::pos2(r.left() + c, r.bottom() - b),
+                    egui::pos2(r.right() - c, r.bottom()),
+                ),
+            ),
+            (
+                "w",
+                D::West,
+                C::ResizeWest,
+                egui::Rect::from_min_max(
+                    egui::pos2(r.left(), r.top() + c),
+                    egui::pos2(r.left() + b, r.bottom() - c),
+                ),
+            ),
+            (
+                "e",
+                D::East,
+                C::ResizeEast,
+                egui::Rect::from_min_max(
+                    egui::pos2(r.right() - b, r.top() + c),
+                    egui::pos2(r.right(), r.bottom() - c),
+                ),
+            ),
+            (
+                "nw",
+                D::NorthWest,
+                C::ResizeNorthWest,
+                egui::Rect::from_min_size(r.left_top(), egui::vec2(c, c)),
+            ),
+            (
+                "ne",
+                D::NorthEast,
+                C::ResizeNorthEast,
+                egui::Rect::from_min_size(egui::pos2(r.right() - c, r.top()), egui::vec2(c, c)),
+            ),
+            (
+                "sw",
+                D::SouthWest,
+                C::ResizeSouthWest,
+                egui::Rect::from_min_size(egui::pos2(r.left(), r.bottom() - c), egui::vec2(c, c)),
+            ),
+            (
+                "se",
+                D::SouthEast,
+                C::ResizeSouthEast,
+                egui::Rect::from_min_size(
+                    egui::pos2(r.right() - c, r.bottom() - c),
+                    egui::vec2(c, c),
+                ),
+            ),
+        ];
+        egui::Area::new(egui::Id::unique("kognit_resize_edges"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(r.min)
+            .interactable(true)
+            .show(ctx, |ui| {
+                for (name, dir, cursor, rect) in regions {
+                    let resp = ui.interact(rect, ui.scope_id().with(name), egui::Sense::drag());
+                    if resp.hovered() || resp.dragged() {
+                        ctx.set_cursor_icon(cursor);
+                    }
+                    if resp.drag_started() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+                    }
+                }
+            });
+    }
+
+    fn menus(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let ctx = &ctx;
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                if ui
+                    .add(egui::Button::new("New").shortcut_text("Ctrl+N"))
+                    .clicked()
+                {
+                    self.editor.new_untitled();
+                    ui.close();
+                }
+                if ui.button("Open File…").clicked() {
+                    if let Some(p) = rfd::FileDialog::new().pick_file() {
+                        self.request_open_file(p);
+                    }
+                    ui.close();
+                }
+                if ui.button("Open Folder…").clicked() {
+                    if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                        self.open_folder(p);
+                    }
+                    ui.close();
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(self.editor.doc.path().is_some(), egui::Button::new("Save"))
+                    .clicked()
+                {
+                    self.editor.save();
+                    ui.close();
+                }
+                if ui.button("Save As…").clicked() {
+                    if let Some(p) = rfd::FileDialog::new().save_file() {
+                        match self.editor.doc.save_as(p) {
+                            Ok(()) => {
+                                self.files.refresh();
+                                self.save_session();
+                            }
+                            Err(e) => self.status = format!("Save failed: {e}"),
+                        }
+                    }
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        !self.editor.dirty().is_empty(),
+                        egui::Button::new("Save All"),
+                    )
+                    .clicked()
+                {
+                    if let Err(e) = self.editor.save_all() {
+                        self.status = format!("Save failed: {e}");
+                    }
+                    ui.close();
+                }
+                if ui
+                    .add(egui::Button::new("Close File").shortcut_text("Ctrl+W"))
+                    .clicked()
+                {
+                    let i = self.editor.active_index();
+                    self.request_close_tab(i);
+                    ui.close();
+                }
+                if ui.button("Close Other Files").clicked() {
+                    let i = self.editor.active_index();
+                    let n = self.editor.close_others(i);
+                    self.status = format!("Closed {n} file(s)");
+                    self.save_session();
+                    ui.close();
+                }
+                if ui.button("Close Saved Files").clicked() {
+                    let n = self.editor.close_saved();
+                    self.status = format!("Closed {n} saved file(s)");
+                    self.save_session();
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Settings…").clicked() {
+                    self.show_settings = true;
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Quit").clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+            ui.menu_button("Edit", |ui| {
+                let editing = self.review.is_none() && !self.chat.is_busy();
+                let has_sel = self.editor.caret.selection.is_some();
+                let item = |ui: &mut egui::Ui, enabled: bool, label: &str, key: &str| {
+                    ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(key))
+                        .clicked()
+                };
+                if item(ui, editing && self.editor.doc.can_undo(), "Undo", "Ctrl+Z") {
+                    self.editor.doc.undo();
+                    self.editor.sync_from_doc();
+                    ui.close();
+                }
+                if item(
+                    ui,
+                    editing && self.editor.doc.can_redo(),
+                    "Redo",
+                    "Ctrl+Shift+Z",
+                ) {
+                    self.editor.doc.redo();
+                    self.editor.sync_from_doc();
+                    ui.close();
+                }
+                ui.separator();
+                if item(ui, editing && has_sel, "Cut", "Ctrl+X") {
+                    self.editor.cut(ctx);
+                    ui.close();
+                }
+                if item(ui, has_sel, "Copy", "Ctrl+C") {
+                    self.editor.copy(ctx);
+                    ui.close();
+                }
+                if item(ui, editing, "Paste", "Ctrl+V") {
+                    self.editor.paste(ctx);
+                    ui.close();
+                }
+                if item(ui, true, "Select All", "Ctrl+A") {
+                    self.editor.select_all(ctx);
+                    ui.close();
+                }
+                ui.separator();
+                if item(ui, true, "Find…", "Ctrl+F") {
+                    self.editor.open_find();
+                    ui.close();
+                }
+                if item(ui, true, "Go to Line…", "Ctrl+G") {
+                    self.editor.open_goto();
+                    ui.close();
+                }
+                ui.separator();
+                if item(ui, has_sel, "Ask Claude about selection", "") {
+                    self.editor.ask_claude = self.editor.selected_text();
+                    ui.close();
+                }
+            });
+            ui.menu_button("View", |ui| {
+                if ui
+                    .add(
+                        egui::Button::new(if self.settings.terminal_open {
+                            "Hide Terminal"
+                        } else {
+                            "Show Terminal"
+                        })
+                        .shortcut_text("Ctrl+`"),
+                    )
+                    .clicked()
+                {
+                    self.toggle_terminal(ctx);
+                    ui.close();
+                }
+                ui.separator();
+                ui.label(egui::RichText::new("Theme").weak().small());
+                let mut pref = ctx.options(|o| o.theme_preference);
+                let before = pref;
+                ui.radio_value(&mut pref, egui::ThemePreference::System, "Follow system");
+                ui.radio_value(&mut pref, egui::ThemePreference::Dark, "Dark");
+                ui.radio_value(&mut pref, egui::ThemePreference::Light, "Light");
+                if pref != before {
+                    ctx.set_theme(pref);
+                }
+            });
+        });
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -672,6 +871,25 @@ impl KognitApp {
                             "Shell for new terminal tabs: fish, bash, zsh, or a full path. \
                              Blank uses $SHELL.",
                         );
+                        ui.end_row();
+
+                        ui.label("Window");
+                        {
+                            let mut system = !self.settings.custom_title_bar;
+                            if ui
+                                .checkbox(&mut system, "Use the system title bar")
+                                .on_hover_text(
+                                    "Kognit draws its own title bar by default (menus, title, \
+                                     window buttons). Turn this on if your desktop handles \
+                                     windows better with its own decorations.",
+                                )
+                                .changed()
+                            {
+                                self.settings.custom_title_bar = !system;
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(system));
+                                save = true;
+                            }
+                        }
                         ui.end_row();
 
                         ui.label("Autonomy");
@@ -1652,5 +1870,6 @@ impl eframe::App for KognitApp {
             self.settings_window(ctx);
         }
         self.unsaved_changes_dialog(ctx);
+        self.resize_edges(ctx);
     }
 }

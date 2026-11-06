@@ -32,11 +32,15 @@ fn main() -> eframe::Result {
 
     let start_path: Option<PathBuf> = std::env::args().nth(1).map(PathBuf::from);
 
+    // Whether the window gets a system title bar is decided before it is
+    // created, so the setting is read here as well as in the app.
+    let custom_title_bar = config::Settings::load().custom_title_bar;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Kognit")
             .with_inner_size([1400.0, 900.0])
-            .with_min_inner_size([800.0, 500.0]),
+            .with_min_inner_size([800.0, 500.0])
+            .with_decorations(!custom_title_bar),
         ..Default::default()
     };
 

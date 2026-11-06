@@ -150,7 +150,7 @@ menu and on the keyboard.
 
 ## 3. Title bar and command palette
 
-### Title bar
+### Title bar (done)
 
 `ViewportBuilder::with_decorations(false)` and a 36px top panel drawn in
 `raised`: menus on the left (the same `MenuBar`), the palette box centred,

@@ -43,6 +43,14 @@ pub struct Settings {
     /// The side bar's Open section folded to its title.
     #[serde(default)]
     pub open_list_collapsed: bool,
+    /// Draw Kognit's own title bar (menus, title, window buttons) instead
+    /// of the system one. Needs a restart to take effect fully.
+    #[serde(default = "default_true")]
+    pub custom_title_bar: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for Settings {
@@ -65,6 +73,7 @@ impl Default for Settings {
             open_files: Vec::new(),
             active_file: None,
             open_list_collapsed: false,
+            custom_title_bar: true,
         }
     }
 }
