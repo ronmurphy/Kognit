@@ -9,7 +9,15 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-06
 
-### `package` scope for get_diagnostics and run_tests - commit: pending
+### Partial output survives a command timeout - commit: pending
+- `run_shell` reads a command's output as it arrives instead of all at
+  once when the command ends, so a command killed at the timeout returns
+  what it printed first, then "(killed after Ns)". A command that exits but
+  leaves a background child holding the pipe no longer blocks the tool: the
+  pipes are drained for at most two seconds. Asked for by the ACP tester.
+- Files: `crates/kognit-app/src/shell.rs`.
+
+### `package` scope for get_diagnostics and run_tests - commit 02e18c4
 - Both tools take an optional `package` (a crate name) and run `cargo check
   -p` / `cargo test -p` for just that crate, so the edit-check loop on a
   workspace stays fast. Names are validated (letters, digits, `-`, `_`)

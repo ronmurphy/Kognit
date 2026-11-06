@@ -93,8 +93,9 @@ the same rules:
 ### Running things
 
 - ~~`run_command`~~ done (approval card, timeout, secret scrubbing, pending
-  edits flushed to disk first). Still to do: presets; long-running commands
-  in the background with output read later (`start_command` /
+  edits flushed to disk first, partial output kept when a command is killed
+  at the timeout). Still to do: presets; long-running commands in the
+  background with output read later (`start_command` /
   `read_command_output`), which both test models asked for.
 - ~~`run_tests`~~ done for Cargo (approval card, `filter`, counts, each
   failing test's name, location and assertion, log tail when nothing

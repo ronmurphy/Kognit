@@ -8,7 +8,10 @@
 
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use tokio::io::AsyncReadExt;
 
 /// Environment variables whose names contain any of these are not passed to
 /// child processes. Case-insensitive.
@@ -60,8 +63,8 @@ pub async fn run_shell(
 /// - `Ok` with `timed_out: false`: the command ran. A non-zero exit code is
 ///   still `Ok`, so check `exit_code` to see whether it succeeded.
 /// - `Ok` with `timed_out: true`: the command was killed at the timeout,
-///   `exit_code` is `None`, and `output` says so (what the command printed
-///   before that is lost; see the roadmap).
+///   `exit_code` is `None`, and `output` holds whatever it printed before
+///   that, ending with a "(killed after Ns)" line.
 /// - `Err`: the command never ran (for example, `sh` could not be started).
 pub async fn run_shell_full(
     root: &Path,
@@ -83,25 +86,64 @@ pub async fn run_shell_full(
         // If the future is dropped (timeout), kill the child too.
         .kill_on_drop(true);
 
-    let child = cmd
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("could not start `sh`: {e}"))?;
-    match tokio::time::timeout(timeout, child.wait_with_output()).await {
-        Ok(Ok(out)) => {
-            let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-            text.push_str(&String::from_utf8_lossy(&out.stderr));
-            Ok(CommandResult {
-                exit_code: out.status.code(),
-                timed_out: false,
-                output: text,
-            })
+
+    // Read the output as it arrives into a shared buffer, instead of asking
+    // for it all at once when the command ends. That way a command that is
+    // killed at the timeout still hands back what it printed so far, which
+    // is usually where the reason it hung can be seen.
+    let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let stderr = child.stderr.take().expect("stderr is piped");
+    let reader = tokio::spawn(pump(stdout, Arc::clone(&buf)));
+    // `2>&1` above merges stderr into stdout, so this pipe is normally
+    // empty; it is drained anyway so the child can never block on it.
+    let err_reader = tokio::spawn(pump(stderr, Arc::clone(&buf)));
+
+    let status = tokio::time::timeout(timeout, child.wait()).await;
+    let (exit_code, timed_out) = match status {
+        Ok(Ok(status)) => (status.code(), false),
+        Ok(Err(e)) => return Err(format!("command failed to run: {e}")),
+        Err(_) => {
+            let _ = child.kill().await;
+            (None, true)
         }
-        Ok(Err(e)) => Err(format!("command failed to run: {e}")),
-        Err(_) => Ok(CommandResult {
-            exit_code: None,
-            timed_out: true,
-            output: format!("(killed after {}s)", timeout.as_secs()),
-        }),
+    };
+    // Give the readers a moment to drain what is left in the pipes. A short
+    // cap, because a background process the command left behind could keep
+    // the pipe open forever (`sh -c 'server &'`).
+    let drain = Duration::from_secs(2);
+    let _ = tokio::time::timeout(drain, reader).await;
+    let _ = tokio::time::timeout(drain, err_reader).await;
+
+    let bytes = std::mem::take(&mut *buf.lock().expect("buffer lock"));
+    let mut output = String::from_utf8_lossy(&bytes).into_owned();
+    if timed_out {
+        if !output.is_empty() && !output.ends_with('\n') {
+            output.push('\n');
+        }
+        output.push_str(&format!("(killed after {}s)", timeout.as_secs()));
+    }
+    Ok(CommandResult {
+        exit_code,
+        timed_out,
+        output,
+    })
+}
+
+/// Copy everything from `pipe` into `buf`, chunk by chunk, until it closes.
+async fn pump<R: AsyncReadExt + Unpin>(mut pipe: R, buf: Arc<Mutex<Vec<u8>>>) {
+    let mut chunk = [0u8; 8192];
+    loop {
+        match pipe.read(&mut chunk).await {
+            Ok(0) | Err(_) => break, // closed, or the child is gone
+            Ok(n) => buf
+                .lock()
+                .expect("buffer lock")
+                .extend_from_slice(&chunk[..n]),
+        }
     }
 }
 
@@ -955,11 +997,39 @@ Caused by:
     }
 
     #[tokio::test]
-    async fn times_out() {
-        let r = run_shell(&std::env::temp_dir(), "sleep 5", Duration::from_millis(200))
-            .await
-            .unwrap();
+    async fn times_out_but_keeps_what_was_printed() {
+        let r = run_shell(
+            &std::env::temp_dir(),
+            "echo started; echo oops >&2; sleep 5; echo never",
+            Duration::from_millis(300),
+        )
+        .await
+        .unwrap();
         assert!(r.timed_out);
         assert_eq!(r.exit_code, None);
+        assert!(r.output.starts_with("started\noops\n"), "{}", r.output);
+        assert!(r.output.ends_with("(killed after 0s)"), "{}", r.output);
+        assert!(!r.output.contains("never"));
+    }
+
+    #[tokio::test]
+    async fn does_not_wait_for_a_background_child_forever() {
+        // The command exits at once but leaves a child holding the pipe.
+        let start = std::time::Instant::now();
+        let r = run_shell(
+            &std::env::temp_dir(),
+            "echo hi; sleep 30 >/dev/null 2>&1 & true",
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
+        assert!(!r.timed_out);
+        assert_eq!(r.exit_code, Some(0));
+        assert!(r.output.starts_with("hi"), "{}", r.output);
+        assert!(
+            start.elapsed() < Duration::from_secs(6),
+            "{:?}",
+            start.elapsed()
+        );
     }
 }

@@ -170,8 +170,10 @@ into an untitled buffer with its text intact, and the file tree refreshes.
 Commands run through `shell::run_shell`: `sh -c "( cmd ) 2>&1"` so output
 order is preserved, `current_dir` = workspace root, `env_clear` then only
 variables whose names contain none of KEY/TOKEN/SECRET/PASSWORD/ANTHROPIC
-are copied back, a timeout that kills the child, and head+tail truncation
-of long output. `get_diagnostics` is `run_shell` plus two regexes for the
+are copied back, output streamed into a buffer as it arrives so a timeout
+that kills the child still returns what it printed, a two-second drain cap
+so a background process the command left behind cannot hold the pipe open
+forever, and head+tail truncation of long output. `get_diagnostics` is `run_shell` plus two regexes for the
 cargo short format and tsc's `file(line,col)` format.
 
 `run_tests` uses `run_shell_full`, which skips the truncation: a failing test
