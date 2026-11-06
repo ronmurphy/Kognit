@@ -108,7 +108,8 @@ the same rules:
   stays fast on a workspace.
 - ~~`git_status`, `git_diff`, `git_log`~~ done. `git_show` / `git_blame`
   for a line range next (regression hunting).
-- `git_commit` - approval-gated, shows the message and file list first.
+- ~~`git_commit`~~ done: approval-gated, only the named paths, ignored and
+  secret-looking files refused.
 - **Expose Kognit's tools to ACP agents.** Claude Code over ACP has no
   `get_diagnostics`, `get_selection` or review-aware editing; it had to read
   our source to find the checker command. The adapter accepts MCP servers in

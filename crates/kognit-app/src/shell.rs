@@ -112,6 +112,13 @@ pub fn shell_quote(s: &str) -> String {
 
 pub fn is_secret_name(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
+    // `GIT_CONFIG_KEY_0` / `GIT_CONFIG_VALUE_0` / `GIT_CONFIG_COUNT` carry
+    // git config entries (CI and sandboxes set them). The KEY one is a
+    // config *name*, not a secret, and dropping it alone leaves git with a
+    // half-set that it refuses to run with.
+    if upper.starts_with("GIT_CONFIG_") {
+        return false;
+    }
     SECRET_MARKERS.iter().any(|m| upper.contains(m))
 }
 
@@ -863,6 +870,16 @@ Caused by:
         assert_eq!(r.status(), "killed by signal");
         r.timed_out = true;
         assert_eq!(r.status(), "timed out");
+    }
+
+    #[test]
+    fn secret_names_but_not_git_config_entries() {
+        assert!(is_secret_name("ANTHROPIC_API_KEY"));
+        assert!(is_secret_name("github_token"));
+        assert!(is_secret_name("DB_PASSWORD"));
+        assert!(!is_secret_name("PATH"));
+        assert!(!is_secret_name("GIT_CONFIG_KEY_0"));
+        assert!(!is_secret_name("GIT_CONFIG_COUNT"));
     }
 
     #[tokio::test]

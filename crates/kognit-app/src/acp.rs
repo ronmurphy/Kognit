@@ -30,10 +30,10 @@ use agent_client_protocol::v1::schema::{
     KillTerminalResponse, NewSessionRequest, PermissionOptionKind, PromptRequest,
     ReadTextFileRequest, ReadTextFileResponse, ReleaseTerminalRequest, ReleaseTerminalResponse,
     RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome, SessionNotification, SessionUpdate, TerminalExitStatus,
-    TerminalOutputRequest, TerminalOutputResponse, TextContent, ToolCallContent,
-    WaitForTerminalExitRequest, WaitForTerminalExitResponse, WriteTextFileRequest,
-    WriteTextFileResponse,
+    SelectedPermissionOutcome, SessionModeId, SessionNotification, SessionUpdate,
+    SetSessionModeRequest, TerminalExitStatus, TerminalOutputRequest, TerminalOutputResponse,
+    TextContent, ToolCallContent, WaitForTerminalExitRequest, WaitForTerminalExitResponse,
+    WriteTextFileRequest, WriteTextFileResponse,
 };
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::{AcpAgent, Agent, Client};
@@ -47,6 +47,16 @@ pub enum AcpEvent {
     Ready {
         agent: String,
     },
+    /// The modes the agent offers for this session (Claude Code: ask before
+    /// edits, accept edits, plan, ...), with the current one. `(id, name,
+    /// description)` per mode. Sent right after `Ready` when the agent has any.
+    Modes {
+        current: String,
+        available: Vec<(String, String, String)>,
+    },
+    /// The agent switched mode (after our request, or on its own, e.g. when
+    /// the user typed a `/mode` command it understands).
+    ModeChanged(String),
     Text(String),
     Thought(String),
     ToolCall {
@@ -154,6 +164,7 @@ fn exit_status(e: &ExitInfo) -> TerminalExitStatus {
 pub struct AcpHandle {
     prompts: mpsc::UnboundedSender<String>,
     cancels: mpsc::UnboundedSender<()>,
+    modes: mpsc::UnboundedSender<String>,
 }
 
 impl AcpHandle {
@@ -165,6 +176,12 @@ impl AcpHandle {
     /// Ask the agent to stop the current turn.
     pub fn cancel(&self) {
         let _ = self.cancels.send(());
+    }
+
+    /// Switch the session to one of the modes announced in `AcpEvent::Modes`.
+    /// Takes effect between turns.
+    pub fn set_mode(&self, id: String) {
+        let _ = self.modes.send(id);
     }
 }
 
@@ -235,6 +252,7 @@ pub fn resolve_command(command: &str) -> Result<String, String> {
 pub fn start(command: &str, cwd: PathBuf, events: mpsc::UnboundedSender<AcpEvent>) -> AcpHandle {
     let (prompt_tx, prompt_rx) = mpsc::unbounded_channel();
     let (cancel_tx, cancel_rx) = mpsc::unbounded_channel();
+    let (mode_tx, mode_rx) = mpsc::unbounded_channel();
     let command_owned = command.to_owned();
     let events_for_err = events.clone();
     std::thread::Builder::new()
@@ -256,6 +274,7 @@ pub fn start(command: &str, cwd: PathBuf, events: mpsc::UnboundedSender<AcpEvent
                 events.clone(),
                 prompt_rx,
                 cancel_rx,
+                mode_rx,
             )) {
                 let _ = events.send(AcpEvent::Error(e.to_string()));
             }
@@ -265,6 +284,7 @@ pub fn start(command: &str, cwd: PathBuf, events: mpsc::UnboundedSender<AcpEvent
     AcpHandle {
         prompts: prompt_tx,
         cancels: cancel_tx,
+        modes: mode_tx,
     }
 }
 
@@ -372,6 +392,7 @@ async fn run(
     events: mpsc::UnboundedSender<AcpEvent>,
     mut prompts: mpsc::UnboundedReceiver<String>,
     mut cancels: mpsc::UnboundedReceiver<()>,
+    mut modes: mpsc::UnboundedReceiver<String>,
 ) -> agent_client_protocol::Result<()> {
     let agent = AcpAgent::from_str(&command)?;
     // Each handler closure owns its own sender (closures are `move`).
@@ -432,6 +453,9 @@ async fn run(
                     }
                     SessionUpdate::Plan(p) => {
                         AcpEvent::Plan(p.entries.iter().map(|e| e.content.clone()).collect())
+                    }
+                    SessionUpdate::CurrentModeUpdate(m) => {
+                        AcpEvent::ModeChanged(m.current_mode_id.0.to_string())
                     }
                     _ => return Ok(()),
                 };
@@ -661,9 +685,48 @@ async fn run(
                 .await?;
             let sid = session.session_id;
             let _ = ev_main.send(AcpEvent::Ready { agent: name });
+            if let Some(m) = session.modes {
+                let _ = ev_main.send(AcpEvent::Modes {
+                    current: m.current_mode_id.0.to_string(),
+                    available: m
+                        .available_modes
+                        .iter()
+                        .map(|mode| {
+                            (
+                                mode.id.0.to_string(),
+                                mode.name.clone(),
+                                mode.description.clone().unwrap_or_default(),
+                            )
+                        })
+                        .collect(),
+                });
+            }
 
             // One prompt at a time, for as long as the GUI keeps the handle.
-            while let Some(text) = prompts.recv().await {
+            // Between prompts, mode changes are forwarded to the agent.
+            loop {
+                let text = tokio::select! {
+                    Some(text) = prompts.recv() => text,
+                    Some(id) = modes.recv() => {
+                        let req = SetSessionModeRequest::new(
+                            sid.clone(),
+                            SessionModeId::new(id.as_str()),
+                        );
+                        match cx.send_request(req).block_task().await {
+                            Ok(_) => {
+                                let _ = ev_main.send(AcpEvent::ModeChanged(id));
+                            }
+                            Err(e) => {
+                                let _ = ev_main.send(AcpEvent::Error(format!(
+                                    "could not change mode: {e}"
+                                )));
+                            }
+                        }
+                        continue;
+                    }
+                    // Both channels closed: the GUI dropped the handle.
+                    else => break,
+                };
                 let fut = cx
                     .send_request(PromptRequest::new(
                         sid.clone(),
@@ -765,6 +828,8 @@ mod tests {
         let mut saw_text = false;
         let mut saw_permission = false;
         let mut saw_terminal = false;
+        let mut modes: Option<(String, usize)> = None;
+        let mut mode_changed: Option<String> = None;
         let mut stop = None;
         let mut terms: std::collections::HashMap<String, crate::terminal::TermSession> =
             std::collections::HashMap::new();
@@ -846,6 +911,15 @@ mod tests {
                     let _ = reply.send(Ok(()));
                 }
                 AcpEvent::Text(_) => saw_text = true,
+                AcpEvent::Modes { current, available } => {
+                    modes = Some((current, available.len()));
+                    // Ask for the other mode; the fake agent confirms it with
+                    // a current_mode_update, which arrives as ModeChanged.
+                    // (The request is served between turns, i.e. after this
+                    // prompt finishes, so we check it after PromptDone.)
+                    handle.set_mode("accept".into());
+                }
+                AcpEvent::ModeChanged(id) => mode_changed = Some(id),
                 AcpEvent::ReadFile { path, reply, .. } => {
                     let _ = reply.send(std::fs::read_to_string(path).map_err(|e| e.to_string()));
                 }
@@ -874,6 +948,18 @@ mod tests {
             "text={saw_text} permission={saw_permission} terminal={saw_terminal}"
         );
         assert_eq!(stop.as_deref(), Some("endturn"));
+        assert_eq!(modes, Some(("ask".to_owned(), 2)));
+        // The mode change is handled once the turn is over.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while mode_changed.is_none() && std::time::Instant::now() < deadline {
+            match rx.try_recv() {
+                Ok(AcpEvent::ModeChanged(id)) => mode_changed = Some(id),
+                Ok(AcpEvent::Error(e)) => panic!("agent error: {e}"),
+                Ok(_) => {}
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        }
+        assert_eq!(mode_changed.as_deref(), Some("accept"));
         let after = std::fs::read_to_string(ws.join("notes.md")).unwrap();
         assert!(after.contains("fake ACP agent"), "{after}");
         assert!(

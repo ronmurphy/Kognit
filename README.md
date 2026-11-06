@@ -31,7 +31,9 @@ layer can be understood on its own.
   (reject reverts). Secrets are stripped from the command's environment.
   `ask_user` lets Claude pause and ask you a question instead of guessing.
 - Git awareness: `git_status`, `git_diff`, and `git_log` are read-only and
-  need no approval. `rename_file` and `delete_file` ask first, and the editor
+  need no approval. `git_commit` commits only the files it names, refuses
+  ignored and secret-looking files, and shows you the message and file list
+  before anything happens. `rename_file` and `delete_file` ask first, and the editor
   follows a rename of the open file.
 - Project context: a `KOGNIT.md` (or `CLAUDE.md`) in the folder root is read
   into Claude's instructions, and Claude can keep notes between sessions in
@@ -108,8 +110,9 @@ Claude Code edits and runs commands with its own tools rather than through
 Kognit. Kognit still shows a keep-or-revert review of every file Claude Code
 told it about after each turn, and mirrors command output into the terminal
 panel's "Agent output" tab. Whether Claude Code asks before each edit is
-decided by Claude Code's own permission mode (`claude` then `/permissions`,
-or `permissions.defaultMode` in `~/.claude/settings.json`), and by Kognit's
+decided by Claude Code's permission mode, which you can now switch from the
+**Mode** dropdown in the chat header (ask first, accept edits, plan, and so
+on; it takes effect between turns), and by Kognit's
 auto-approve switch below the chat box: with auto-approve on, Kognit answers
 every request itself and logs an "Auto-approved:" line instead of a card.
 

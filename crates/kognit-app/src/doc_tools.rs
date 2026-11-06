@@ -21,6 +21,7 @@ use kognit_ai::{require_str, ToolExecutor, ToolOutcome, ToolSpec};
 use kognit_core::{Document, Edit};
 use serde_json::{json, Value};
 
+use crate::shell::is_secret_name;
 use crate::shell::{
     cargo_test_command, detect_checker, detect_test_runner, parse_cargo_test, parse_diagnostics,
     run_shell, run_shell_full, shell_quote, tail_lines, truncate_middle, CommandResult, TestReport,
@@ -904,6 +905,103 @@ impl WorkspaceTools {
         self.git(&args).await
     }
 
+    /// Commit named files with a message, after approval. Safer than a shell
+    /// `git commit`: only the listed paths go in (never "everything that
+    /// happens to be staged"), ignored files and secret-looking names are
+    /// refused, and the card shows the message and the file list first.
+    async fn git_commit(&mut self, input: &Value) -> ToolOutcome {
+        let message = match require_str(input, "message") {
+            Ok(m) => m.trim().to_owned(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        if message.is_empty() {
+            return ToolOutcome::Err("message is empty".into());
+        }
+        let root = match self.root() {
+            Ok(r) => r.to_path_buf(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let paths: Vec<String> = input
+            .get("paths")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if paths.is_empty() {
+            return ToolOutcome::Err(
+                "paths is empty: list the files to commit (git_status shows what changed)".into(),
+            );
+        }
+        // Resolve each path inside the workspace and quote it for the shell.
+        let mut rels = Vec::new();
+        for p in &paths {
+            let abs = match resolve_path(&root, p) {
+                Ok(a) => a,
+                Err(e) => return ToolOutcome::Err(e),
+            };
+            let rel = display_rel(&root, &abs);
+            // Names that look like secrets never go in, ignored or not.
+            let name = abs.file_name().map(|n| n.to_string_lossy().to_string());
+            if name
+                .as_deref()
+                .is_some_and(|n| is_secret_name(n) || n == ".env" || n.ends_with(".pem"))
+            {
+                return ToolOutcome::Err(format!(
+                    "`{rel}` looks like a secrets file; it will not be committed"
+                ));
+            }
+            rels.push(rel);
+        }
+        let quoted: Vec<String> = rels.iter().map(|r| shell_quote(r)).collect();
+        // `git check-ignore` exits 0 and prints the paths that are ignored.
+        if let Ok(r) = run_shell(
+            &root,
+            &format!("git check-ignore -- {}", quoted.join(" ")),
+            Duration::from_secs(30),
+        )
+        .await
+        {
+            if r.exit_code == Some(0) && !r.output.trim().is_empty() {
+                return ToolOutcome::Err(format!(
+                    "these paths are ignored by git and will not be committed: {}",
+                    r.output.trim().replace('\n', ", ")
+                ));
+            }
+        }
+        // Pending edits must be on disk before they can be committed.
+        let note = match self
+            .approve_command(
+                "Commit",
+                &format!("{message}\n\nFiles: {}", rels.join(", ")),
+            )
+            .await
+        {
+            Ok(n) => n,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        self.fs_events.push(FsEvent::CommandRan);
+        // Stage only these paths, then commit only these paths (`--only` is
+        // implied when paths follow `--`), so anything else that was already
+        // staged stays out of this commit.
+        let cmd = format!(
+            "git add -- {files} && git commit -q --only -m {msg} -- {files} && \
+             git log --no-color --oneline -n 1",
+            files = quoted.join(" "),
+            msg = shell_quote(&message)
+        );
+        match run_shell(&root, &cmd, Duration::from_secs(60)).await {
+            Ok(r) if r.exit_code == Some(0) => {
+                ToolOutcome::Ok(format!("{note}Committed: {}", r.output.trim()))
+            }
+            Ok(r) => ToolOutcome::Err(format!("commit failed: {}", r.output.trim())),
+            Err(e) => ToolOutcome::Err(e),
+        }
+    }
+
     async fn rename_file(&mut self, input: &Value) -> ToolOutcome {
         let (from_rel, to_rel) = match (require_str(input, "from"), require_str(input, "to")) {
             (Ok(a), Ok(b)) => (a.to_owned(), b.to_owned()),
@@ -1306,6 +1404,24 @@ impl ToolExecutor for WorkspaceTools {
                 }),
             ),
             ToolSpec::new(
+                "git_commit",
+                "Commit the listed files with a message. The user must approve; the card \
+                 shows the message and the file list. Only the listed paths are committed \
+                 (not whatever else is staged). Ignored files and secret-looking names \
+                 (keys, tokens, .env) are refused. Pending edits are written to disk \
+                 first. Check git_status and git_diff before committing, and keep the \
+                 message in the project's style (git_log shows it).",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "message": { "type": "string", "description": "Commit message: a short summary line, optionally a blank line and details." },
+                        "paths": { "type": "array", "items": { "type": "string" }, "description": "Workspace-relative files to include." }
+                    },
+                    "required": ["message", "paths"],
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
                 "rename_file",
                 "Rename or move a file inside the workspace. The user must approve. The \
                  editor follows the rename if the file is open.",
@@ -1403,6 +1519,7 @@ impl ToolExecutor for WorkspaceTools {
             "git_status" => self.git_status(input).await,
             "git_diff" => self.git_diff(input).await,
             "git_log" => self.git_log(input).await,
+            "git_commit" => self.git_commit(input).await,
             "rename_file" => self.rename_file(input).await,
             "delete_file" => self.delete_file(input).await,
             other => ToolOutcome::Err(format!("unknown tool `{other}`")),
@@ -1847,6 +1964,68 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("Last lines"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn git_commit_commits_only_the_named_files_and_refuses_secrets() {
+        let ws = temp_ws();
+        let git = |args: &str| {
+            let out = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(format!("git {args}"))
+                .current_dir(&ws)
+                .output()
+                .expect("git runs");
+            String::from_utf8_lossy(&out.stdout).to_string()
+        };
+        git("init -q && git config user.email t@t && git config user.name T");
+        std::fs::write(ws.join(".gitignore"), "local.txt\n").unwrap();
+        std::fs::write(ws.join("a.txt"), "a\n").unwrap();
+        std::fs::write(ws.join("b.txt"), "b\n").unwrap();
+        std::fs::write(ws.join("local.txt"), "s\n").unwrap();
+        std::fs::write(ws.join("api.key"), "k\n").unwrap();
+        git("add -- b.txt"); // staged, but not listed: must stay out
+        let mut t = WorkspaceTools::new(Some(ws.clone()), None, "", CaretInfo::default())
+            .with_interact(auto_yes());
+        // Ignored and secret-looking files are refused before any card.
+        let out = t
+            .execute(
+                "git_commit",
+                &json!({"message": "x", "paths": ["local.txt"]}),
+            )
+            .await;
+        assert!(
+            matches!(out, ToolOutcome::Err(ref e) if e.contains("ignored")),
+            "{out:?}"
+        );
+        let out = t
+            .execute("git_commit", &json!({"message": "x", "paths": ["api.key"]}))
+            .await;
+        assert!(
+            matches!(out, ToolOutcome::Err(ref e) if e.contains("secrets")),
+            "{out:?}"
+        );
+        // A real commit of one file.
+        let ToolOutcome::Ok(out) = t
+            .execute(
+                "git_commit",
+                &json!({"message": "Add a", "paths": ["a.txt", ".gitignore"]}),
+            )
+            .await
+        else {
+            panic!()
+        };
+        assert!(out.contains("Committed:") && out.contains("Add a"), "{out}");
+        let shown = git("show --stat --oneline HEAD");
+        assert!(
+            shown.contains("a.txt") && shown.contains(".gitignore"),
+            "{shown}"
+        );
+        assert!(
+            !shown.contains("b.txt"),
+            "staged-but-unlisted file leaked: {shown}"
+        );
+        let _ = std::fs::remove_dir_all(&ws);
     }
 
     #[tokio::test]

@@ -7,9 +7,30 @@ Because a commit's hash is only known after it is made, the newest entry says
 
 To find the commit for a feature by words instead: `git log --oneline --grep="search_files"`.
 
+## 2026-11-06
+
+### ACP session mode picker and a `git_commit` tool - commit: pending
+- ACP: when the agent offers session modes (Claude Code: ask before edits,
+  accept edits, plan, ...), a **Mode** dropdown appears in the chat header.
+  Picking one sends `session/set_mode` between turns; the agent's
+  confirmation (or a change it makes itself) shows as an info line. This
+  replaces editing `~/.claude/settings.json` to control whether Claude Code
+  asks before each edit. The fake agent offers two modes for testing.
+- New tool `git_commit(message, paths)`: approval card with the message and
+  file list; commits only the named paths (`git commit --only`), so files
+  staged earlier stay out; refuses ignored files and secret-looking names
+  (`key`, `token`, `.env`, `.pem`, ...); pending edits are flushed to disk
+  first. Both test agents asked for this.
+- Fixed: the command environment scrubber dropped `GIT_CONFIG_KEY_n`
+  (because of "KEY") but kept its `VALUE` and `COUNT` partners, so git
+  refused to run in CI-style environments that set them. `GIT_CONFIG_*`
+  names are now left alone.
+- Files: `crates/kognit-app/src/{acp,chat,doc_tools,app,shell}.rs`,
+  `tools/fake-acp-agent.py`.
+
 ## 2026-11-05
 
-### `.kognit/` is git-ignored automatically - commit: pending
+### `.kognit/` is git-ignored automatically - commit 5f20bb1
 - The first time Kognit writes into a workspace's `.kognit/` folder (a saved
   chat or a memory note), and the workspace is a git repository, it appends
   `.kognit/` to `.gitignore` unless a rule already covers the folder in some

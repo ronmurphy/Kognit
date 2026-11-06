@@ -187,7 +187,17 @@ def main():
         elif method == "session/new":
             sid = f"sess_{int(time.time())}"
             SESSION_CWD[sid] = params.get("cwd", ".")
-            respond(req_id, {"sessionId": sid})
+            # Two modes, like Claude Code's "ask" and "accept edits".
+            respond(req_id, {"sessionId": sid, "modes": {
+                "currentModeId": "ask",
+                "availableModes": [
+                    {"id": "ask", "name": "Ask first", "description": "Ask before each edit"},
+                    {"id": "accept", "name": "Accept edits", "description": "Edit without asking"},
+                ]}})
+        elif method == "session/set_mode":
+            respond(req_id, {})
+            notify("session/update", {"sessionId": params["sessionId"], "update": {
+                "sessionUpdate": "current_mode_update", "currentModeId": params["modeId"]}})
         elif method == "session/prompt":
             handle_prompt(req_id, params)
         elif method == "session/cancel":

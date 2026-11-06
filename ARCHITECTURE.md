@@ -134,6 +134,7 @@ the trait in `doc_tools.rs` as `WorkspaceTools`, which exposes these tools:
 | `run_tests` | shell | `cargo test --workspace --no-fail-fast [-- filter]` parsed to counts plus each failing test's name, location and assertion; raw log tail if nothing parsed; **approval required**; same flush |
 | `ask_user` | user | pause with a question and optional answers |
 | `git_status` / `git_diff` / `git_log` | shell | read-only git, no approval; `git_status` can list ignored paths |
+| `git_commit` | shell | `git add` + `git commit --only` of the named paths; ignored and secret-named files refused; **approval required** |
 | `rename_file` / `delete_file` | filesystem | **approval required**; reported back as `FsEvent`s |
 | `remember` / `forget` / `recall` | `.kognit/memory.md` | append a note; remove notes; read the notes |
 
@@ -334,6 +335,15 @@ Accepted and rejecting one reverts it and saves. The agent already asked
 permission before each edit, so this is a second look, not the only gate.
 
 Kognit's own tools are not offered in this mode; the agent brings its own.
+
+Session modes: `session/new` may return the agent's modes (Claude Code:
+ask before edits, accept edits, plan, ...). They arrive as
+`AcpEvent::Modes` and the chat header shows a Mode dropdown. A pick goes
+through `AcpHandle::set_mode` to the agent thread, which sends
+`session/set_mode` between turns (the loop `select!`s on prompts and mode
+changes while idle, so a change never races a running prompt). The agent
+confirms with a `current_mode_update` notification, surfaced as
+`AcpEvent::ModeChanged`, which also catches changes the agent makes itself.
 
 Claude Code's adapter goes one step further: it never calls `fs/*` at all.
 Its Read, Edit and Write tools touch the disk directly, and Kognit only hears

@@ -196,6 +196,9 @@ pub struct ChatPanel {
     acp_rx: Option<mpsc::UnboundedReceiver<AcpEvent>>,
     acp_agent_name: Option<String>,
     acp_ready: bool,
+    /// Modes the agent offers, `(id, name, description)`, and the current id.
+    acp_modes: Vec<(String, String, String)>,
+    acp_mode: Option<String>,
     /// A prompt sent before the agent finished starting up.
     acp_queued_prompt: Option<String>,
     /// ACP tool-call id -> index into `entries`, so updates find their row.
@@ -243,6 +246,8 @@ impl ChatPanel {
             acp_rx: None,
             acp_agent_name: None,
             acp_ready: false,
+            acp_modes: Vec::new(),
+            acp_mode: None,
             acp_queued_prompt: None,
             acp_tools: HashMap::new(),
             acp_interact_tx: None,
@@ -291,6 +296,8 @@ impl ChatPanel {
         self.acp = None;
         self.acp_rx = None;
         self.acp_ready = false;
+        self.acp_modes.clear();
+        self.acp_mode = None;
         self.acp_agent_name = None;
         self.acp_queued_prompt = None;
         self.acp_tools.clear();
@@ -334,6 +341,31 @@ impl ChatPanel {
                     if let (Some(text), Some(h)) = (self.acp_queued_prompt.take(), &self.acp) {
                         h.prompt(text);
                     }
+                }
+                AcpEvent::Modes { current, available } => {
+                    let name = available
+                        .iter()
+                        .find(|(id, _, _)| *id == current)
+                        .map(|(_, n, _)| n.clone())
+                        .unwrap_or_else(|| current.clone());
+                    self.entries.push(Entry::Info(format!(
+                        "Agent mode: {name}. Change it with the Mode dropdown in the header."
+                    )));
+                    self.acp_modes = available;
+                    self.acp_mode = Some(current);
+                }
+                AcpEvent::ModeChanged(id) => {
+                    if self.acp_mode.as_deref() != Some(id.as_str()) {
+                        let name = self
+                            .acp_modes
+                            .iter()
+                            .find(|(mid, _, _)| *mid == id)
+                            .map(|(_, n, _)| n.clone())
+                            .unwrap_or_else(|| id.clone());
+                        self.entries
+                            .push(Entry::Info(format!("Agent mode: {name}.")));
+                    }
+                    self.acp_mode = Some(id);
                 }
                 AcpEvent::Text(t) => self.streaming_text.push_str(&t),
                 AcpEvent::Thought(t) => self.streaming_thinking.push_str(&t),
@@ -658,6 +690,8 @@ impl ChatPanel {
             self.acp = None;
             self.acp_rx = None;
             self.acp_ready = false;
+            self.acp_modes.clear();
+            self.acp_mode = None;
             self.acp_agent_name = None;
             self.acp_queued_prompt = None;
             self.acp_tools.clear();
@@ -1099,6 +1133,36 @@ impl ChatPanel {
                         action.backend = Some(backend);
                     }
                     if header.backend == Backend::Acp {
+                        // Mode picker: Claude Code offers "ask before edits",
+                        // "accept edits", "plan" and so on. Shown once the
+                        // agent has told us its modes. The change is sent
+                        // between turns, hence the busy guard above.
+                        if !self.acp_modes.is_empty() {
+                            let current = self.acp_mode.clone().unwrap_or_default();
+                            let mut picked = current.clone();
+                            let label = self
+                                .acp_modes
+                                .iter()
+                                .find(|(id, _, _)| *id == current)
+                                .map(|(_, n, _)| n.as_str())
+                                .unwrap_or("mode");
+                            egui::ComboBox::from_id_salt("acp_mode_pick")
+                                .selected_text(label)
+                                .width(120.0)
+                                .show_ui(ui, |ui| {
+                                    for (id, name, desc) in &self.acp_modes {
+                                        let r = ui.selectable_value(&mut picked, id.clone(), name);
+                                        if !desc.is_empty() {
+                                            r.on_hover_text(desc);
+                                        }
+                                    }
+                                });
+                            if picked != current {
+                                if let Some(h) = &self.acp {
+                                    h.set_mode(picked);
+                                }
+                            }
+                        }
                         // The agent's name is shown in the status bar; the
                         // header is too narrow for it.
                         return;
@@ -1407,8 +1471,9 @@ fn system_prompt(agent: &AgentContext) -> String {
          runs the Cargo tests after approval and lists each failing test with its \
          assertion (pass a filter to rerun one); ask_user \
          pauses to ask the user when something is genuinely ambiguous. \
-         git_status, git_diff and git_log are read-only; rename_file and \
-         delete_file need the user's approval. \
+         git_status, git_diff and git_log are read-only; git_commit, rename_file \
+         and delete_file need the user's approval. Only commit when the user asks \
+         for a commit. \
          open_file makes another workspace file \
          the active document and switches the editor to it; use it whenever the \
          user names a file other than `{title}`, and pass create: true for a file \
@@ -1474,6 +1539,7 @@ fn summarize_tool_input(name: &str, input: &serde_json::Value) -> String {
             input["to"].as_str().unwrap_or("")
         ),
         "delete_file" | "git_diff" | "git_log" => input["path"].as_str().unwrap_or("").to_owned(),
+        "git_commit" => truncate(input["message"].as_str().unwrap_or(""), 60),
         "insert_at_cursor" => {
             let n = input["text"]
                 .as_str()
