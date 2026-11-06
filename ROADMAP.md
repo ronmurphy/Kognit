@@ -102,7 +102,7 @@ the same rules:
   full output with a timestamp per line to `.kognit/logs/`, `log_level`
   sets `RUST_LOG`, and `read_log` tails or regex-searches it with context.
   Next: `log_name` on `run_tests` too; a `DEBUG=*` / `NODE_DEBUG` option for
-  Node programs; a log tab in the terminal panel that follows the file.
+  Node programs; ~~a Logs tab that follows the file~~ done.
 - **Hex viewer** for binary files (fonts, images, corrupt files) in the
   editor pane. Small; occasional use; not a tool the AI needs often.
 - **Real debugger** (breakpoints, variables) by driving gdb/lldb through the
@@ -153,14 +153,15 @@ the same rules:
 - **UI overhaul** (see `docs/UI-DESIGN.md`): ~~1. theme and spacing~~ done;
   ~~2. open documents (Open list + header line)~~ done; ~~3a. custom title
   bar~~ done; ~~3b. command palette~~ done; ~~3c. theme file~~ done; ~~3d.
-  quiet attention-based highlighting~~ done; 4. bottom panel with
-  Terminal / Problems / Logs; 5. rearrangeable panes (`egui_tiles`).
+  quiet attention-based highlighting~~ done; ~~4. bottom panel with
+  Terminal / Problems / Logs~~ done; 5. rearrangeable panes (`egui_tiles`).
 - ~~Tabs / MDI (milestone 5)~~ part of the overhaul, phase 2. *(requested;
   also removes the save prompt between multi-file reviews.)*
 - Better text view: line numbers, current-line highlight, bracket matching,
   soft wrap toggle, minimap maybe. Eventually the rope-backed view.
 - Split view: edit and preview side by side for Markdown.
-- Bottom panel: command output, diagnostics, search results.
+- ~~Bottom panel: command output, diagnostics~~ done (Terminal, Problems,
+  Logs). Search results as a fourth tab when find-in-files arrives.
 - Theme: KDE colour scheme pick-up when running under Plasma (now easy:
   translate the scheme into a `theme.toml`). ~~Ready-made palettes as files
   under `assets/themes/` with a picker~~ done (Nord, Catppuccin, Gruvbox,

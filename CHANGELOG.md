@@ -9,6 +9,16 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
+### UI overhaul phase 4: bottom panel with Terminal, Problems and Logs - commit: pending
+- The terminal panel is now a bottom panel with three tabs. **Problems**
+  holds the diagnostics from the last `get_diagnostics` and the failing
+  tests from the last `run_tests` (at their panic location), each clickable
+  to open the file at that line; errors bring the tab forward. **Logs**
+  lists `.kognit/logs/`, follows the selected file as it grows (re-read on
+  change, sticks to the bottom), and filters by substring. **Terminal** is
+  unchanged. The active tab is remembered. View ▸ Show Panel, Ctrl+`.
+- Files: `crates/kognit-app/src/{bottom,app,doc_tools,chat,config,palette,main}.rs`.
+
 ### Resume Claude Code sessions from the History menu - commit: pending
 - The History menu lists Claude Code's own sessions for the open folder
   (the `claude` CLI and the VS Code extension share one store under

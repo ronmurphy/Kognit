@@ -182,7 +182,7 @@ Follow-up: the menus still carry their own click handlers; `run_command`
 is the single place a command happens, so the menus can be generated from
 `COMMANDS` later and the two lists cannot drift.
 
-## 4. Bottom panel
+## 4. Bottom panel (done: `bottom.rs`)
 
 The terminal panel becomes a bottom panel with three tabs:
 

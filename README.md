@@ -74,7 +74,13 @@ layer can be understood on its own.
   hunk, then apply. Applied changes are one undo step. When several files
   changed, they are reviewed one at a time. (Reviews can be turned off in
   Settings if you prefer edits to land immediately.)
-- A built-in terminal (View ▸ Show Terminal, Ctrl+`): a real shell in your
+- A bottom panel (View ▸ Show Panel, Ctrl+`) with three tabs. **Problems**
+  lists the errors and warnings from Claude's last project check and the
+  failing tests from its last test run; click one to jump to the file and
+  line. It comes forward by itself when a check finds errors. **Logs** shows
+  the debug logs under `.kognit/logs/` and follows the selected one as the
+  program writes it, with a filter box. **Terminal** is below.
+- A built-in terminal (the Terminal tab of that panel): a real shell in your
   workspace folder, an "Agent output" tab that mirrors every command Claude
   runs with its exit status, and, for ACP agents such as Claude Code, the
   commands they run appear as live tabs. The shell for new tabs is a setting;

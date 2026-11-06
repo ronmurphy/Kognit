@@ -117,6 +117,8 @@ pub struct AgentContext {
     pub memory: Option<String>,
     /// Where tools mirror command output (the terminal panel).
     pub output_log: Option<mpsc::UnboundedSender<String>>,
+    /// Where tools send diagnostics (the Problems tab).
+    pub problems: Option<mpsc::UnboundedSender<(String, Vec<crate::shell::Diagnostic>)>>,
 }
 
 // This `From` impl is what lets `run_agent` send straight into our channel.
@@ -1232,6 +1234,9 @@ impl ChatPanel {
         .with_open_buffers(agent.open_buffers.clone());
         if let Some(tx) = &agent.output_log {
             executor = executor.with_output_log(tx.clone());
+        }
+        if let Some(tx) = &agent.problems {
+            executor = executor.with_problems(tx.clone());
         }
         let ctx = ctx.clone();
 
