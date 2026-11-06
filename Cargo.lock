@@ -2189,6 +2189,7 @@ name = "kognit-ai"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "futures-util",
  "kognit-core",
  "reqwest",
@@ -2212,6 +2213,7 @@ dependencies = [
  "egui",
  "egui_commonmark",
  "egui_extras",
+ "image",
  "kognit-ai",
  "kognit-core",
  "portable-pty",

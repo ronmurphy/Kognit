@@ -1852,6 +1852,7 @@ impl KognitApp {
             C::ToggleChat => self.toggle_setting(|s| &mut s.show_chat),
             C::ResetLayout => Self::reset_layout(ctx),
             C::NewChat => self.chat.clear(),
+            C::AttachScreenshot => self.chat.request_screenshot(ctx),
             C::RefreshFolder => self.files.refresh(),
             C::Settings => self.show_settings = true,
             C::ThemeDark => ctx.set_theme(egui::ThemePreference::Dark),

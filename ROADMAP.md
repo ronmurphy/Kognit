@@ -171,6 +171,11 @@ the same rules:
 - Theme preview without the GUI: render a sample (editor, panel, chat,
   a diff) to a PNG from a theme file, so an agent can see what it made
   and the user can preview a theme before switching. Both agents asked.
+  (With the GUI running, the `screenshot` tool now covers the API side.)
+- Screenshot of one pane: `screenshot(region: "editor" | "chat" | "panel")`
+  cropped to that pane's rect, cheaper and easier for the model to read than
+  the whole window. And, behind a setting, other windows via the XDG
+  screenshot portal, for when the user is debugging their own program.
 - Progress note after an interrupted turn: when the API loop hits the turn
   cap or a stream cutoff, tell the model at the start of the next turn how
   far it got (files touched, last tool), so it does not start over.

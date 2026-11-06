@@ -11,12 +11,12 @@ use std::sync::Arc;
 
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use kognit_ai::interact::{self, InteractReceiver, UserPrompt, UserReply, UserRequest};
-use kognit_ai::{AgentConfig, AgentEvent, Message, ModelInfo, Provider, StreamEvent};
+use kognit_ai::{AgentConfig, AgentEvent, ImageSource, Message, ModelInfo, Provider, StreamEvent};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::acp::{self, AcpEvent, AcpHandle};
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -140,7 +140,13 @@ pub(crate) enum Entry {
         name: String,
         summary: String,
         result: Option<(String, bool)>,
+        /// A picture the tool produced (the `screenshot` tool), as a file.
+        /// `serde(default)` so chats saved before this field existed load.
+        #[serde(default)]
+        image: Option<PathBuf>,
     },
+    /// A screenshot the user attached to their message, as a file.
+    Screenshot(PathBuf),
     Info(String),
     Error(String),
 }
@@ -182,6 +188,11 @@ pub struct ChatPanel {
     pending_note: Option<String>,
     /// Send the editor selection along with the prompt (when there is one).
     attach_selection: bool,
+    /// Screenshots taken with the camera button, waiting to go with the
+    /// next message.
+    pending_shots: Vec<PathBuf>,
+    /// A screenshot the user asked for, not yet delivered by eframe.
+    shot_rx: Option<tokio::sync::oneshot::Receiver<Arc<egui::ColorImage>>>,
     /// Approvals and questions arriving from tools during a run.
     interact_rx: Option<InteractReceiver>,
     /// The request currently shown as a card, waiting for a click.
@@ -217,7 +228,7 @@ pub struct ChatPanel {
     /// The open workspace, for Claude Code's per-folder session store.
     workspace: Option<PathBuf>,
     /// A prompt sent before the agent finished starting up.
-    acp_queued_prompt: Option<String>,
+    acp_queued_prompt: Option<acp::Prompt>,
     /// ACP tool-call id -> index into `entries`, so updates find their row.
     acp_tools: HashMap<String, usize>,
     /// Sender that feeds ACP permission requests into `interact_rx`.
@@ -255,6 +266,8 @@ impl ChatPanel {
             show_thinking: true,
             pending_note: None,
             attach_selection: true,
+            pending_shots: Vec::new(),
+            shot_rx: None,
             interact_rx: None,
             pending_request: None,
             always_allow: HashSet::new(),
@@ -364,8 +377,8 @@ impl ChatPanel {
                     )));
                     self.acp_agent_name = Some(agent);
                     self.acp_ready = true;
-                    if let (Some(text), Some(h)) = (self.acp_queued_prompt.take(), &self.acp) {
-                        h.prompt(text);
+                    if let (Some(p), Some(h)) = (self.acp_queued_prompt.take(), &self.acp) {
+                        h.prompt(p);
                     }
                 }
                 AcpEvent::Modes { current, available } => {
@@ -422,6 +435,7 @@ impl ChatPanel {
                         name: truncate(&title, 90),
                         summary: format!("[{kind}]"),
                         result,
+                        image: None,
                     });
                     self.acp_tools.insert(id, self.entries.len() - 1);
                 }
@@ -549,6 +563,7 @@ impl ChatPanel {
                                         name,
                                         summary,
                                         result: Some((String::new(), false)),
+                                        image: None,
                                     }
                                 }
                             });
@@ -620,6 +635,10 @@ impl ChatPanel {
             format!("{}{prompt}", acp_preamble())
         } else {
             prompt
+        };
+        let prompt = acp::Prompt {
+            text: prompt,
+            images: self.take_shots(),
         };
         if !self.ensure_acp_started(agent) {
             return;
@@ -820,6 +839,63 @@ impl ChatPanel {
         self.streaming_text.clear();
         self.streaming_thinking.clear();
         self.pending_note = None;
+        self.pending_shots.clear();
+    }
+
+    /// Camera button and the palette command: photograph the window on the
+    /// next frame and attach the picture to the next message.
+    pub fn request_screenshot(&mut self, ctx: &egui::Context) {
+        if self.shot_rx.is_none() {
+            self.shot_rx = Some(crate::screenshot::capture(ctx));
+        }
+    }
+
+    /// Collect a screenshot once eframe has delivered it. Called each frame.
+    fn poll_screenshot(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &mut self.shot_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(image) => {
+                self.shot_rx = None;
+                let dir = crate::screenshot::dir_for(self.workspace.as_deref());
+                let saved = crate::screenshot::encode_png(&image, crate::screenshot::MAX_EDGE)
+                    .and_then(|(png, _)| crate::screenshot::save(&dir, &png));
+                match saved {
+                    Ok(path) => self.pending_shots.push(path),
+                    Err(e) => self.entries.push(Entry::Error(format!("screenshot: {e}"))),
+                }
+                // The input panel keeps last frame's height; one more frame
+                // lets it grow around the new thumbnail row.
+                ctx.request_repaint();
+            }
+            // Not yet: make sure another frame comes so we can check again.
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => ctx.request_repaint(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                self.shot_rx = None;
+                self.entries
+                    .push(Entry::Error("screenshot: the window drew no frame.".into()));
+            }
+        }
+    }
+
+    /// Take the attached screenshots out of the panel, noting each in the
+    /// transcript, and return them as `(path, PNG bytes)`.
+    fn take_shots(&mut self) -> Vec<(PathBuf, Vec<u8>)> {
+        let shots = std::mem::take(&mut self.pending_shots);
+        let mut out = Vec::new();
+        for path in shots {
+            match std::fs::read(&path) {
+                Ok(bytes) => {
+                    self.entries.push(Entry::Screenshot(path.clone()));
+                    out.push((path, bytes));
+                }
+                Err(e) => self
+                    .entries
+                    .push(Entry::Error(format!("screenshot {}: {e}", path.display()))),
+            }
+        }
+        out
     }
 
     /// Make sure the Markdown cache carries the current palette's code
@@ -1112,19 +1188,24 @@ impl ChatPanel {
                     summary: summarize_tool_input(&name, &input),
                     name,
                     result: None,
+                    image: None,
                 });
             }
             AgentEvent::ToolResult {
-                output, is_error, ..
+                output,
+                is_error,
+                image: picture,
+                ..
             } => {
                 // Attach to the most recent tool entry still waiting for a result.
-                if let Some(Entry::Tool { result, .. }) = self
+                if let Some(Entry::Tool { result, image, .. }) = self
                     .entries
                     .iter_mut()
                     .rev()
                     .find(|e| matches!(e, Entry::Tool { result: None, .. }))
                 {
                     *result = Some((output, is_error));
+                    *image = picture;
                 }
             }
             AgentEvent::Done { history, .. } => {
@@ -1218,7 +1299,16 @@ impl ChatPanel {
             }
         }
         api_prompt.push_str(&prompt);
-        self.history.push(Message::user_text(api_prompt));
+        let images: Vec<ImageSource> = self
+            .take_shots()
+            .iter()
+            .map(|(_, png)| ImageSource::png(png))
+            .collect();
+        self.history.push(if images.is_empty() {
+            Message::user_text(api_prompt)
+        } else {
+            Message::user_with_images(api_prompt, images)
+        });
         self.busy = true;
 
         let (tx, rx) = mpsc::unbounded_channel::<UiEvent>();
@@ -1238,6 +1328,7 @@ impl ChatPanel {
             agent.caret.clone(),
         )
         .with_interact(interact_tx)
+        .with_egui(ctx.clone())
         .with_open_buffers(agent.open_buffers.clone());
         if let Some(tx) = &agent.output_log {
             executor = executor.with_output_log(tx.clone());
@@ -1412,6 +1503,32 @@ impl ChatPanel {
             .show(ui, |ui| {
                 ui.add_space(4.0);
                 self.request_card(ui);
+                self.poll_screenshot(ui.ctx());
+                if !self.pending_shots.is_empty() {
+                    // Thumbnails of what goes with the next message.
+                    let mut remove = None;
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, path) in self.pending_shots.iter().enumerate() {
+                            let uri = format!("file://{}", path.display());
+                            // Start from the picture's own size, then cap
+                            // the height; the width follows (a fraction fit
+                            // would squeeze into the row's height instead).
+                            ui.add(
+                                egui::Image::new(uri)
+                                    .fit_to_original_size(1.0)
+                                    .max_height(72.0)
+                                    .corner_radius(4.0),
+                            )
+                            .on_hover_text(path.display().to_string());
+                            if ui.small_button("×").on_hover_text("Remove").clicked() {
+                                remove = Some(i);
+                            }
+                        }
+                    });
+                    if let Some(i) = remove {
+                        self.pending_shots.remove(i);
+                    }
+                }
                 let edit = egui::TextEdit::multiline(&mut self.input)
                     .hint_text("Ask Claude about this document… (Ctrl+Enter to send)")
                     .desired_rows(3)
@@ -1431,6 +1548,20 @@ impl ChatPanel {
                             egui::Button::new("Send"),
                         )
                         .clicked();
+                    // Nerd Font camera glyph: photograph the window, attach it.
+                    if ui
+                        .add_enabled(
+                            !self.busy && self.shot_rx.is_none(),
+                            egui::Button::new("\u{f030}"),
+                        )
+                        .on_hover_text(
+                            "Attach a screenshot of the Kognit window to your next message",
+                        )
+                        .clicked()
+                    {
+                        let ctx = ui.ctx().clone();
+                        self.request_screenshot(&ctx);
+                    }
                     if let Some(sel) = &agent.caret.selection {
                         ui.checkbox(
                             &mut self.attach_selection,
@@ -1562,6 +1693,7 @@ impl ChatPanel {
                     name,
                     summary,
                     result,
+                    image,
                 } => {
                     let (icon, color) = match result {
                         None => ("⏳", ui.visuals().weak_text_color()),
@@ -1597,6 +1729,17 @@ impl ChatPanel {
                         }
                     });
                     Self::copy_menu(&header.header_response, &tool_text, &whole, &mut copied);
+                    if let Some(path) = image {
+                        picture(ui, path);
+                    }
+                }
+                Entry::Screenshot(path) => {
+                    ui.label(
+                        egui::RichText::new("You attached a screenshot")
+                            .weak()
+                            .small(),
+                    );
+                    picture(ui, path);
                 }
                 Entry::Info(text) => {
                     let r = ui.weak(text);
@@ -1695,6 +1838,27 @@ fn themed_viewer() -> CommonMarkViewer<'static> {
         .syntax_theme_light(crate::code_theme::LIGHT_TM)
 }
 
+/// Draw a saved screenshot inline, scaled to the panel, or say where it
+/// went if the file is gone.
+fn picture(ui: &mut egui::Ui, path: &Path) {
+    if !path.exists() {
+        ui.weak(format!(
+            "(screenshot no longer on disk: {})",
+            path.display()
+        ));
+        return;
+    }
+    // egui's file loader reads the PNG once and caches it by URI.
+    let uri = format!("file://{}", path.display());
+    ui.add(
+        egui::Image::new(uri)
+            .fit_to_original_size(1.0)
+            .max_width(ui.available_width().min(640.0))
+            .corner_radius(4.0),
+    )
+    .on_hover_text(path.display().to_string());
+}
+
 /// Plain text of a transcript, for copying and for recaps.
 pub(crate) fn transcript_text_of(entries: &[Entry]) -> String {
     let mut out = String::new();
@@ -1705,10 +1869,12 @@ pub(crate) fn transcript_text_of(entries: &[Entry]) -> String {
                 out.push_str(&format!("Claude: {text}\n\n"))
             }
             Entry::Assistant { .. } => {}
+            Entry::Screenshot(p) => out.push_str(&format!("[screenshot {}]\n\n", p.display())),
             Entry::Tool {
                 name,
                 summary,
                 result,
+                ..
             } => {
                 let status = match result {
                     None => "pending".to_owned(),
@@ -1914,6 +2080,7 @@ mod tests {
                 name: "edit_document".into(),
                 output: "Replaced 1 chars with 2 chars.".into(),
                 is_error: false,
+                image: None,
             },
             AgentEvent::Done {
                 history: vec![Message::user_text("go"), assistant],
@@ -1958,6 +2125,7 @@ mod tests {
                     ..
                 } => "tool_ok",
                 Entry::Tool { .. } => "tool_pending",
+                Entry::Screenshot(_) => "screenshot",
                 Entry::Info(_) => "info",
                 Entry::Error(_) => "error",
             })

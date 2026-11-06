@@ -134,6 +134,7 @@ the trait in `doc_tools.rs` as `WorkspaceTools`, which exposes these tools:
 | `get_diagnostics` | shell | `cargo check` / `tsc` parsed to file:line; optional `package` (`-p`); **approval required**; same flush |
 | `run_tests` | shell | `cargo test --workspace --no-fail-fast [-- filter]` parsed to counts plus each failing test's name, location and assertion; raw log tail if nothing parsed; **approval required**; same flush |
 | `ask_user` | user | pause with a question and optional answers |
+| `screenshot` | window | `egui::Context::request_screenshot` of the next frame, scaled to 1568px, returned as an image block; PNG kept in `.kognit/screenshots/` |
 | `git_status` / `git_diff` / `git_log` | shell | read-only git, no approval; `git_status` can list ignored paths |
 | `git_commit` | shell | `git add` + `git commit --only` of the named paths; ignored and secret-named files refused; **approval required** |
 | `rename_file` / `delete_file` | filesystem | **approval required**; reported back as `FsEvent`s |
