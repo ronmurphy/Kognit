@@ -879,6 +879,70 @@ impl ChatPanel {
         }
     }
 
+    /// Save an imported picture next to the screenshots and queue it for
+    /// the next message. `what` names the source for error messages.
+    fn attach_png(
+        &mut self,
+        ctx: &egui::Context,
+        what: &str,
+        result: Result<(Vec<u8>, (u32, u32)), String>,
+    ) {
+        let dir = crate::screenshot::dir_for(self.workspace.as_deref());
+        match result.and_then(|(png, _)| crate::screenshot::save(&dir, &png)) {
+            Ok(path) => self.pending_shots.push(path),
+            Err(e) => self.entries.push(Entry::Error(format!("{what}: {e}"))),
+        }
+        ctx.request_repaint();
+    }
+
+    /// Attach an image file (a Spectacle shot, a photo, a mock-up).
+    pub fn attach_image_file(&mut self, ctx: &egui::Context, path: &Path) {
+        let result = std::fs::read(path)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| {
+                crate::screenshot::import_file_bytes(&bytes, crate::screenshot::MAX_EDGE)
+            });
+        self.attach_png(ctx, &path.display().to_string(), result);
+    }
+
+    /// The paperclip button and the palette command: pick an image file.
+    pub fn pick_image_file(&mut self, ctx: &egui::Context) {
+        let picked = rfd::FileDialog::new()
+            .add_filter("Images", &["png", "jpg", "jpeg", "gif", "webp", "bmp"])
+            .pick_file();
+        if let Some(path) = picked {
+            self.attach_image_file(ctx, &path);
+        }
+    }
+
+    /// Ctrl+V with a picture on the clipboard (Spectacle's default is to
+    /// copy there). Returns whether there was one.
+    fn attach_clipboard_image(&mut self, ctx: &egui::Context) -> bool {
+        let image = arboard::Clipboard::new().and_then(|mut c| c.get_image());
+        let Ok(image) = image else {
+            return false; // no image on the clipboard (text pastes as usual)
+        };
+        let result = crate::screenshot::import_rgba(
+            image.width as u32,
+            image.height as u32,
+            image.bytes.into_owned(),
+            crate::screenshot::MAX_EDGE,
+        );
+        self.attach_png(ctx, "clipboard image", result);
+        true
+    }
+
+    /// Files dragged from a file manager onto the window: images attach.
+    fn poll_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        for file in dropped {
+            let path = file.path().to_path_buf();
+            if crate::screenshot::is_image_file(&path) {
+                self.attach_image_file(ctx, &path);
+            }
+        }
+    }
+
     /// Take the attached screenshots out of the panel, noting each in the
     /// transcript, and return them as `(path, PNG bytes)`.
     fn take_shots(&mut self) -> Vec<(PathBuf, Vec<u8>)> {
@@ -1299,11 +1363,23 @@ impl ChatPanel {
             }
         }
         api_prompt.push_str(&prompt);
-        let images: Vec<ImageSource> = self
-            .take_shots()
-            .iter()
-            .map(|(_, png)| ImageSource::png(png))
-            .collect();
+        // Older pictures become notes before this turn goes out: the whole
+        // history is re-sent every call, and each picture costs ~1,500
+        // tokens each time.
+        let pruned = prune_old_images(&mut self.history);
+        if pruned > 0 {
+            self.entries.push(Entry::Info(format!(
+                "{pruned} older image(s) no longer sent to the model, to save tokens \
+                 (the files stay on disk)."
+            )));
+        }
+        let shots = self.take_shots();
+        for (path, _) in &shots {
+            // The path outlives the picture in the history (see above), so
+            // the model can still ask for the file by name.
+            api_prompt.push_str(&format!("\n\n[Attached image: {}]", path.display()));
+        }
+        let images: Vec<ImageSource> = shots.iter().map(|(_, png)| ImageSource::png(png)).collect();
         self.history.push(if images.is_empty() {
             Message::user_text(api_prompt)
         } else {
@@ -1504,6 +1580,13 @@ impl ChatPanel {
                 ui.add_space(4.0);
                 self.request_card(ui);
                 self.poll_screenshot(ui.ctx());
+                self.poll_dropped_files(ui.ctx());
+                if ui.ctx().input(|i| !i.raw.hovered_files.is_empty()) {
+                    ui.colored_label(
+                        crate::theme::palette(ui.ctx()).accent,
+                        "Drop an image here to attach it",
+                    );
+                }
                 if !self.pending_shots.is_empty() {
                     // Thumbnails of what goes with the next message.
                     let mut remove = None;
@@ -1541,6 +1624,15 @@ impl ChatPanel {
                 }
                 let ctrl_enter = response.has_focus()
                     && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
+                // Ctrl+V in the box with a picture on the clipboard attaches
+                // it; text on the clipboard pastes as usual.
+                if response.has_focus()
+                    && !self.busy
+                    && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::V))
+                {
+                    let ctx = ui.ctx().clone();
+                    self.attach_clipboard_image(&ctx);
+                }
                 ui.horizontal(|ui| {
                     let send = ui
                         .add_enabled(
@@ -1561,6 +1653,18 @@ impl ChatPanel {
                     {
                         let ctx = ui.ctx().clone();
                         self.request_screenshot(&ctx);
+                    }
+                    // Nerd Font paperclip: an image file from anywhere.
+                    if ui
+                        .add_enabled(!self.busy, egui::Button::new("\u{f0c6}"))
+                        .on_hover_text(
+                            "Attach an image file (or drop one on the window, or Ctrl+V a \
+                             picture from the clipboard)",
+                        )
+                        .clicked()
+                    {
+                        let ctx = ui.ctx().clone();
+                        self.pick_image_file(&ctx);
                     }
                     if let Some(sel) = &agent.caret.selection {
                         ui.checkbox(
@@ -1836,6 +1940,52 @@ fn themed_viewer() -> CommonMarkViewer<'static> {
     CommonMarkViewer::new()
         .syntax_theme_dark(crate::code_theme::DARK_TM)
         .syntax_theme_light(crate::code_theme::LIGHT_TM)
+}
+
+/// What an old picture turns into in the history.
+const PRUNED_IMAGE_NOTE: &str = "[image removed from the conversation to save tokens; the file \
+                                 is still on disk under .kognit/screenshots/ (see the note beside \
+                                 it), and you can take a new screenshot if you need to look again]";
+
+/// Replace pictures older than the previous user prompt with a short note.
+/// A picture is sent with the turn it belongs to and the one after (so
+/// "no, the other button" still works), then it becomes text. Tool results
+/// count too (the `screenshot` tool). Returns how many were replaced.
+pub(crate) fn prune_old_images(history: &mut [Message]) -> usize {
+    // The most recent user *prompt*: a user message that is not a bundle
+    // of tool results (those are user-role too, by the API's rules).
+    let last_prompt = history.iter().rposition(|m| {
+        m.role == kognit_ai::Role::User
+            && !m
+                .content
+                .iter()
+                .any(|b| matches!(b, kognit_ai::ContentBlock::ToolResult { .. }))
+    });
+    let Some(keep_from) = last_prompt else {
+        return 0;
+    };
+    history[..keep_from]
+        .iter_mut()
+        .flat_map(|m| m.content.iter_mut())
+        .map(prune_image_block)
+        .sum()
+}
+
+fn prune_image_block(block: &mut kognit_ai::ContentBlock) -> usize {
+    use kognit_ai::{ContentBlock, ToolResultContent};
+    match block {
+        ContentBlock::Image { .. } => {
+            *block = ContentBlock::Text {
+                text: PRUNED_IMAGE_NOTE.into(),
+            };
+            1
+        }
+        ContentBlock::ToolResult {
+            content: ToolResultContent::Blocks(blocks),
+            ..
+        } => blocks.iter_mut().map(prune_image_block).sum(),
+        _ => 0,
+    }
 }
 
 /// Draw a saved screenshot inline, scaled to the panel, or say where it
@@ -2164,5 +2314,49 @@ mod tests {
 
         assert_eq!(panel.history, vec![Message::user_text("first")]);
         assert!(matches!(panel.entries.last(), Some(Entry::Error(e)) if e == "boom"));
+    }
+
+    #[test]
+    fn old_images_become_notes_but_the_previous_turn_keeps_its_picture() {
+        use kognit_ai::{ContentBlock, ImageSource, Role, ToolResultContent};
+        let img = || ImageSource::png(b"png");
+        let mut history = vec![
+            Message::user_with_images("turn 1", vec![img()]),
+            Message::assistant(vec![ContentBlock::ToolUse {
+                id: "t".into(),
+                name: "screenshot".into(),
+                input: serde_json::json!({}),
+            }]),
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "t".into(),
+                    content: ToolResultContent::Blocks(vec![
+                        ContentBlock::Text {
+                            text: "shot".into(),
+                        },
+                        ContentBlock::Image { source: img() },
+                    ]),
+                    is_error: false,
+                }],
+            },
+            Message::assistant(vec![ContentBlock::Text { text: "ok".into() }]),
+            Message::user_with_images("turn 2", vec![img()]),
+            Message::assistant(vec![ContentBlock::Text { text: "ok".into() }]),
+        ];
+        // Sending turn 3: turn 1's two pictures go, turn 2's stays.
+        assert_eq!(prune_old_images(&mut history), 2);
+        assert!(matches!(history[0].content[0], ContentBlock::Text { .. }));
+        let ContentBlock::ToolResult { content, .. } = &history[2].content[0] else {
+            panic!()
+        };
+        assert!(content.text().contains("removed"), "{}", content.text());
+        assert!(matches!(history[4].content[0], ContentBlock::Image { .. }));
+        // Nothing older left: a second pass changes nothing.
+        assert_eq!(prune_old_images(&mut history), 0);
+        // After turn 3 is sent, turn 2's picture is the old one.
+        history.push(Message::user_text("turn 3"));
+        assert_eq!(prune_old_images(&mut history), 1);
+        assert_eq!(prune_old_images(&mut Vec::new()), 0);
     }
 }

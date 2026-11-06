@@ -9,7 +9,22 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### Screenshots: a `screenshot` tool for the model, a camera button for you - commit: pending
+### Attach any picture, and stop re-sending old ones - commit: pending
+- Pictures from other programs, e.g. a Spectacle shot of the app being
+  built: Ctrl+V in the chat box with the picture on the clipboard, drag an
+  image file onto the window ("Drop an image here to attach it"), or the
+  paperclip button / "Chat: Attach Image File…" in the palette. PNG, JPEG,
+  GIF, WebP and BMP are decoded, scaled to 1568px and saved as PNG under
+  `.kognit/screenshots/` like a screenshot, so the rest is the same path.
+- Token saving on the API backend: the whole history is re-sent every
+  call and a picture costs ~1,500 tokens each time, so a picture now
+  stays for the turn it was sent in and one follow-up, then becomes a
+  short note in the history (the file name is kept in the message, and
+  the transcript on screen still shows the picture). An Info line says
+  when it happens. ACP agents keep their own history; nothing to prune.
+- Files: `crates/kognit-app/src/{chat,screenshot,palette,app}.rs`.
+
+### Screenshots: a `screenshot` tool for the model, a camera button for you - commit: 7bdb31c
 - `screenshot()`: the API model photographs the Kognit window and gets the
   picture back as an image block in the tool result, so it can check a
   theme or layout it changed. Pure egui (`request_screenshot`), so it works
