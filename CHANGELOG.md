@@ -18,6 +18,11 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
   Chat, Refresh Folder, Settings, Theme Dark/Light/System, Quit.
   Up/Down/Enter/Esc; click outside closes. The window title in the title
   bar is now a quiet box that opens the palette on click.
+- Fixed after the first run: typing `>` into an open file list crashed
+  (index out of bounds). The result list was built before the text box
+  changed the query, so for the rest of that frame file indices were read
+  as command indices. The list is now rebuilt right after the text box,
+  tagged with the mode it was built for, and indexed defensively.
 - Files: `crates/kognit-app/src/{palette,app,main}.rs`.
 
 ### UI overhaul phase 3a: Kognit's own title bar - commits ae6416a, bd02c59, 356229f, 550c430, 484121a
