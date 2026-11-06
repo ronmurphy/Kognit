@@ -9,7 +9,25 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-06
 
-### UI overhaul phase 1: theme and spacing - commit: pending
+### UI overhaul phase 2: several open documents - commit: pending
+- `tabs.rs`: the editor holds a list of open documents, each with its own
+  undo stack, cursor and scroll position. The side bar gains an **Open**
+  list above the folder tree (a vertical tab list: dot for unsaved, × to
+  close, middle-click closes, the active row marked with an accent bar) and
+  the editor's toolbar becomes a **header line**: file and git branch on the
+  left, `Ln, Col`, language, Preview toggle and Save on the right, "Claude
+  is editing" in accent while a run is on. Undo/Redo live in the Edit menu.
+- Opening a file from the tree, a review, or the agent focuses its tab or
+  adds one; the save-or-discard prompt between multi-file reviews is gone.
+  Closing a dirty tab and quitting with dirty tabs ask instead. Ctrl+N,
+  Ctrl+W, Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+1..9. File ▸ Save All, Close File.
+- The agent sees the other tabs' unsaved text (`open_buffers`), and ACP
+  writes, native edits, renames and deletes update whichever tab holds the
+  file. Open files are restored with the workspace.
+- Code is set with a wider left margin and 1.35 line height.
+- Files: `crates/kognit-app/src/{tabs,app,editor,file_tree,chat,doc_tools,config,theme,main}.rs`.
+
+### UI overhaul phase 1: theme and spacing - commits 9e57229, b8ec187
 - New `theme.rs`: one palette per theme built from layers (`base` for the
   editor and terminal, `surface` for side panels, `raised` for the menu,
   status bar, cards and inputs), a cyan accent for selection, focus and

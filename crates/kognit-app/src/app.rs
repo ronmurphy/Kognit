@@ -17,9 +17,9 @@ use kognit_core::{Decision, DiffReview, Document, Edit};
 use crate::chat::{AgentContext, Backend, ChatPanel, HeaderOptions};
 use crate::config::Settings;
 use crate::doc_tools::{CaretInfo, DocKey, FileChange, FsEvent, SelectionInfo};
-use crate::editor::EditorPane;
 use crate::file_tree::FileTree;
 use crate::review::{review_ui, ReviewAction};
+use crate::tabs::Tabs;
 use crate::terminal::TerminalPanel;
 
 pub struct KognitApp {
@@ -33,12 +33,17 @@ pub struct KognitApp {
     models_rx: Option<tokio::sync::oneshot::Receiver<Result<Vec<ModelInfo>, String>>>,
 
     files: FileTree,
-    editor: EditorPane,
+    /// The open documents; `editor` dereferences to the active one.
+    editor: Tabs,
     chat: ChatPanel,
 
     show_settings: bool,
-    /// A file the user asked to open while the current one had unsaved changes.
-    pending_open: Option<PathBuf>,
+    /// A tab the user asked to close while it had unsaved changes.
+    pending_close: Option<usize>,
+    /// The window was asked to close while tabs had unsaved changes.
+    pending_quit: bool,
+    /// The user chose to quit anyway; let the next close request through.
+    quit_confirmed: bool,
     /// The change currently on screen for Accept/Reject, which document it
     /// is for, and whether it is already applied (ACP) or a proposal (API).
     review: Option<(DocKey, DiffReview, bool)>,
@@ -91,10 +96,12 @@ impl KognitApp {
             models: Vec::new(),
             models_rx: None,
             files: FileTree::default(),
-            editor: EditorPane::new(),
+            editor: Tabs::new(),
             chat: ChatPanel::new(),
             show_settings: false,
-            pending_open: None,
+            pending_close: None,
+            pending_quit: false,
+            quit_confirmed: false,
             review: None,
             acp_changes: Vec::new(),
             terminal: TerminalPanel::default(),
@@ -126,11 +133,52 @@ impl KognitApp {
                 if let Some(ws) = app.settings.last_workspace.clone() {
                     if ws.is_dir() {
                         app.open_folder(ws);
+                        app.restore_tabs();
                     }
                 }
             }
         }
         app
+    }
+
+    /// Reopen the files that were open last time (missing ones are skipped).
+    fn restore_tabs(&mut self) {
+        let files = self.settings.open_files.clone();
+        for p in files.iter().filter(|p| p.is_file()) {
+            if let Err(e) = self.editor.open(p) {
+                tracing::warn!("{e}");
+            }
+        }
+        if let Some(active) = self.settings.active_file.clone() {
+            if let Some(i) = self.editor.find(&active) {
+                self.editor.set_active(i);
+            }
+        }
+    }
+
+    /// Remember which tabs are open for next time.
+    fn save_session(&mut self) {
+        let open = self.editor.open_paths();
+        let active = self.editor.doc.path().map(PathBuf::from);
+        if open != self.settings.open_files || active != self.settings.active_file {
+            self.settings.open_files = open;
+            self.settings.active_file = active;
+            if let Err(e) = self.settings.save() {
+                tracing::warn!("could not save settings: {e}");
+            }
+        }
+    }
+
+    /// Close tab `i`, asking first if it has unsaved changes.
+    fn request_close_tab(&mut self, i: usize) {
+        match self.editor.pane_mut(i) {
+            Some(p) if p.doc.is_dirty() => self.pending_close = Some(i),
+            Some(_) => {
+                self.editor.close(i);
+                self.save_session();
+            }
+            None => {}
+        }
     }
 
     /// (Re)create the LLM client from settings. Cheap; called after Settings save.
@@ -223,22 +271,19 @@ impl KognitApp {
         }
     }
 
+    /// Show `path` in a tab: the existing one if it is open, else a new one.
     fn open_file(&mut self, path: PathBuf) {
         // Canonical paths make "is this the same file?" a plain comparison.
         let path = std::fs::canonicalize(&path).unwrap_or(path);
-        if !path.exists() {
+        let existed = path.exists();
+        match self.editor.open(&path) {
+            Ok(true) => self.status = format!("Switched to {}", path.display()),
+            Ok(false) if existed => self.status = format!("Opened {}", path.display()),
             // A file Claude asked to create: empty until saved.
-            self.editor.set_document(Document::with_path(&path));
-            self.status = format!("New file {}", path.display());
-            return;
+            Ok(false) => self.status = format!("New file {}", path.display()),
+            Err(e) => self.status = e,
         }
-        match Document::open(&path) {
-            Ok(doc) => {
-                self.editor.set_document(doc);
-                self.status = format!("Opened {}", path.display());
-            }
-            Err(e) => self.status = format!("Could not open {}: {e}", path.display()),
-        }
+        self.save_session();
     }
 
     fn current_doc_key(&self) -> DocKey {
@@ -270,6 +315,7 @@ impl KognitApp {
             doc_path: self.current_doc_key(),
             doc_text: self.editor.doc.text().to_owned(),
             doc_title: self.editor.doc.title(),
+            open_buffers: self.editor.background_buffers(),
             show_thinking: self.settings.show_thinking,
             caret: CaretInfo {
                 cursor: caret.cursor,
@@ -296,12 +342,10 @@ impl KognitApp {
     }
 
     /// Open `path`, or ask first if the current document has unsaved changes.
+    /// Open a file the user picked. With tabs there is nothing to ask: the
+    /// current document keeps its unsaved text in its own tab.
     fn request_open_file(&mut self, path: PathBuf) {
-        if self.editor.doc.is_dirty() {
-            self.pending_open = Some(path);
-        } else {
-            self.open_file(path);
-        }
+        self.open_file(path);
     }
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
@@ -318,12 +362,11 @@ impl KognitApp {
             .show(ui, |ui| {
                 egui::MenuBar::new().ui(ui, |ui| {
                     ui.menu_button("File", |ui| {
-                        if ui.button("New").clicked() {
-                            if !self.editor.doc.is_dirty() {
-                                self.editor.set_document(Document::new());
-                            } else {
-                                self.status = "Save or discard changes first".into();
-                            }
+                        if ui
+                            .add(egui::Button::new("New").shortcut_text("Ctrl+N"))
+                            .clicked()
+                        {
+                            self.editor.new_untitled();
                             ui.close();
                         }
                         if ui.button("Open File…").clicked() {
@@ -352,10 +395,33 @@ impl KognitApp {
                         if ui.button("Save As…").clicked() {
                             if let Some(p) = rfd::FileDialog::new().save_file() {
                                 match self.editor.doc.save_as(p) {
-                                    Ok(()) => self.files.refresh(),
+                                    Ok(()) => {
+                                        self.files.refresh();
+                                        self.save_session();
+                                    }
                                     Err(e) => self.status = format!("Save failed: {e}"),
                                 }
                             }
+                            ui.close();
+                        }
+                        if ui
+                            .add_enabled(
+                                !self.editor.dirty().is_empty(),
+                                egui::Button::new("Save All"),
+                            )
+                            .clicked()
+                        {
+                            if let Err(e) = self.editor.save_all() {
+                                self.status = format!("Save failed: {e}");
+                            }
+                            ui.close();
+                        }
+                        if ui
+                            .add(egui::Button::new("Close File").shortcut_text("Ctrl+W"))
+                            .clicked()
+                        {
+                            let i = self.editor.active_index();
+                            self.request_close_tab(i);
                             ui.close();
                         }
                         ui.separator();
@@ -654,60 +720,92 @@ impl KognitApp {
         }
     }
 
+    /// Two cases share one dialog: closing a dirty tab, and closing the
+    /// window with dirty tabs.
     fn unsaved_changes_dialog(&mut self, ctx: &egui::Context) {
-        let Some(path) = self.pending_open.clone() else {
-            return;
-        };
-        let mut decision: Option<bool> = None; // Some(true)=discard, Some(false)=cancel
-        egui::Window::new("Unsaved changes")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.label(format!(
-                    "“{}” has unsaved changes.",
-                    self.editor.doc.title()
-                ));
-                if let Some(next) = self.review_queue.front() {
-                    let next_name = next
-                        .path
-                        .as_deref()
-                        .and_then(|p| p.file_name())
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "another file".to_owned());
-                    ui.weak(format!(
-                        "Claude also changed {next_name}. Save this file to continue reviewing."
-                    ));
-                }
-                ui.horizontal(|ui| {
-                    if ui.button("Save and open").clicked() {
-                        self.editor.save();
-                        decision = Some(!self.editor.doc.is_dirty());
-                    }
-                    if ui.button("Discard and open").clicked() {
-                        decision = Some(true);
-                    }
-                    if ui.button("Cancel").clicked() {
-                        decision = Some(false);
-                    }
+        if let Some(i) = self.pending_close {
+            let Some(title) = self.editor.pane_mut(i).map(|p| p.doc.title()) else {
+                self.pending_close = None;
+                return;
+            };
+            let mut decision: Option<bool> = None; // Some(true)=close, Some(false)=cancel
+            egui::Window::new("Unsaved changes")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.label(format!("“{title}” has unsaved changes."));
+                    ui.horizontal(|ui| {
+                        if ui.button("Save and close").clicked() {
+                            if let Some(p) = self.editor.pane_mut(i) {
+                                if p.doc.path().is_some() {
+                                    p.save();
+                                    decision = Some(!p.doc.is_dirty());
+                                } else if let Some(dest) = rfd::FileDialog::new().save_file() {
+                                    decision = Some(p.doc.save_as(dest).is_ok());
+                                }
+                            }
+                        }
+                        if ui.button("Discard and close").clicked() {
+                            decision = Some(true);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            decision = Some(false);
+                        }
+                    });
                 });
-            });
-        match decision {
-            Some(true) => {
-                self.pending_open = None;
-                self.open_file(path);
-                self.advance_review();
-            }
-            Some(false) => {
-                self.pending_open = None;
-                if !self.review_queue.is_empty() {
-                    let n = self.review_queue.len();
-                    self.review_queue.clear();
-                    self.chat
-                        .info(format!("Skipped review of {n} changed file(s)."));
+            match decision {
+                Some(true) => {
+                    self.pending_close = None;
+                    self.editor.close(i);
+                    self.save_session();
                 }
+                Some(false) => self.pending_close = None,
+                None => {}
             }
-            None => {}
+            return;
+        }
+        if self.pending_quit {
+            let names: Vec<String> = self
+                .editor
+                .dirty()
+                .into_iter()
+                .filter_map(|i| self.editor.pane_mut(i).map(|p| p.doc.title()))
+                .collect();
+            let mut decision: Option<bool> = None; // Some(true)=quit, Some(false)=stay
+            egui::Window::new("Unsaved changes")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.label(format!("Unsaved: {}", names.join(", ")));
+                    ui.horizontal(|ui| {
+                        if ui.button("Save all and quit").clicked() {
+                            match self.editor.save_all() {
+                                Ok(()) if self.editor.dirty().is_empty() => decision = Some(true),
+                                Ok(()) => {
+                                    self.status = "An untitled document needs Save As first".into()
+                                }
+                                Err(e) => self.status = format!("Save failed: {e}"),
+                            }
+                        }
+                        if ui.button("Quit without saving").clicked() {
+                            decision = Some(true);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            decision = Some(false);
+                        }
+                    });
+                });
+            match decision {
+                Some(true) => {
+                    self.pending_quit = false;
+                    self.quit_confirmed = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Some(false) => self.pending_quit = false,
+                None => {}
+            }
         }
     }
 
@@ -725,11 +823,11 @@ impl KognitApp {
                 continue;
             }
             let key: DocKey = Some(path.clone());
-            if self.current_doc_key() == key {
-                // Bring the editor in line with the disk so the review's
-                // "expected text" check passes and nothing is overwritten.
-                if let Ok(doc) = Document::open(&path) {
-                    self.editor.set_document(doc);
+            // Bring an open tab in line with the disk so the review's
+            // "expected text" check passes and nothing is overwritten.
+            if let Ok(doc) = Document::open(&path) {
+                if let Some(pane) = self.editor.with_path_mut(&path) {
+                    pane.set_document(doc);
                 }
             }
             // A write that *did* come through Kognit already has a change
@@ -940,21 +1038,21 @@ impl KognitApp {
     /// file is open. Remembered as an applied change for review afterwards.
     fn acp_write(&mut self, path: &std::path::Path, content: String) -> Result<(), String> {
         let resolved = self.acp_path_allowed(path)?;
-        let is_open = self.current_doc_key().as_deref() == Some(resolved.as_path());
-        let before = if is_open {
-            self.editor.doc.text().to_owned()
-        } else {
-            std::fs::read_to_string(&resolved).unwrap_or_default()
+        // The tab holding the file (any tab, not only the active one) is the
+        // truth for "before", and gets the new text afterwards.
+        let before = match self.editor.with_path_mut(&resolved) {
+            Some(pane) => pane.doc.text().to_owned(),
+            None => std::fs::read_to_string(&resolved).unwrap_or_default(),
         };
         if let Some(parent) = resolved.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         std::fs::write(&resolved, &content).map_err(|e| e.to_string())?;
-        if is_open {
-            self.editor.doc.set_text(&content);
-            self.editor.doc.end_edit_group();
-            self.editor.doc.mark_clean();
-            self.editor.sync_from_doc();
+        if let Some(pane) = self.editor.with_path_mut(&resolved) {
+            pane.doc.set_text(&content);
+            pane.doc.end_edit_group();
+            pane.doc.mark_clean();
+            pane.sync_from_doc();
         }
         // Several writes to one file in a turn: keep the first `before`.
         let key = Some(resolved.clone());
@@ -980,22 +1078,24 @@ impl KognitApp {
         for ev in events {
             match ev {
                 FsEvent::Renamed { from, to } => {
-                    if self.current_doc_key().as_deref() == Some(from.as_path()) {
-                        self.editor.doc.set_path(to);
+                    if let Some(pane) = self.editor.with_path_mut(from) {
+                        pane.doc.set_path(to);
                         self.status = format!("Renamed to {}", to.display());
+                        self.save_session();
                     }
                 }
                 FsEvent::Deleted(path) => {
-                    if self.current_doc_key().as_deref() == Some(path.as_path()) {
-                        // The file is gone; keep the text on screen as an
+                    if let Some(pane) = self.editor.with_path_mut(path) {
+                        // The file is gone; keep the text in its tab as an
                         // untitled buffer so nothing is lost.
-                        let text = self.editor.doc.text().to_owned();
+                        let text = pane.doc.text().to_owned();
                         let mut doc = Document::from_text(text);
                         doc.mark_dirty();
-                        self.editor.set_document(doc);
+                        pane.set_document(doc);
                         self.chat.info(
                             "The open file was deleted; its text is kept as an untitled buffer.",
                         );
+                        self.save_session();
                     }
                 }
                 FsEvent::CommandRan => {}
@@ -1044,11 +1144,8 @@ impl KognitApp {
                         .info("Skipped changes to the untitled buffer (it was replaced).");
                     continue;
                 };
-                if self.editor.doc.is_dirty() {
-                    // Ask Save/Discard/Cancel; the dialog calls back into advance_review.
-                    self.pending_open = Some(path);
-                    return;
-                }
+                // With tabs this never asks: the current document keeps its
+                // unsaved text in its own tab while the next one is reviewed.
                 self.open_file(path);
                 continue; // re-check: the front now matches the editor
             }
@@ -1178,7 +1275,103 @@ impl KognitApp {
                     self.status = format!("Save failed: {e}");
                 }
                 self.files.refresh();
+                self.save_session();
             }
+        }
+        // Tabs: Ctrl+N new, Ctrl+W close, Ctrl+Tab / Ctrl+Shift+Tab cycle,
+        // Ctrl+1..9 jump.
+        use egui::{Key, KeyboardShortcut as Ks, Modifiers as M};
+        if ctx.input_mut(|i| i.consume_shortcut(&Ks::new(M::COMMAND, Key::N))) {
+            self.editor.new_untitled();
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&Ks::new(M::COMMAND, Key::W))) {
+            let i = self.editor.active_index();
+            self.request_close_tab(i);
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&Ks::new(M::COMMAND | M::SHIFT, Key::Tab))) {
+            self.editor.prev();
+        } else if ctx.input_mut(|i| i.consume_shortcut(&Ks::new(M::COMMAND, Key::Tab))) {
+            self.editor.next();
+        }
+        const DIGITS: [Key; 9] = [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+            Key::Num7,
+            Key::Num8,
+            Key::Num9,
+        ];
+        for (n, key) in DIGITS.iter().enumerate() {
+            if ctx.input_mut(|i| i.consume_shortcut(&Ks::new(M::COMMAND, *key))) {
+                self.editor.set_active(n);
+            }
+        }
+    }
+
+    /// The side bar's "Open" list: one row per tab.
+    fn open_list(&mut self, ui: &mut egui::Ui, p: &crate::theme::Palette) {
+        let mut switch: Option<usize> = None;
+        let mut close: Option<usize> = None;
+        let active = self.editor.active_index();
+        let rows: Vec<(String, bool)> = self
+            .editor
+            .panes()
+            .map(|pane| (pane.doc.title(), pane.doc.is_dirty()))
+            .collect();
+        for (i, (title, dirty)) in rows.into_iter().enumerate() {
+            let is_active = i == active;
+            let row = ui
+                .horizontal(|ui| {
+                    // The active row gets a 2px accent bar on its left edge.
+                    let (bar, _) =
+                        ui.allocate_exact_size(egui::Vec2::new(2.0, 20.0), egui::Sense::hover());
+                    if is_active {
+                        ui.painter().rect_filled(bar, 0.0, p.accent);
+                    }
+                    let label = if dirty { format!("{title} ●") } else { title };
+                    let text = if is_active {
+                        egui::RichText::new(label).color(p.text)
+                    } else {
+                        egui::RichText::new(label).color(p.muted)
+                    };
+                    let r = ui.selectable_label(is_active, text);
+                    if r.clicked() {
+                        switch = Some(i);
+                    }
+                    if r.middle_clicked() {
+                        close = Some(i);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(egui::RichText::new("×").color(p.muted))
+                                    .frame(false),
+                            )
+                            .on_hover_text("Close (Ctrl+W)")
+                            .clicked()
+                        {
+                            close = Some(i);
+                        }
+                    });
+                })
+                .response;
+            if is_active {
+                ui.painter().rect_filled(
+                    row.rect.expand2(egui::Vec2::new(0.0, 1.0)),
+                    2.0,
+                    p.raised.gamma_multiply(0.0), // no fill: the bar is enough
+                );
+            }
+        }
+        if let Some(i) = switch {
+            self.editor.set_active(i);
+            self.save_session();
+        }
+        if let Some(i) = close {
+            self.request_close_tab(i);
         }
     }
 }
@@ -1256,6 +1449,15 @@ impl eframe::App for KognitApp {
             self.chat.prefill("About the selected text: ");
         }
 
+        // A close request with unsaved tabs is turned into a question.
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.quit_confirmed
+            && !self.editor.dirty().is_empty()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.pending_quit = true;
+        }
+
         // 2. Lay out the window.
         self.menu_bar(ui);
         self.status_bar(ui);
@@ -1287,6 +1489,10 @@ impl eframe::App for KognitApp {
                     ui.weak(name).on_hover_text(root.display().to_string());
                 }
                 ui.add_space(4.0);
+                crate::theme::pane_title(ui, &p, "Open");
+                self.open_list(ui, &p);
+                ui.add_space(8.0);
+                crate::theme::pane_title(ui, &p, "Folder");
                 if let Some(path) = self.files.ui(ui) {
                     self.request_open_file(path);
                 }
@@ -1333,7 +1539,8 @@ impl eframe::App for KognitApp {
                         ReviewAction::Discard => self.finish_review(false),
                     }
                 } else {
-                    self.editor.ui(ui, self.chat.is_busy());
+                    let branch = self.files.branch().map(str::to_owned);
+                    self.editor.ui(ui, self.chat.is_busy(), branch.as_deref());
                 }
             });
 

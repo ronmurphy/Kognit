@@ -34,6 +34,12 @@ pub struct Settings {
     pub terminal_shell: String,
     /// Last opened folder, reopened on launch.
     pub last_workspace: Option<PathBuf>,
+    /// Files that were open in tabs, reopened with the workspace.
+    #[serde(default)]
+    pub open_files: Vec<PathBuf>,
+    /// Which of them was active.
+    #[serde(default)]
+    pub active_file: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -53,6 +59,8 @@ impl Default for Settings {
             terminal_open: false,
             terminal_shell: String::new(),
             last_workspace: None,
+            open_files: Vec::new(),
+            active_file: None,
         }
     }
 }

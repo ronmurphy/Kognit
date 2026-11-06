@@ -150,8 +150,9 @@ the same rules:
 ## Editor and UI
 
 - **UI overhaul** (see `docs/UI-DESIGN.md`): ~~1. theme and spacing~~ done;
-  2. tabs; 3. custom title bar and command palette; 4. bottom panel with
-  Terminal / Problems / Logs.
+  ~~2. open documents (Open list + header line)~~ done; 3. custom title bar,
+  command palette, theme file and quiet highlighting; 4. bottom panel with
+  Terminal / Problems / Logs; 5. rearrangeable panes (`egui_tiles`).
 - ~~Tabs / MDI (milestone 5)~~ part of the overhaul, phase 2. *(requested;
   also removes the save prompt between multi-file reviews.)*
 - Better text view: line numbers, current-line highlight, bracket matching,

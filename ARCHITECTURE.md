@@ -387,6 +387,33 @@ and shows them in a log tab named after the command, so `cargo test` run by
 Claude Code is still visible in the terminal panel, just not stoppable from
 there.
 
+## Open documents
+
+`tabs.rs` holds the open documents: a `Vec<EditorPane>` and the active
+index. A tab is an `EditorPane`, which already owns its `Document` (text,
+undo stack, path, dirty flag), caret, find state and view mode; each pane
+mixes its own number into its text-widget id so egui keeps a cursor and
+scroll position per tab. `Tabs` dereferences to the active pane, so the
+app's `self.editor.doc` still means "the active document" and only the
+places that must see every tab use explicit methods: a file the agent wrote
+that is open in a background tab (`with_path_mut`), a rename or delete, a
+quit with unsaved work (`dirty`, `save_all`).
+
+What the model sees: the active tab is "the document", as before; the
+other tabs with paths go along as `open_buffers` and are seeded into
+`WorkspaceTools` as snapshots, so `read_file`, `search_files` and
+`open_file` see unsaved text there and an edit to one of them is diffed
+against what the tab holds. The review queue opens each changed file in its
+tab (focusing it if open) with no save prompt, which is why tabs were
+worth the change. Only the active tab is locked while the agent runs; if
+the user edits a background tab that the agent also changed, the review's
+"expected text" check catches it and drops that file's edits with a note
+rather than clobbering either side.
+
+The side bar's Open list and the editor's header line draw from `Tabs`
+(see `docs/UI-DESIGN.md`). Open files and the active one are saved in
+settings and restored with the workspace.
+
 ## Theme
 
 `theme.rs` owns every colour and spacing value. A `Palette` per theme
@@ -402,7 +429,6 @@ stroke is set to. The plan for the rest of the UI is in `docs/UI-DESIGN.md`.
 
 ## Things that are intentionally not here yet
 
-- **Multiple documents at once (tabs).** One at a time keeps the snapshot model trivial.
 - **Prompt caching.** The system prompt is small; worth adding once tools can
   read many files and the conversation gets long.
 - **Tree-sitter.** Highlighting uses syntect through `egui_extras`, which is
