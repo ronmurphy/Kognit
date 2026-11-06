@@ -11,7 +11,7 @@ text = "#eceff4"
 muted = "#c4ccd8"
 ok = "#a3be8c"
 warn = "#ebcb8b"
-err = "#bf616a"
+err = "#d47a83"  # nord11 lifted a step: 3.3:1 on surface, nord11 itself is 2.5:1
 
 [dark.syntax]
 keyword = "#81a1c1"

@@ -165,5 +165,16 @@ the same rules:
 - Theme: KDE colour scheme pick-up when running under Plasma (now easy:
   translate the scheme into a `theme.toml`). ~~Ready-made palettes as files
   under `assets/themes/` with a picker~~ done (Nord, Catppuccin, Gruvbox,
-  Tokyo Night in View ▸ Theme). More are a file each.
+  Tokyo Night, Rosé Pine in View ▸ Theme). More are a file each.
+- ~~Theme contrast check: also test `ok` / `warn` / `err` and the
+  `[*.syntax]` colours (3:1)~~ done, plus `kognit --check-theme <file>`.
+- Theme preview without the GUI: render a sample (editor, panel, chat,
+  a diff) to a PNG from a theme file, so an agent can see what it made
+  and the user can preview a theme before switching. Both agents asked.
+- Progress note after an interrupted turn: when the API loop hits the turn
+  cap or a stream cutoff, tell the model at the start of the next turn how
+  far it got (files touched, last tool), so it does not start over.
+- Kognit's own tools for ACP agents: expose `get_diagnostics`, `read_log`,
+  `get_selection` and friends to Claude Code as an MCP server so an ACP
+  session gets the same help as the API backend.
 - Nerd Font file-type icons in the tree.

@@ -22,6 +22,9 @@ function = "#89b4fa"
 comment = "#7f849c"
 
 [light]
+# Latte's green, yellow and peach are 2.3:1 to 3:1 on its background, too
+# faint for diff lines and code, so ok/warn/string/number/type are darker
+# shades of the same hues (3.4:1 or better).
 base = "#eff1f5"
 surface = "#e6e9ef"
 raised = "#dce0e8"
@@ -31,14 +34,14 @@ border = "#ccd0da"
 accent = "#1e66f5"
 text = "#4c4f69"
 muted = "#6c6f85"
-ok = "#40a02b"
-warn = "#df8e1d"
+ok = "#2f8a1f"
+warn = "#b87213"
 err = "#d20f39"
 
 [light.syntax]
 keyword = "#8839ef"
-string = "#40a02b"
-number = "#fe640b"
-type = "#df8e1d"
+string = "#2f8a1f"
+number = "#d35200"
+type = "#b87213"
 function = "#1e66f5"
 comment = "#7c7f93"
