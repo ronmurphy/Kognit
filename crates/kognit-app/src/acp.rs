@@ -27,13 +27,14 @@ use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
     CancelNotification, ClientCapabilities, ContentBlock, CreateTerminalRequest,
     CreateTerminalResponse, FileSystemCapabilities, InitializeRequest, KillTerminalRequest,
-    KillTerminalResponse, NewSessionRequest, PermissionOptionKind, PromptRequest,
-    ReadTextFileRequest, ReadTextFileResponse, ReleaseTerminalRequest, ReleaseTerminalResponse,
-    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome, SessionModeId, SessionNotification, SessionUpdate,
-    SetSessionModeRequest, TerminalExitStatus, TerminalOutputRequest, TerminalOutputResponse,
-    TextContent, ToolCallContent, WaitForTerminalExitRequest, WaitForTerminalExitResponse,
-    WriteTextFileRequest, WriteTextFileResponse,
+    KillTerminalResponse, ListSessionsRequest, LoadSessionRequest, NewSessionRequest,
+    PermissionOptionKind, PromptRequest, ReadTextFileRequest, ReadTextFileResponse,
+    ReleaseTerminalRequest, ReleaseTerminalResponse, RequestPermissionOutcome,
+    RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, SessionId,
+    SessionModeId, SessionNotification, SessionUpdate, SetSessionModeRequest, TerminalExitStatus,
+    TerminalOutputRequest, TerminalOutputResponse, TextContent, ToolCallContent,
+    WaitForTerminalExitRequest, WaitForTerminalExitResponse, WriteTextFileRequest,
+    WriteTextFileResponse,
 };
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::{AcpAgent, Agent, Client};
@@ -43,10 +44,16 @@ use tokio::sync::{mpsc, oneshot};
 /// What the agent thread tells the GUI.
 #[derive(Debug)]
 pub enum AcpEvent {
-    /// Connected, initialised, session created.
+    /// Connected, initialised, session created (or loaded).
     Ready {
         agent: String,
     },
+    /// The agent's stored sessions for this folder, newest first:
+    /// `(id, title, updated)`. Sent after connecting when the agent can list
+    /// and load sessions (Claude Code can).
+    Sessions(Vec<(String, String, String)>),
+    /// A past user turn, replayed when a session is loaded.
+    UserText(String),
     /// The modes the agent offers for this session (Claude Code: ask before
     /// edits, accept edits, plan, ...), with the current one. `(id, name,
     /// description)` per mode. Sent right after `Ready` when the agent has any.
@@ -249,7 +256,15 @@ pub fn resolve_command(command: &str) -> Result<String, String> {
 /// with `cwd` as the session's working directory. Events arrive on `events`.
 /// Dropping the handle closes the prompt channel, which ends the connection
 /// and shuts the child down.
-pub fn start(command: &str, cwd: PathBuf, events: mpsc::UnboundedSender<AcpEvent>) -> AcpHandle {
+/// Spawn the agent. With `resume`, load that stored session instead of
+/// creating a new one; the agent replays its history as notifications and
+/// then continues with full context.
+pub fn start(
+    command: &str,
+    cwd: PathBuf,
+    events: mpsc::UnboundedSender<AcpEvent>,
+    resume: Option<String>,
+) -> AcpHandle {
     let (prompt_tx, prompt_rx) = mpsc::unbounded_channel();
     let (cancel_tx, cancel_rx) = mpsc::unbounded_channel();
     let (mode_tx, mode_rx) = mpsc::unbounded_channel();
@@ -275,6 +290,7 @@ pub fn start(command: &str, cwd: PathBuf, events: mpsc::UnboundedSender<AcpEvent
                 prompt_rx,
                 cancel_rx,
                 mode_rx,
+                resume,
             )) {
                 let _ = events.send(AcpEvent::Error(e.to_string()));
             }
@@ -393,6 +409,7 @@ async fn run(
     mut prompts: mpsc::UnboundedReceiver<String>,
     mut cancels: mpsc::UnboundedReceiver<()>,
     mut modes: mpsc::UnboundedReceiver<String>,
+    resume: Option<String>,
 ) -> agent_client_protocol::Result<()> {
     let agent = AcpAgent::from_str(&command)?;
     // Each handler closure owns its own sender (closures are `move`).
@@ -416,6 +433,8 @@ async fn run(
                 let mut extra = Vec::new();
                 let ev = match n.update {
                     SessionUpdate::AgentMessageChunk(c) => AcpEvent::Text(text_of(&c.content)),
+                    // Only seen when a stored session is replayed on load.
+                    SessionUpdate::UserMessageChunk(c) => AcpEvent::UserText(text_of(&c.content)),
                     SessionUpdate::AgentThoughtChunk(c) => AcpEvent::Thought(text_of(&c.content)),
                     SessionUpdate::ToolCall(t) => {
                         terminal_meta_events(t.meta.as_ref(), Some(&t.title), &mut extra);
@@ -679,13 +698,68 @@ async fn run(
                 .agent_info
                 .map(|i| i.name)
                 .unwrap_or_else(|| "agent".into());
-            let session = cx
-                .send_request(NewSessionRequest::new(cwd))
-                .block_task()
-                .await?;
-            let sid = session.session_id;
+            let can_load = init.agent_capabilities.load_session;
+            // Stored sessions for this folder, so the History menu can
+            // offer them. Claude Code lists what `claude --resume` would.
+            if can_load {
+                match cx
+                    .send_request(ListSessionsRequest::new().cwd(cwd.clone()))
+                    .block_task()
+                    .await
+                {
+                    Ok(list) => {
+                        let sessions = list
+                            .sessions
+                            .iter()
+                            .map(|s| {
+                                (
+                                    s.session_id.0.to_string(),
+                                    s.title.clone().unwrap_or_default(),
+                                    s.updated_at
+                                        .clone()
+                                        .map(|t| {
+                                            t.chars().take(16).collect::<String>().replace('T', " ")
+                                        })
+                                        .unwrap_or_default(),
+                                )
+                            })
+                            .collect();
+                        let _ = ev_main.send(AcpEvent::Sessions(sessions));
+                    }
+                    Err(e) => tracing::warn!("session/list: {e}"),
+                }
+            }
+            // Resume a stored session when asked (and the agent can), else
+            // start fresh. A load replays the history as notifications
+            // before it answers, so the transcript fills in first.
+            let (sid, session_modes) = match resume {
+                Some(id) if can_load => {
+                    let loaded = cx
+                        .send_request(LoadSessionRequest::new(SessionId::new(id.as_str()), cwd))
+                        .block_task()
+                        .await?;
+                    (SessionId::new(id.as_str()), loaded.modes)
+                }
+                Some(_) => {
+                    let _ = ev_main.send(AcpEvent::Error(
+                        "This agent cannot load stored sessions; starting a new one.".into(),
+                    ));
+                    let session = cx
+                        .send_request(NewSessionRequest::new(cwd))
+                        .block_task()
+                        .await?;
+                    (session.session_id, session.modes)
+                }
+                None => {
+                    let session = cx
+                        .send_request(NewSessionRequest::new(cwd))
+                        .block_task()
+                        .await?;
+                    (session.session_id, session.modes)
+                }
+            };
             let _ = ev_main.send(AcpEvent::Ready { agent: name });
-            if let Some(m) = session.modes {
+            if let Some(m) = session_modes {
                 let _ = ev_main.send(AcpEvent::Modes {
                     current: m.current_mode_id.0.to_string(),
                     available: m
@@ -822,7 +896,12 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/fake-acp-agent.py");
 
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let handle = start(&format!("python3 {}", script.display()), ws.clone(), tx);
+        let handle = start(
+            &format!("python3 {}", script.display()),
+            ws.clone(),
+            tx,
+            None,
+        );
         assert!(handle.prompt("add a line".into()));
 
         let mut saw_text = false;
@@ -960,6 +1039,37 @@ mod tests {
             }
         }
         assert_eq!(mode_changed.as_deref(), Some("accept"));
+
+        // Resume (a second agent): the fake agent lists one stored session
+        // and replays it before answering the load.
+        let (tx2, mut rx2) = mpsc::unbounded_channel();
+        let _handle2 = start(
+            &format!("python3 {}", script.display()),
+            ws.clone(),
+            tx2,
+            Some("sess_old".into()),
+        );
+        let mut listed = None;
+        let mut replayed_user = None;
+        let mut ready = false;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !(ready && listed.is_some() && replayed_user.is_some())
+            && std::time::Instant::now() < deadline
+        {
+            match rx2.try_recv() {
+                Ok(AcpEvent::Sessions(list)) => listed = Some(list),
+                Ok(AcpEvent::UserText(t)) => replayed_user = Some(t),
+                Ok(AcpEvent::Ready { .. }) => ready = true,
+                Ok(AcpEvent::Error(e)) => panic!("agent error: {e}"),
+                Ok(_) => {}
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        }
+        let listed = listed.expect("session list");
+        assert_eq!(listed[0].0, "sess_old");
+        assert_eq!(listed[0].1, "Earlier fake chat");
+        assert_eq!(replayed_user.as_deref(), Some("earlier question"));
+        assert!(ready);
         let after = std::fs::read_to_string(ws.join("notes.md")).unwrap();
         assert!(after.contains("fake ACP agent"), "{after}");
         assert!(

@@ -181,9 +181,22 @@ def main():
             CLIENT_HAS_TERMINAL = bool(params.get("clientCapabilities", {}).get("terminal"))
             respond(req_id, {
                 "protocolVersion": 1,
-                "agentCapabilities": {"loadSession": False},
+                "agentCapabilities": {"loadSession": True},
                 "agentInfo": {"name": "fake-acp-agent", "version": "0.1"},
             })
+        elif method == "session/list":
+            # One stored session, like a folder you used Claude Code in.
+            respond(req_id, {"sessions": [{
+                "sessionId": "sess_old", "cwd": params.get("cwd", "."),
+                "title": "Earlier fake chat", "updatedAt": "2026-11-01T10:00:00Z"}]})
+        elif method == "session/load":
+            # Replay the stored history as notifications, then answer.
+            sid = params["sessionId"]
+            SESSION_CWD[sid] = params.get("cwd", ".")
+            chunk(sid, "earlier question", kind="user_message_chunk")
+            chunk(sid, "earlier answer", kind="agent_message_chunk")
+            respond(req_id, {"modes": {"currentModeId": "ask", "availableModes": [
+                {"id": "ask", "name": "Ask first"}, {"id": "accept", "name": "Accept edits"}]}})
         elif method == "session/new":
             sid = f"sess_{int(time.time())}"
             SESSION_CWD[sid] = params.get("cwd", ".")

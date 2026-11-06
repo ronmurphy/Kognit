@@ -7,9 +7,26 @@ Because a commit's hash is only known after it is made, the newest entry says
 
 To find the commit for a feature by words instead: `git log --oneline --grep="search_files"`.
 
+## 2026-11-07
+
+### Resume Claude Code sessions from the History menu - commit: pending
+- The History menu lists Claude Code's own sessions for the open folder
+  (the `claude` CLI and the VS Code extension share one store under
+  `~/.claude/projects/`). From the agent via ACP `session/list` when it is
+  connected, else read from disk by `claude_sessions.rs`, which also
+  reduces a transcript to turns for display.
+- With the ACP backend, picking one starts the agent with `session/load`:
+  the history replays into the chat (user turns included, a new
+  `AcpEvent::UserText`) and the agent continues with full context. With
+  the API backend the transcript is shown and the next message carries a
+  recap. The fake agent lists and loads a session, covered by the
+  round-trip test.
+- Files: `crates/kognit-app/src/{claude_sessions,acp,chat,app,workspace,main}.rs`,
+  `tools/fake-acp-agent.py`.
+
 ## 2026-11-06
 
-### UI overhaul phase 3d: code colours from the theme, quiet by default - commit: pending
+### UI overhaul phase 3d: code colours from the theme, quiet by default - commits 929fd59, c79c24c
 - Code is highlighted from the palette, so every theme colours code in
   its own colours, in the editor, the chat's code blocks and the Markdown
   preview. Two flavours in View ▸ Theme ▸ Code: **Quiet** (default:

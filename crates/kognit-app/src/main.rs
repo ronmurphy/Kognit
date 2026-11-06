@@ -6,6 +6,7 @@ mod acp;
 mod app;
 mod chat;
 mod chats;
+mod claude_sessions;
 mod code_theme;
 mod config;
 mod doc_tools;

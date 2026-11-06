@@ -38,6 +38,13 @@ layer can be understood on its own.
   one to continue it. API chats come back with their full history, so
   Claude remembers everything. An ACP agent starts fresh, so the next
   message carries a recap of the transcript.
+- Pick up where Claude Code left off. Sessions you had with the `claude`
+  CLI or the VS Code extension in this folder appear in **History** too
+  (they live under `~/.claude/projects/`). With the ACP backend, picking
+  one loads it into Claude Code: the transcript replays into the chat and
+  the agent continues with its full context, like `claude --resume`. With
+  the API backend the transcript is shown and your next message carries a
+  recap, since the API model has different tools.
 - Debug logging for whatever you are building: ask Claude to run your
   program with a log name and it saves the complete output, a timestamp on
   every line, under `.kognit/logs/`, even if the program hangs and has to be

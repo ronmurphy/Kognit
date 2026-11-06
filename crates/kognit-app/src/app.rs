@@ -1969,6 +1969,8 @@ impl eframe::App for KognitApp {
         );
         self.chat
             .set_store_dir(crate::chats::store_dir(self.files.root()));
+        self.chat
+            .set_workspace(self.files.root().map(PathBuf::from));
         let actions = self.chat.poll_events();
         if let Some(active) = actions.active {
             self.apply_fs_events(&actions.fs_events);
