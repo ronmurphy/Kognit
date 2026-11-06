@@ -46,6 +46,7 @@ pub struct KognitApp {
     quit_confirmed: bool,
     /// Last logged border diagnostic, so each change is logged once.
     resize_debug: String,
+    palette: crate::palette::CommandPalette,
     /// The change currently on screen for Accept/Reject, which document it
     /// is for, and whether it is already applied (ACP) or a proposal (API).
     review: Option<(DocKey, DiffReview, bool)>,
@@ -105,6 +106,7 @@ impl KognitApp {
             pending_quit: false,
             quit_confirmed: false,
             resize_debug: String::new(),
+            palette: crate::palette::CommandPalette::default(),
             review: None,
             acp_changes: Vec::new(),
             terminal: TerminalPanel::default(),
@@ -458,15 +460,32 @@ impl KognitApp {
                     egui::pos2(buttons_left - 12.0, rect.bottom()),
                 );
                 if gap.width() > 40.0 {
-                    // Not selectable: a selectable label grabs the drag for
-                    // text selection (and shows an I-beam), which stole the
-                    // window drag from the middle of the bar.
-                    ui.put(
-                        gap,
-                        egui::Label::new(egui::RichText::new(title).color(p.muted))
-                            .truncate()
-                            .selectable(false),
+                    // The title doubles as the way into the command palette:
+                    // a quiet box (like a search field) that opens it on click.
+                    // Not a selectable label: that grabbed the window drag.
+                    let box_w = gap.width().min(420.0);
+                    let box_rect =
+                        egui::Rect::from_center_size(gap.center(), egui::vec2(box_w, 24.0));
+                    let resp = ui.interact(
+                        box_rect,
+                        egui::Id::unique("kognit_title_box"),
+                        egui::Sense::click(),
                     );
+                    let fill = if resp.hovered() { p.hover } else { p.base };
+                    ui.painter().rect_filled(box_rect, 4.0, fill);
+                    ui.painter().text(
+                        box_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        title,
+                        egui::TextStyle::Body.resolve(ui.style()),
+                        p.muted,
+                    );
+                    if resp
+                        .on_hover_text("Go to file (Ctrl+P), run a command (Ctrl+Shift+P)")
+                        .clicked()
+                    {
+                        self.palette.open_files();
+                    }
                 }
             });
     }
@@ -1552,6 +1571,14 @@ impl KognitApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        {
+            use egui::{Key, KeyboardShortcut as Ks, Modifiers as M};
+            if ctx.input_mut(|i| i.consume_shortcut(&Ks::new(M::COMMAND | M::SHIFT, Key::P))) {
+                self.palette.open_commands();
+            } else if ctx.input_mut(|i| i.consume_shortcut(&Ks::new(M::COMMAND, Key::P))) {
+                self.palette.open_files();
+            }
+        }
         let term = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Backtick);
         if ctx.input_mut(|i| i.consume_shortcut(&term)) {
             self.toggle_terminal(ctx);
@@ -1598,6 +1625,76 @@ impl KognitApp {
             if ctx.input_mut(|i| i.consume_shortcut(&Ks::new(M::COMMAND, *key))) {
                 self.editor.set_active(n);
             }
+        }
+    }
+
+    /// Carry out a palette command. Each arm calls what the menu item for
+    /// the same action calls.
+    fn run_command(&mut self, cmd: crate::palette::CommandId, ctx: &egui::Context) {
+        use crate::palette::CommandId as C;
+        match cmd {
+            C::NewFile => self.editor.new_untitled(),
+            C::OpenFileDialog => {
+                if let Some(p) = rfd::FileDialog::new().pick_file() {
+                    self.request_open_file(p);
+                }
+            }
+            C::OpenFolderDialog => {
+                if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                    self.open_folder(p);
+                }
+            }
+            C::Save => {
+                if self.editor.doc.path().is_some() {
+                    self.editor.save();
+                } else {
+                    self.run_command(C::SaveAs, ctx);
+                }
+            }
+            C::SaveAs => {
+                if let Some(p) = rfd::FileDialog::new().save_file() {
+                    match self.editor.doc.save_as(p) {
+                        Ok(()) => {
+                            self.files.refresh();
+                            self.save_session();
+                        }
+                        Err(e) => self.status = format!("Save failed: {e}"),
+                    }
+                }
+            }
+            C::SaveAll => {
+                if let Err(e) = self.editor.save_all() {
+                    self.status = format!("Save failed: {e}");
+                }
+            }
+            C::CloseFile => {
+                let i = self.editor.active_index();
+                self.request_close_tab(i);
+            }
+            C::CloseOthers => {
+                let i = self.editor.active_index();
+                let n = self.editor.close_others(i);
+                self.status = format!("Closed {n} file(s)");
+                self.save_session();
+            }
+            C::CloseSaved => {
+                let n = self.editor.close_saved();
+                self.status = format!("Closed {n} saved file(s)");
+                self.save_session();
+            }
+            C::NextTab => self.editor.next(),
+            C::PrevTab => self.editor.prev(),
+            C::Find => self.editor.open_find(),
+            C::GoToLine => self.editor.open_goto(),
+            C::SelectAll => self.editor.select_all(ctx),
+            C::ToggleTerminal => self.toggle_terminal(ctx),
+            C::NewChat => self.chat.clear(),
+            C::RefreshFolder => self.files.refresh(),
+            C::Settings => self.show_settings = true,
+            C::ThemeDark => ctx.set_theme(egui::ThemePreference::Dark),
+            C::ThemeLight => ctx.set_theme(egui::ThemePreference::Light),
+            C::ThemeSystem => ctx.set_theme(egui::ThemePreference::System),
+            C::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
     }
 
@@ -1929,6 +2026,16 @@ impl eframe::App for KognitApp {
             self.settings_window(ctx);
         }
         self.unsaved_changes_dialog(ctx);
+        {
+            let p = crate::theme::palette(ctx);
+            let root = self.files.root().map(PathBuf::from);
+            if let Some(action) = self.palette.ui(ctx, &p, root.as_deref()) {
+                match action {
+                    crate::palette::Action::OpenFile(path) => self.request_open_file(path),
+                    crate::palette::Action::Run(cmd) => self.run_command(cmd, ctx),
+                }
+            }
+        }
         self.resize_edges(ui);
     }
 }

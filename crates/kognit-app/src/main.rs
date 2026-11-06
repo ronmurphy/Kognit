@@ -11,6 +11,7 @@ mod doc_tools;
 mod editor;
 mod file_tree;
 mod fonts;
+mod palette;
 mod review;
 mod shell;
 mod tabs;

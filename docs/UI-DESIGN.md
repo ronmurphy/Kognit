@@ -166,14 +166,21 @@ better with server-side decorations, and a frameless window has no shadow
 or rounded corners on KDE Wayland. Default is the custom bar, as in the
 mock-up.
 
-### Command palette (Ctrl+P, Ctrl+Shift+P)
+### Command palette (Ctrl+P, Ctrl+Shift+P) (done: `palette.rs`)
 
-One floating window with a text box: typing filters files in the workspace
-(fuzzy, from `walk_files`, capped); a leading `>` filters commands (Save,
-Save All, Close Tab, Toggle Terminal, New Chat, Settings, Go to Line,
-Find, Reload Folder, Switch Theme, ...). Up/Down/Enter/Esc. Commands are a
-`Vec<Command { name, shortcut, run }>` so the menus and the palette share
-one list, which also means every menu item becomes reachable by keyboard.
+One floating box under the title bar: typing filters files in the
+workspace (fuzzy, from `walk_files`, capped at 20k files); a leading `>`
+filters commands (New, Open, Save, Save All, Close, Close Others, Close
+Saved, Next/Previous File, Find, Go to Line, Select All, Toggle Terminal,
+New Chat, Refresh Folder, Settings, Theme, Quit). Up/Down/Enter/Esc, click
+outside closes. Clicking the window title in the title bar opens it. The
+fuzzy match is a small function here, no crate: characters in order,
+bonus for consecutive matches and word starts, slight preference for
+short names.
+
+Follow-up: the menus still carry their own click handlers; `run_command`
+is the single place a command happens, so the menus can be generated from
+`COMMANDS` later and the two lists cannot drift.
 
 ## 4. Bottom panel
 
