@@ -165,5 +165,5 @@ the same rules:
 - Theme: KDE colour scheme pick-up when running under Plasma (now easy:
   translate the scheme into a `theme.toml`). ~~Ready-made palettes as files
   under `assets/themes/` with a picker~~ done (Nord, Catppuccin, Gruvbox,
-  Tokyo Night in View ▸ Theme). More are a file each.
+  Tokyo Night, Rosé Pine in View ▸ Theme). More are a file each.
 - Nerd Font file-type icons in the tree.

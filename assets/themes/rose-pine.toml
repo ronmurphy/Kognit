@@ -1,0 +1,47 @@
+# Rosé Pine (https://rosepinetheme.com). Rosé Pine for dark, Dawn for light.
+# Roles follow the official palette: pine for keywords, gold for strings,
+# foam for types, rose for functions, iris for links and the accent. The
+# scheme has no green, so "ok" is foam, which is what its git diffs use.
+[dark]
+base = "#191724"
+surface = "#1f1d2e"
+raised = "#26233a"
+hover = "#403d52"
+active = "#524f67"
+border = "#403d52"
+accent = "#c4a7e7"
+text = "#e0def4"
+muted = "#908caa"
+ok = "#9ccfd8"
+warn = "#f6c177"
+err = "#eb6f92"
+
+[dark.syntax]
+keyword = "#31748f"
+string = "#f6c177"
+number = "#c4a7e7"
+type = "#9ccfd8"
+function = "#ebbcba"
+comment = "#908caa"
+
+[light]
+base = "#fffaf3"
+surface = "#faf4ed"
+raised = "#f2e9e1"
+hover = "#dfdad9"
+active = "#cecacd"
+border = "#dfdad9"
+accent = "#907aa9"
+text = "#575279"
+muted = "#797593"
+ok = "#56949f"
+warn = "#ea9d34"
+err = "#b4637a"
+
+[light.syntax]
+keyword = "#286983"
+string = "#ea9d34"
+number = "#907aa9"
+type = "#56949f"
+function = "#d7827e"
+comment = "#797593"

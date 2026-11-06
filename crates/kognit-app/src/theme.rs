@@ -303,6 +303,10 @@ pub const SHIPPED: &[(&str, &str)] = &[
         "Tokyo Night",
         include_str!("../../../assets/themes/tokyo-night.toml"),
     ),
+    (
+        "Rosé Pine",
+        include_str!("../../../assets/themes/rose-pine.toml"),
+    ),
 ];
 
 /// Which palette the user asked for (Settings `theme_palette`).

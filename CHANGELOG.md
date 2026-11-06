@@ -9,6 +9,14 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
+### Rosé Pine theme - commit: pending
+- A fifth shipped palette, `assets/themes/rose-pine.toml`: Rosé Pine for
+  dark, Rosé Pine Dawn for light, both with full-colour syntax tables in
+  the official roles (pine keywords, gold strings, foam types, rose
+  functions, iris links and accent). The scheme has no green, so `ok` is
+  foam, as in its own git diffs. Passes the contrast check on both sides.
+- Files: `assets/themes/rose-pine.toml`, `crates/kognit-app/src/theme.rs`.
+
 ### View ▸ Panels toggles, remembered window size, and more vanishing-panel guards - commit: pending
 - View ▸ Panels: Files (Ctrl+B), Chat (Ctrl+Shift+B) and the bottom Panel
   (Ctrl+`) each with a tick, plus Reset Layout, which forgets dragged
