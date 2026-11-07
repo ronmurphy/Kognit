@@ -102,7 +102,7 @@ pub type AcpWrite = (PathBuf, String, oneshot::Sender<Result<(), String>>);
 pub const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// What the agent needs to know about the editor when a prompt is sent.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct AgentContext {
     pub workspace_root: Option<PathBuf>,
     pub doc_path: DocKey,
@@ -118,6 +118,8 @@ pub struct AgentContext {
     pub instructions: Option<(String, String)>,
     /// Contents of .kognit/memory.md, if any.
     pub memory: Option<String>,
+    /// The inspector port (egui-mcp) is open this session.
+    pub inspection: bool,
     /// Where tools mirror command output (the terminal panel).
     pub output_log: Option<mpsc::UnboundedSender<String>>,
     /// The Tasks pane's registry, so commands the tools run are listed
@@ -262,6 +264,8 @@ pub struct ChatPanel {
     max_turns: usize,
     /// ACP tool-call id -> index into `entries`, so updates find their row.
     acp_tools: HashMap<String, usize>,
+    /// Tool-call ids of kind `execute`, whose updates the Tasks pane wants.
+    acp_execs: HashSet<String>,
     /// Sender that feeds ACP permission requests into `interact_rx`.
     acp_interact_tx: Option<kognit_ai::InteractSender>,
     /// Give the input box keyboard focus on the next frame.
@@ -326,6 +330,7 @@ impl ChatPanel {
             viewing: None,
             max_turns: 64,
             acp_tools: HashMap::new(),
+            acp_execs: HashSet::new(),
             acp_interact_tx: None,
             focus_input: false,
             visible: 300,
@@ -490,6 +495,15 @@ impl ChatPanel {
                     if running {
                         self.tool_started.insert(idx, Instant::now());
                     }
+                    if kind == "execute" {
+                        // The Tasks pane times the command from here.
+                        self.acp_execs.insert(id.clone());
+                        actions.acp_terminal.push(AcpEvent::AgentCommand {
+                            id: id.clone(),
+                            title: Some(title),
+                            status,
+                        });
+                    }
                     self.acp_tools.insert(id, idx);
                 }
                 AcpEvent::ToolUpdate {
@@ -498,6 +512,15 @@ impl ChatPanel {
                     title,
                     detail,
                 } => {
+                    if self.acp_execs.contains(&id) {
+                        if let Some(s) = &status {
+                            actions.acp_terminal.push(AcpEvent::AgentCommand {
+                                id: id.clone(),
+                                title: title.clone(),
+                                status: s.clone(),
+                            });
+                        }
+                    }
                     if let Some(&idx) = self.acp_tools.get(&id) {
                         let elapsed = self.tool_started.get(&idx).map(|t| t.elapsed());
                         if let Some(Entry::Tool {
@@ -560,7 +583,8 @@ impl ChatPanel {
                 | AcpEvent::TerminalRelease { .. }
                 | AcpEvent::TerminalText { .. }
                 | AcpEvent::TerminalExited { .. }
-                | AcpEvent::FilesMayChange(_)) => actions.acp_terminal.push(ev),
+                | AcpEvent::FilesMayChange(_)
+                | AcpEvent::AgentCommand { .. }) => actions.acp_terminal.push(ev),
                 AcpEvent::PromptDone { stop_reason } => {
                     self.flush_streaming();
                     if stop_reason != "endturn" {
@@ -706,7 +730,7 @@ impl ChatPanel {
         // carries the guide (the transcript shows only the user's words).
         let prompt = if self.acp.is_none() || self.acp_needs_preamble {
             self.acp_needs_preamble = false;
-            format!("{}{prompt}", acp_preamble())
+            format!("{}{prompt}", acp_preamble(agent))
         } else {
             prompt
         };
@@ -2133,10 +2157,36 @@ fn guide_section(name: &str) -> String {
 
 /// What an ACP agent is told at the top of its first prompt, since Kognit
 /// cannot give it a system prompt.
-fn acp_preamble() -> String {
+fn acp_preamble(agent: &AgentContext) -> String {
+    // Facts about this session, so the agent need not guess: an agent
+    // reading "memory is shown to you" wonders whether it was dropped when
+    // there is none, and "if you have the egui server" is a question only
+    // Kognit can half-answer (the port side).
+    let workspace = match &agent.workspace_root {
+        Some(r) => r.display().to_string(),
+        None => "none open".into(),
+    };
+    let memory = match &agent.memory {
+        Some(m) if !m.trim().is_empty() => format!("{} lines, below", m.lines().count()),
+        _ => "none yet".into(),
+    };
+    let inspector = if agent.inspection {
+        "open on 127.0.0.1:5719 (attach with the egui MCP server if you have it at user scope)"
+    } else {
+        "closed (Settings ▸ Inspection turns it on)"
+    };
+    let memory_text = match &agent.memory {
+        Some(m) if !m.trim().is_empty() => {
+            format!("\n\n## Project memory (.kognit/memory.md)\n\n{m}")
+        }
+        _ => String::new(),
+    };
     format!(
         "[Note from Kognit, the editor you are running in. Read once; the user's \
-         message follows.]\n\n{}\n\n{}\n\n---\n",
+         message follows.]\n\n{}\n\n{}\n\n## This session\n\n- Workspace: `{workspace}`\n\
+         - Project memory: {memory}\n- Kognit's inspector port: {inspector}\n\
+         - Build and test with the commands this project's own CLAUDE.md or KOGNIT.md \
+         names; `cargo` is right only for a Rust project.{memory_text}\n\n---\n",
         guide_section("common"),
         guide_section("acp")
     )
@@ -2547,11 +2597,24 @@ mod tests {
             "acp section is not the api tool list"
         );
         assert_eq!(guide_section("nope"), "");
-        let pre = acp_preamble();
+        let pre = acp_preamble(&AgentContext::default());
         assert!(
             pre.starts_with("[Note from Kognit") && pre.ends_with("---\n"),
             "{pre}"
         );
+        // The session block says what is and is not there.
+        assert!(pre.contains("## This session"), "{pre}");
+        assert!(pre.contains("Project memory: none yet"), "{pre}");
+        assert!(pre.contains("inspector port: closed"), "{pre}");
+        let with = AgentContext {
+            memory: Some("- 2026-11-07: use tabs\n".into()),
+            inspection: true,
+            ..Default::default()
+        };
+        let pre = acp_preamble(&with);
+        assert!(pre.contains("Project memory: 1 lines, below"), "{pre}");
+        assert!(pre.contains("use tabs"), "memory text is included");
+        assert!(pre.contains("inspector port: open"), "{pre}");
     }
 
     /// Feed a scripted sequence of events through `poll_events`, exactly as

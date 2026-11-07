@@ -226,10 +226,12 @@ impl ChangesPane {
                 for (ri, run) in self.runs.iter().enumerate().rev() {
                     let n = run.files.len();
                     let plural = if n == 1 { "" } else { "s" };
+                    let added: usize = run.files.iter().map(|f| f.added).sum();
+                    let removed: usize = run.files.iter().map(|f| f.removed).sum();
                     ui.add_space(if ri + 1 == self.runs.len() { 2.0 } else { 8.0 });
                     ui.label(
                         egui::RichText::new(format!(
-                            "{} · {} · {n} file{plural}",
+                            "{} · {} · {n} file{plural}, +{added} −{removed}",
                             run.when, run.by
                         ))
                         .small()
@@ -306,11 +308,27 @@ fn file_row(
                     .color(p.err),
             );
         }
-        ui.label(
-            egui::RichText::new(format!("L{}", f.first_line))
-                .small()
-                .color(p.muted),
-        );
+        // The line is a second way to open the file there.
+        if ui
+            .add(
+                egui::Label::new(
+                    egui::RichText::new(format!("L{}", f.first_line))
+                        .small()
+                        .color(p.accent),
+                )
+                .sense(egui::Sense::click())
+                .selectable(false),
+            )
+            .on_hover_text("Open at this line")
+            .clicked()
+        {
+            if let Some(path) = &f.path {
+                actions.push(Action::Open {
+                    path: path.clone(),
+                    line: f.first_line,
+                });
+            }
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // The diff can be shown again once the review is over, as long
             // as the file still holds what the agent left (the app checks).

@@ -146,6 +146,15 @@ pub enum AcpEvent {
     Error(String),
     /// Something worth a quiet line in the transcript (signing in, say).
     Note(String),
+    /// A command the agent runs in its own shell (an `execute` tool call),
+    /// as seen from its tool-call notifications: `status` is the ACP tool
+    /// status (`pending`, `in_progress`, `completed`, `failed`). Made by
+    /// the chat from `ToolCall`/`ToolUpdate`, for the Tasks pane.
+    AgentCommand {
+        id: String,
+        title: Option<String>,
+        status: String,
+    },
     /// The connection ended (agent exited or we closed it).
     Closed,
 }

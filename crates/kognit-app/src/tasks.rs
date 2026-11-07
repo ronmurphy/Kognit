@@ -62,6 +62,9 @@ pub enum State {
     Running,
     /// The process ended on its own. `None` means it was killed by a signal.
     Exited(Option<i32>),
+    /// It finished, and nobody told us the exit code (an agent's own shell
+    /// command whose tool call completed without terminal metadata).
+    Ended,
     TimedOut,
     /// Stopped from the Tasks pane (or its tab was closed).
     Stopped,
@@ -76,6 +79,7 @@ impl State {
             State::Running => "running".into(),
             State::Exited(Some(code)) => format!("exit {code}"),
             State::Exited(None) => "signal".into(),
+            State::Ended => "done".into(),
             State::TimedOut => "timed out".into(),
             State::Stopped => "stopped".into(),
             State::Failed(_) => "failed".into(),
@@ -225,6 +229,34 @@ impl Tasks {
         }
     }
 
+    /// Running tasks from one source, oldest first.
+    pub fn running_of(&self, source: Source) -> Vec<TaskId> {
+        self.lock()
+            .list
+            .iter()
+            .filter(|t| t.is_running() && t.source == source)
+            .map(|t| t.id)
+            .collect()
+    }
+
+    /// The command text of a task, if it exists.
+    pub fn command_of(&self, id: TaskId) -> Option<String> {
+        self.lock()
+            .list
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.command.clone())
+    }
+
+    /// Give a task a better name (the tool call's title arrived after it).
+    pub fn rename(&self, id: TaskId, command: &str) {
+        if let Some(t) = self.lock().list.iter_mut().find(|t| t.id == id) {
+            if !command.trim().is_empty() {
+                t.command = command.trim().to_owned();
+            }
+        }
+    }
+
     /// Record how a task ended. A second call for the same task is ignored,
     /// so a runner and the app's terminal sweep cannot disagree.
     pub fn finish(&self, id: TaskId, state: State) {
@@ -267,6 +299,29 @@ impl Tasks {
 
     pub fn clear_finished(&self) {
         self.lock().list.retain(|t| t.is_running());
+    }
+
+    /// Drop one task outright (a placeholder that a better row replaced).
+    pub fn remove(&self, id: TaskId) {
+        self.lock().list.retain(|t| t.id != id);
+    }
+
+    pub fn source_of(&self, id: TaskId) -> Option<Source> {
+        self.lock()
+            .list
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.source)
+    }
+
+    /// The newest running task from `source` that has printed nothing yet.
+    pub fn newest_silent(&self, source: Source) -> Option<TaskId> {
+        self.lock()
+            .list
+            .iter()
+            .rev()
+            .find(|t| t.is_running() && t.source == source && t.output.is_empty())
+            .map(|t| t.id)
     }
 
     /// Read the list without copying it. `f` runs under the lock, so keep
@@ -469,7 +524,7 @@ impl TasksView {
     fn task_row(&mut self, ui: &mut egui::Ui, p: &Palette, t: &Task, actions: &mut Vec<Action>) {
         let (glyph, colour) = match &t.state {
             State::Running => ("●", p.accent),
-            State::Exited(Some(0)) => ("✓", p.ok),
+            State::Exited(Some(0)) | State::Ended => ("✓", p.ok),
             State::Exited(_) | State::Failed(_) => ("✗", p.err),
             State::TimedOut | State::Stopped => ("■", p.warn),
         };

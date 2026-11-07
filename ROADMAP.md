@@ -189,6 +189,14 @@ the same rules:
     feeding the Problems tab, named in `.kognit/kognit.toml`.
   - A view of which rules and memory files the agent was given.
   - A little more line height in long chat replies with headings.
+- **Kognit's tools for ACP agents, the real route:** ACP's `session/new`
+  accepts a list of MCP servers for the agent to connect to. Kognit can
+  serve its own tools (run a command in Kognit's terminal with a log name
+  and a Tasks row, `get_diagnostics`, `read_log`, `get_selection`,
+  `screenshot`) as a small MCP server and pass it there, so Claude Code,
+  Gemini and the rest get the same help as the API backend, with no
+  per-agent configuration. First wish of the OFR agent's build 2.
+- Changes pane: brief highlight of the target line after a jump.
 - Connect an assistant, next steps: run the registry's binary
   distributions too (download the platform archive, verify its sha256,
   unpack under `~/.local/share/kognit/agents/`), which is what the

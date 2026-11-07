@@ -64,6 +64,9 @@ pub struct KognitApp {
     /// Agent-run command ids (terminal extension) seen so far, so each gets
     /// one header in the "Agent output" tab.
     acp_term_logs: std::collections::HashMap<String, crate::tasks::TaskId>,
+    /// Tasks for the agent's own shell commands, by tool-call id; started
+    /// when the tool call appears, so the clock covers the whole run.
+    acp_cmd_tasks: std::collections::HashMap<String, crate::tasks::TaskId>,
     /// Every command running under Kognit, for the Tasks pane. Cloned into
     /// the tools (API) and fed by the ACP terminal handlers.
     tasks: crate::tasks::Tasks,
@@ -143,6 +146,7 @@ impl KognitApp {
             terminal: TerminalPanel::default(),
             acp_terminals: std::collections::HashMap::new(),
             acp_term_logs: std::collections::HashMap::new(),
+            acp_cmd_tasks: std::collections::HashMap::new(),
             tasks: crate::tasks::Tasks::default(),
             tasks_view: crate::tasks::TasksView::default(),
             changes: crate::changes::ChangesPane::default(),
@@ -404,7 +408,43 @@ impl KognitApp {
             output_log: Some(self.output_log_tx.clone()),
             tasks: Some(self.tasks.clone()),
             problems: Some(self.problems_tx.clone()),
+            inspection: self.inspection_active,
         }
+    }
+
+    /// The Tasks row for output arriving under terminal id `id`. The
+    /// adapter's terminal ids are the tool-call ids in practice; failing
+    /// that, the newest running agent command without output yet takes it;
+    /// failing that, a row of its own.
+    fn task_for_terminal(&mut self, id: &str, title: Option<&str>) -> crate::tasks::TaskId {
+        if let Some(t) = self.acp_term_logs.get(id) {
+            return *t;
+        }
+        let linked: std::collections::HashSet<_> = self.acp_term_logs.values().copied().collect();
+        let task = self
+            .acp_cmd_tasks
+            .get(id)
+            .copied()
+            .or_else(|| {
+                self.tasks
+                    .running_of(crate::tasks::Source::AcpOwn)
+                    .into_iter()
+                    .rev()
+                    .find(|t| !linked.contains(t))
+            })
+            .unwrap_or_else(|| {
+                self.tasks.start(
+                    title.unwrap_or("agent command"),
+                    crate::tasks::Source::AcpOwn,
+                )
+            });
+        self.acp_term_logs.insert(id.to_owned(), task);
+        let name = self
+            .tasks
+            .command_of(task)
+            .unwrap_or_else(|| "agent command".into());
+        self.terminal.log_agent_output(&format!("$ {name}\n"));
+        task
     }
 
     /// Flip one boolean setting and save.
@@ -1737,6 +1777,18 @@ impl KognitApp {
                             .tasks
                             .start(&argv.join(" "), crate::tasks::Source::AcpTerminal);
                         self.tasks.link_terminal(task, uid);
+                        // The agent's `execute` tool call already made a row
+                        // for this command (timed from the call); this tab
+                        // is the real thing, so the placeholder goes and the
+                        // call's updates follow the tab's row instead.
+                        if let Some(own) = self.tasks.newest_silent(crate::tasks::Source::AcpOwn) {
+                            self.tasks.remove(own);
+                            for v in self.acp_cmd_tasks.values_mut() {
+                                if *v == own {
+                                    *v = task;
+                                }
+                            }
+                        }
                         self.acp_terminal_seq += 1;
                         let id = format!("kognit-term-{}", self.acp_terminal_seq);
                         self.acp_terminals.insert(id.clone(), uid);
@@ -1786,22 +1838,44 @@ impl KognitApp {
                 }
                 let _ = reply.send(Ok(()));
             }
+            AcpEvent::AgentCommand { id, title, status } => {
+                // The agent's own shell command, timed from the tool call
+                // itself. Output and the exit code arrive separately (if the
+                // adapter sends them); "completed" without them is "done".
+                let task = match self.acp_cmd_tasks.get(&id) {
+                    Some(t) => *t,
+                    None => {
+                        let t = self.tasks.start(
+                            title.as_deref().unwrap_or("agent command"),
+                            crate::tasks::Source::AcpOwn,
+                        );
+                        self.acp_cmd_tasks.insert(id.clone(), t);
+                        t
+                    }
+                };
+                // A row that became a Terminal tab keeps the tab's name and
+                // ends when its process does, not when the tool call says.
+                if self.tasks.source_of(task) != Some(crate::tasks::Source::AcpOwn) {
+                    return;
+                }
+                if let Some(t) = title {
+                    self.tasks.rename(task, &t);
+                }
+                match status.as_str() {
+                    "completed" => self.tasks.finish(task, crate::tasks::State::Ended),
+                    "failed" => self
+                        .tasks
+                        .finish(task, crate::tasks::State::Failed("failed".into())),
+                    _ => {}
+                }
+            }
             AcpEvent::TerminalText { id, title, data } => {
                 // A command the agent ran itself: mirror its output into the
                 // shared "Agent output" tab, with a header the first time this
                 // command id is seen. (Real PTYs the agent asks us to open get
                 // their own tabs; mirrors all go to one place.)
-                if !self.acp_term_logs.contains_key(&id) {
-                    let name = title.as_deref().unwrap_or("agent command");
-                    // Listed in the Tasks pane too, though it cannot be
-                    // stopped from there: the agent owns the process.
-                    let task = self.tasks.start(name, crate::tasks::Source::AcpOwn);
-                    self.acp_term_logs.insert(id.clone(), task);
-                    self.terminal.log_agent_output(&format!("$ {name}\n"));
-                }
-                if let Some(task) = self.acp_term_logs.get(&id) {
-                    self.tasks.feed(*task, data.as_bytes());
-                }
+                let task = self.task_for_terminal(&id, title.as_deref());
+                self.tasks.feed(task, data.as_bytes());
                 self.terminal.log_agent_output(&data);
                 self.settings.terminal_open = true;
             }

@@ -9,7 +9,26 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### Line numbers; links and Problems rows scroll to their line; Diff works with auto-apply on - commit: pending
+### From the OFR agent's build 2: honest Tasks rows for the agent's own commands, session facts in the note - commit: pending
+- The agent's own shell commands (Claude Code's Bash tool) showed as
+  "agent command", 0.0s, exit 0: the row started and ended with the one
+  output message that carried both. Each `execute` tool call now becomes
+  a row under its title when the call appears, timed to its completion;
+  output and an exit code attach when the adapter sends them, and a call
+  that completes without one reads "done", not "exit 0".
+- The Kognit note to an ACP agent ends with a "This session" block:
+  workspace, whether `.kognit/memory.md` exists (and its contents when it
+  does), whether the inspector port is open, and that build and test
+  commands come from the project's own CLAUDE.md, not Kognit's `cargo`
+  habits. The note also says the egui MCP server must be at user scope
+  to be seen outside the Kognit repo, and asks for specific command
+  titles.
+- Changes pane: a run's header totals its lines ("6 files, +425 −6") and
+  the L-number is a link too.
+- Files: `crates/kognit-app/src/{app,chat,acp,tasks,changes}.rs`,
+  `docs/AGENT-GUIDE.md`, `ROADMAP.md`.
+
+### Line numbers; links and Problems rows scroll to their line; Diff works with auto-apply on - commit: fbfb0f9
 - The editor paints line numbers in a gutter sized to the file.
 - A `path:line` link, a Problems row or the Changes pane put the caret on
   the line but the view did not move (egui scrolls only to a caret the
