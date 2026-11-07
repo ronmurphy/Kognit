@@ -180,3 +180,8 @@ is the client. What it does around you:
 - Keep chat replies short; the user reads them in a narrow panel beside the
   editor. The editor shows one file at a time; name files by workspace
   path.
+- If you have an `egui` MCP server configured and Kognit was started with
+  `EGUI_INSPECTION=1`, you can attach to the window yourself: read its
+  widget tree, take a screenshot, click and type. Use it to look at a
+  theme or layout you changed; do not use it to drive the chat you are
+  already in.

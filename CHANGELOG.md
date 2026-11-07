@@ -15,10 +15,15 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
   inspector protocol; the `egui-mcp` server (from the egui/Rerun team,
   `cargo install egui_mcp`) then lets Claude Code, Codex or any MCP client
   read Kognit's widget tree, click, type, scroll and take screenshots.
-  Off unless the variable is set; loopback only. This is also a proper
-  test harness: keyboard input never reached the window under the
+  Off unless the variable is set; loopback only. Verified end to end:
+  attach, widget tree with labels and ids, typing into the chat box,
+  clicking New chat, Ctrl+P, screenshots.
+- `tools/egui-mcp-drive.py`: the same from a terminal (`widgets`, `click`,
+  `type`, `key`, `shot`), a minimal MCP client over stdio. This is also a
+  proper test harness: keyboard input never reached the window under the
   headless display, the inspector types directly.
-- Files: `crates/kognit-app/Cargo.toml`.
+- Files: `crates/kognit-app/Cargo.toml`, `tools/egui-mcp-drive.py`,
+  `tools/agent-worktrees.sh`, `README.md`, `docs/AGENT-GUIDE.md`.
 
 ### The Editor tab comes forward when it is needed - commit: 717a86c
 - With the Editor stacked behind another pane (Brad's first layout put it

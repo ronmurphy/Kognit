@@ -249,6 +249,33 @@ ANTHROPIC_API_KEY=sk-ant-... cargo run -p kognit-ai --example ask -- "Say hi in 
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit and why.
 
+## Letting an agent drive Kognit (egui-mcp)
+
+Kognit compiles in egui's inspection plugin. Start it with the variable
+set and it listens on `127.0.0.1:5719` for an inspector:
+
+```bash
+EGUI_INSPECTION=1 kognit
+```
+
+The `egui-mcp` server from the egui/Rerun team turns that into MCP tools
+(widget tree, click, type, scroll, press keys, screenshot, resize), so
+Claude Code, Codex or any other MCP client can operate the window:
+
+```bash
+cargo install egui_mcp
+```
+
+```bash
+claude mcp add egui egui-mcp
+```
+
+Then tell the agent "attach to Kognit and look at the chat panel". The
+same server works from a terminal through `tools/egui-mcp-drive.py`
+(`widgets`, `click`, `type`, `key`, `shot`), which is how Kognit's own
+headless checks type into it. Inspection is off unless the variable is
+set, and binds to loopback only.
+
 ## Development
 
 What the assistant knows about Kognit comes from

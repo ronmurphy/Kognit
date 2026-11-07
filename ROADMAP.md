@@ -187,6 +187,9 @@ the same rules:
     feeding the Problems tab, named in `.kognit/kognit.toml`.
   - A view of which rules and memory files the agent was given.
   - A little more line height in long chat replies with headings.
+- UI tests through egui-mcp: a scripted run (open folder, send a prompt
+  to the fake server, read the transcript from the widget tree) in
+  `tools/`, so a layout change is checked without a person clicking.
 - Screenshot of one pane: `screenshot(region: "editor" | "chat" | "panel")`
   cropped to that pane's rect, cheaper and easier for the model to read than
   the whole window. And, behind a setting, other windows via the XDG

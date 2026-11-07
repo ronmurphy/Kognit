@@ -55,6 +55,9 @@ make)
     echo
     echo "Open each folder in its own Kognit (File > Open Folder), pick the backend,"
     echo "and give both the same prompt with the branch name filled in."
+    echo "If the task is visual, start Kognit with EGUI_INSPECTION=1 and let the"
+    echo "agents use the egui MCP server (tools/egui-mcp-drive.py --help) rather"
+    echo "than desktop automation."
     ;;
 status)
     git worktree list
