@@ -9,7 +9,24 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### Pictures in the chat are thumbnails; click to view full size - commit: pending
+### Connect an assistant: pick Claude or any ACP Registry agent in one window - commit: pending
+- File ▸ Connect an assistant… (opens by itself on a first start with
+  nothing configured; also from the chat's "no API key" label). Paste a
+  Claude key, or pick an agent from the ACP Registry, the curated list of
+  coding agents that speak the protocol (45 today: Claude Agent, Gemini
+  CLI, Google Antigravity, Codex, GitHub Copilot, Qwen Code, Kilo, …).
+  "Use" writes `npx -y <package> <args>` into the agent command, so it
+  works wherever Node.js does, Windows included; agents shipped only as
+  downloads get a Website button. A compiled-in snapshot covers offline
+  starts; the live index is fetched in the background and cached.
+- Signing in: an agent that answers "authentication required" is asked to
+  authenticate with the first method it advertised, with a note in the
+  chat, and the session is retried; that is how Gemini and Copilot log
+  you in through a browser. The fake agent has an `--auth` mode for it.
+- Files: `crates/kognit-app/src/{connect,acp,app,chat,config}.rs`,
+  `assets/acp-registry.json`, `tools/fake-acp-agent.py`.
+
+### Pictures in the chat are thumbnails; click to view full size - commit: 944a53c
 - Screenshots the tool took, pictures you attached and images a reply
   names are drawn as thumbnails (at most 280 by 160) instead of filling
   the transcript. Clicking one opens it in a floating viewer sized to the

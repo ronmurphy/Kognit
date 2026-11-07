@@ -189,6 +189,18 @@ the same rules:
     feeding the Problems tab, named in `.kognit/kognit.toml`.
   - A view of which rules and memory files the agent was given.
   - A little more line height in long chat replies with headings.
+- Connect an assistant, next steps: run the registry's binary
+  distributions too (download the platform archive, verify its sha256,
+  unpack under `~/.local/share/kognit/agents/`), which is what the
+  Windows build will want; pass an entry's `env` to the agent; show an
+  agent's sign-in methods as a choice instead of taking the first.
+- A free API-key provider (OpenAI-compatible HTTP: Groq, Gemini API,
+  OpenRouter, Ollama locally) as a second `Provider`, so a free or local
+  model can be picked in the same window.
+- Inspector gap: rows inside the Connect window's scroll area do not
+  appear in the accessibility tree (the rest of the window does), so an
+  agent cannot click "Use" by label; worth a look at how egui registers
+  widgets in a scroll area inside a Window.
 - A **Report pane**: a tile the assistant can fill with a table or a
   list (test results, a file inventory, a comparison) that is also
   readable back through the inspector's widget tree, so one agent can

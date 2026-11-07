@@ -84,6 +84,8 @@ pub struct HeaderAction {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub backend: Option<Backend>,
+    /// The user clicked "no API key": open Connect an assistant.
+    pub open_connect: bool,
 }
 
 /// A file read the ACP agent asked for (path, 1-based start line, line
@@ -569,6 +571,10 @@ impl ChatPanel {
                     self.pending_request = None;
                     actions.acp_turn_done = true;
                     self.autosave();
+                }
+                AcpEvent::Note(text) => {
+                    self.flush_streaming();
+                    self.entries.push(Entry::Info(text));
                 }
                 AcpEvent::Error(e) => {
                     self.flush_streaming();
@@ -1667,8 +1673,19 @@ impl ChatPanel {
                     action.backend = Some(backend);
                 }
             });
-            if provider.is_none() && header.backend == Backend::Api {
-                ui.colored_label(ui.visuals().warn_fg_color, "no API key");
+            if provider.is_none()
+                && header.backend == Backend::Api
+                && ui
+                    .add(
+                        egui::Label::new(
+                            egui::RichText::new("no API key").color(ui.visuals().warn_fg_color),
+                        )
+                        .sense(egui::Sense::click()),
+                    )
+                    .on_hover_text("Connect an assistant…")
+                    .clicked()
+            {
+                action.open_connect = true;
             }
             if wide {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

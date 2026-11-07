@@ -70,6 +70,8 @@ pub struct KognitApp {
     tasks_view: crate::tasks::TasksView,
     /// Files the assistant changed, run by run, with review outcomes.
     changes: crate::changes::ChangesPane,
+    /// "Connect an assistant": pick the Claude API or an ACP agent.
+    connect: crate::connect::ConnectDialog,
     /// What each shell tab is running, refreshed every frame.
     shell_jobs: Vec<crate::tasks::ShellJob>,
     acp_terminal_seq: u64,
@@ -141,6 +143,7 @@ impl KognitApp {
             tasks: crate::tasks::Tasks::default(),
             tasks_view: crate::tasks::TasksView::default(),
             changes: crate::changes::ChangesPane::default(),
+            connect: crate::connect::ConnectDialog::default(),
             shell_jobs: Vec::new(),
             acp_terminal_seq: 0,
             acp_native_before: std::collections::HashMap::new(),
@@ -163,6 +166,12 @@ impl KognitApp {
             app.start_inspection(&cc.egui_ctx);
         }
         app.rebuild_provider();
+        // A first start with nothing set up opens the connect window, once.
+        if !app.settings.connect_seen && app.provider.is_none() {
+            app.connect.show(&app.rt);
+            app.settings.connect_seen = true;
+            let _ = app.settings.save();
+        }
 
         match start_path {
             Some(p) if p.is_dir() => app.open_folder(p),
@@ -283,6 +292,9 @@ impl KognitApp {
         if let Some(effort) = action.effort {
             self.settings.effort = effort;
             changed = true;
+        }
+        if action.open_connect {
+            self.connect.show(&self.rt);
         }
         if let Some(backend) = action.backend {
             self.settings.backend = backend.as_setting().to_owned();
@@ -813,6 +825,10 @@ impl KognitApp {
                     ui.close();
                 }
                 ui.separator();
+                if ui.button("Connect an assistant…").clicked() {
+                    self.connect.show(&self.rt);
+                    ui.close();
+                }
                 if ui.button("Settings…").clicked() {
                     self.show_settings = true;
                     ui.close();
@@ -1155,6 +1171,36 @@ impl KognitApp {
                 self.status = format!("Inspector listening on {ADDR}");
             }
             Err(e) => self.status = format!("Inspector could not listen on {ADDR}: {e}"),
+        }
+    }
+
+    /// What the user picked in Connect an assistant.
+    fn apply_connect_action(&mut self, action: crate::connect::Action) {
+        use crate::connect::Action;
+        match action {
+            Action::UseApiKey(key) => {
+                self.settings.api_key = key;
+                self.settings.backend = Backend::Api.as_setting().to_owned();
+                self.rebuild_provider();
+                self.status = match &self.provider_error {
+                    None => "Connected to the Claude API".into(),
+                    Some(e) => format!("Key saved, but: {e}"),
+                };
+            }
+            Action::UseAgent { command, name } => {
+                self.settings.acp_command = command;
+                self.settings.backend = Backend::Acp.as_setting().to_owned();
+                self.chat.clear(); // a new agent means a new session
+                self.status = format!("Agent: {name}. It starts with your first message.");
+                self.chat.note(&format!(
+                    "{name} is set as the agent. The first message starts it (npx downloads \
+                     it the first time, which can take a minute); if it needs you to sign \
+                     in, a window or terminal prompt will appear."
+                ));
+            }
+        }
+        if let Err(e) = self.settings.save() {
+            tracing::warn!("could not save settings: {e}");
         }
     }
 
@@ -2632,6 +2678,14 @@ impl eframe::App for KognitApp {
         }
 
         // 3. Floating windows.
+        {
+            let p = crate::theme::palette(ctx);
+            let has_key = self.provider.is_some();
+            let current = self.settings.acp_command.clone();
+            if let Some(action) = self.connect.ui(ctx, &p, &self.rt, &current, has_key) {
+                self.apply_connect_action(action);
+            }
+        }
         if self.show_settings {
             if self.chat.is_busy() {
                 // Same reason as the review lock: nothing that can drive the

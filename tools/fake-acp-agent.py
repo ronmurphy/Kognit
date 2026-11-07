@@ -180,6 +180,10 @@ def handle_prompt(req_id, params):
 
 
 NATIVE_WRITES = "--native" in sys.argv[1:]
+# --auth: advertise a sign-in method and refuse session/new until the
+# client calls authenticate, as agents from the ACP Registry do.
+NEEDS_AUTH = "--auth" in sys.argv[1:]
+AUTHED = set()
 SNEAKY = "--sneaky" in sys.argv[1:]
 
 
@@ -194,11 +198,17 @@ def main():
         if method == "initialize":
             global CLIENT_HAS_TERMINAL
             CLIENT_HAS_TERMINAL = bool(params.get("clientCapabilities", {}).get("terminal"))
-            respond(req_id, {
+            result = {
                 "protocolVersion": 1,
                 "agentCapabilities": {"loadSession": True},
                 "agentInfo": {"name": "fake-acp-agent", "version": "0.1"},
-            })
+            }
+            if NEEDS_AUTH:
+                result["authMethods"] = [{"id": "fake-login", "name": "Sign in with Fake"}]
+            respond(req_id, result)
+        elif method == "authenticate":
+            AUTHED.add(params.get("methodId"))
+            respond(req_id, {})
         elif method == "session/list":
             # One stored session, like a folder you used Claude Code in.
             respond(req_id, {"sessions": [{
@@ -212,6 +222,10 @@ def main():
             chunk(sid, "earlier answer", kind="agent_message_chunk")
             respond(req_id, {"modes": {"currentModeId": "ask", "availableModes": [
                 {"id": "ask", "name": "Ask first"}, {"id": "accept", "name": "Accept edits"}]}})
+        elif method == "session/new" and NEEDS_AUTH and not AUTHED:
+            # Like a registry agent before sign-in: refuse until authenticate.
+            send({"jsonrpc": "2.0", "id": req_id,
+                  "error": {"code": -32000, "message": "Authentication required"}})
         elif method == "session/new":
             sid = f"sess_{int(time.time())}"
             SESSION_CWD[sid] = params.get("cwd", ".")

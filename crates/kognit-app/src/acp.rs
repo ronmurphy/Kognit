@@ -25,11 +25,11 @@ use std::str::FromStr;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ClientCapabilities, ContentBlock, CreateTerminalRequest,
-    CreateTerminalResponse, FileSystemCapabilities, ImageContent, InitializeRequest,
-    KillTerminalRequest, KillTerminalResponse, ListSessionsRequest, LoadSessionRequest,
-    NewSessionRequest, PermissionOptionKind, PromptRequest, ReadTextFileRequest,
-    ReadTextFileResponse, ReleaseTerminalRequest, ReleaseTerminalResponse,
+    AuthenticateRequest, CancelNotification, ClientCapabilities, ContentBlock,
+    CreateTerminalRequest, CreateTerminalResponse, FileSystemCapabilities, ImageContent,
+    InitializeRequest, KillTerminalRequest, KillTerminalResponse, ListSessionsRequest,
+    LoadSessionRequest, NewSessionRequest, PermissionOptionKind, PromptRequest,
+    ReadTextFileRequest, ReadTextFileResponse, ReleaseTerminalRequest, ReleaseTerminalResponse,
     RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     SelectedPermissionOutcome, SessionId, SessionModeId, SessionNotification, SessionUpdate,
     SetSessionModeRequest, TerminalExitStatus, TerminalOutputRequest, TerminalOutputResponse,
@@ -37,7 +37,7 @@ use agent_client_protocol::v1::schema::{
     WriteTextFileRequest, WriteTextFileResponse,
 };
 use agent_client_protocol::v1::ConnectionTo;
-use agent_client_protocol::{AcpAgent, Agent, Client};
+use agent_client_protocol::{AcpAgent, Agent, Client, ErrorCode};
 use kognit_ai::interact::{UserPrompt, UserReply, UserRequest};
 use tokio::sync::{mpsc, oneshot};
 
@@ -144,6 +144,8 @@ pub enum AcpEvent {
         stop_reason: String,
     },
     Error(String),
+    /// Something worth a quiet line in the transcript (signing in, say).
+    Note(String),
     /// The connection ended (agent exited or we closed it).
     Closed,
 }
@@ -321,6 +323,44 @@ pub fn start(
         prompts: prompt_tx,
         cancels: cancel_tx,
         modes: mode_tx,
+    }
+}
+
+/// `session/new`, signing in first if the agent asks. An agent from the
+/// ACP Registry answers "authentication required" (code -32000) until the
+/// client calls `authenticate` with one of the methods it advertised at
+/// initialize; the agent then runs its own sign-in (a browser window for
+/// Google or GitHub accounts, a stored key) and the session is retried.
+async fn new_session(
+    cx: &ConnectionTo<Agent>,
+    cwd: PathBuf,
+    auth_methods: &[agent_client_protocol::v1::schema::AuthMethod],
+    agent_name: &str,
+    events: &mpsc::UnboundedSender<AcpEvent>,
+) -> agent_client_protocol::Result<agent_client_protocol::v1::schema::NewSessionResponse> {
+    match cx
+        .send_request(NewSessionRequest::new(cwd.clone()))
+        .block_task()
+        .await
+    {
+        Ok(s) => Ok(s),
+        Err(e) if e.code == ErrorCode::AUTH_REQUIRED => {
+            let Some(method) = auth_methods.first() else {
+                return Err(e);
+            };
+            let _ = events.send(AcpEvent::Note(format!(
+                "{agent_name} needs you to sign in ({}). Follow the window or terminal it \
+                 opens; Kognit continues when it is done.",
+                method.name()
+            )));
+            cx.send_request(AuthenticateRequest::new(method.id().clone()))
+                .block_task()
+                .await?;
+            cx.send_request(NewSessionRequest::new(cwd))
+                .block_task()
+                .await
+        }
+        Err(e) => Err(e),
     }
 }
 
@@ -744,6 +784,7 @@ async fn run(
                 .map(|i| i.name)
                 .unwrap_or_else(|| "agent".into());
             let can_load = init.agent_capabilities.load_session;
+            let auth_methods = init.auth_methods.clone();
             // Whether `session/prompt` may carry image blocks. Claude Code
             // says yes; an agent that says no gets the file path instead.
             let takes_images = init.agent_capabilities.prompt_capabilities.image;
@@ -792,17 +833,11 @@ async fn run(
                     let _ = ev_main.send(AcpEvent::Error(
                         "This agent cannot load stored sessions; starting a new one.".into(),
                     ));
-                    let session = cx
-                        .send_request(NewSessionRequest::new(cwd))
-                        .block_task()
-                        .await?;
+                    let session = new_session(&cx, cwd, &auth_methods, &name, &ev_main).await?;
                     (session.session_id, session.modes)
                 }
                 None => {
-                    let session = cx
-                        .send_request(NewSessionRequest::new(cwd))
-                        .block_task()
-                        .await?;
+                    let session = new_session(&cx, cwd, &auth_methods, &name, &ev_main).await?;
                     (session.session_id, session.modes)
                 }
             };

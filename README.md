@@ -265,6 +265,25 @@ ANTHROPIC_API_KEY=sk-ant-... cargo run -p kognit-ai --example ask -- "Say hi in 
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit and why.
 
+## Choosing an assistant
+
+**File ▸ Connect an assistant…** (it opens by itself on a first start with
+nothing configured) is the one place to pick what Kognit talks to:
+
+- **Claude through the API**: paste a key. Paid per use.
+- **Any agent from the ACP Registry**, the curated list of coding agents
+  that speak the Agent Client Protocol: Claude Agent (your Claude Code
+  login), Gemini CLI and Google Antigravity (a Google account), Codex,
+  GitHub Copilot, Qwen Code, Kilo and some forty more. Most run through
+  Node's `npx`, so one **Use** click sets them up on Linux, macOS or
+  Windows; the first message downloads the agent, which can take a
+  minute. Agents shipped only as downloads get a link to their site.
+
+Each agent signs you in its own way the first time; when it asks, Kognit
+tells it to and says so in the chat, and a browser window or terminal
+prompt appears. The list is refreshed from the registry when the window
+opens and cached; a built-in copy covers a first start offline.
+
 ## Letting an agent drive Kognit (egui-mcp)
 
 Kognit compiles in egui's inspection plugin. Tick **Settings ▸ Inspection**

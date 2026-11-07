@@ -11,6 +11,7 @@ mod chats;
 mod claude_sessions;
 mod code_theme;
 mod config;
+mod connect;
 mod doc_tools;
 mod editor;
 mod file_tree;

@@ -55,6 +55,10 @@ pub struct Settings {
     /// the "Code first" preset.
     #[serde(default)]
     pub layout_json: String,
+    /// The "Connect an assistant" window has been shown once (it opens by
+    /// itself on a first start with nothing configured).
+    #[serde(default)]
+    pub connect_seen: bool,
     /// Shell for new terminal tabs. Empty means `$SHELL`.
     pub terminal_shell: String,
     /// Last opened folder, reopened on launch.
@@ -120,6 +124,7 @@ impl Default for Settings {
             window_size: None,
             window_maximized: false,
             layout_json: String::new(),
+            connect_seen: false,
             terminal_shell: String::new(),
             last_workspace: None,
             open_files: Vec::new(),
