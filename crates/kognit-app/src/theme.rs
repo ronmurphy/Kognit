@@ -840,7 +840,7 @@ pub fn panel_frame(fill: Color32) -> egui::Frame {
 /// little more room on the left so text does not touch the pane edge.
 pub fn base_frame(p: &Palette) -> egui::Frame {
     egui::Frame::NONE.fill(p.base).inner_margin(Margin {
-        left: 24,
+        left: 10, // the editor paints its own line-number gutter after this
         right: 8,
         top: 8,
         bottom: 8,

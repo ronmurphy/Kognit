@@ -69,6 +69,10 @@ pub struct EditorPane {
     /// re-run syntect over an unchanged file (egui caches the final layout
     /// by job, so a cached job is all that is needed).
     hl_cache: Option<(u64, egui::text::LayoutJob)>,
+    /// A caret position to scroll into view on the next draw. egui only
+    /// scrolls to a caret the widget moved itself, so `goto_line` (a link,
+    /// a Problems row) asks for it here and the draw does it.
+    pending_scroll: Option<usize>,
     pub status: String,
     /// Cursor and selection as of the last frame.
     pub caret: Caret,
@@ -94,6 +98,7 @@ impl EditorPane {
             md_cache: CommonMarkCache::default(),
             md_theme_key: u64::MAX,
             hl_cache: None,
+            pending_scroll: None,
             status: String::new(),
             caret: Caret::default(),
             find: FindState::default(),
@@ -200,6 +205,7 @@ impl EditorPane {
             idx = self.doc.char_len();
         }
         self.set_selection(ctx, idx, idx);
+        self.pending_scroll = Some(idx);
     }
 
     /// Select the next (or previous) match of the find query, starting from
@@ -550,19 +556,71 @@ impl EditorPane {
             ui.fonts_mut(|f| f.layout_job(job))
         };
 
+        // The gutter: room for the line numbers, sized by the line count.
+        let font = egui::FontId::monospace(size);
+        let char_w = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
+        let line_count = self.text.split('\n').count().max(1);
+        let digits = line_count.to_string().len().max(2);
+        let gutter = (digits as f32 + 1.5) * char_w;
+        let muted = palette.muted;
+        let pending_scroll = self.pending_scroll.take();
+
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let response = ui.add_sized(
-                    ui.available_size(),
-                    egui::TextEdit::multiline(&mut self.text)
-                        .id(id)
-                        .code_editor()
-                        .frame(egui::Frame::NONE)
-                        .interactive(!read_only)
-                        .desired_width(f32::INFINITY)
-                        .layouter(&mut layouter),
-                );
+                let avail = ui.available_size();
+                let output = ui
+                    .horizontal_top(|ui| {
+                        ui.add_space(gutter);
+                        egui::TextEdit::multiline(&mut self.text)
+                            .id(id)
+                            .code_editor()
+                            .frame(egui::Frame::NONE)
+                            .interactive(!read_only)
+                            .desired_width(f32::INFINITY)
+                            .min_size(egui::vec2((avail.x - gutter).max(0.0), avail.y))
+                            .layouter(&mut layouter)
+                            .show(ui)
+                    })
+                    .inner;
+                let response = output.response.response.clone();
+
+                // Line numbers, right-aligned in the gutter, one per
+                // paragraph (a wrapped line keeps its number on its first
+                // row). Only the rows on screen are painted.
+                {
+                    let clip = ui.clip_rect();
+                    let painter = ui.painter();
+                    let x_right = output.galley_pos.x - char_w * 0.75;
+                    let mut line_no = 1usize;
+                    let mut starts_line = true;
+                    for row in &output.galley.rows {
+                        if starts_line {
+                            let y = output.galley_pos.y + row.pos.y;
+                            if y + row.rect().height() >= clip.top() && y <= clip.bottom() {
+                                painter.text(
+                                    egui::pos2(x_right, y),
+                                    egui::Align2::RIGHT_TOP,
+                                    line_no.to_string(),
+                                    font.clone(),
+                                    muted,
+                                );
+                            }
+                            line_no += 1;
+                        }
+                        starts_line = row.ends_with_newline;
+                    }
+                }
+                // Bring a requested caret into view (centred), now that the
+                // galley says where it is.
+                if let Some(idx) = pending_scroll {
+                    let rect = output
+                        .galley
+                        .pos_from_cursor(egui::text::CCursor::new(idx))
+                        .translate(output.galley_pos.to_vec2());
+                    ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                    ui.ctx().request_repaint();
+                }
 
                 if response.changed() {
                     self.doc.set_text(&self.text);

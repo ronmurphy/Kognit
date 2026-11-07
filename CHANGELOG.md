@@ -9,7 +9,18 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### Connect an assistant: pick Claude or any ACP Registry agent in one window - commit: pending
+### Line numbers; links and Problems rows scroll to their line; Diff works with auto-apply on - commit: pending
+- The editor paints line numbers in a gutter sized to the file.
+- A `path:line` link, a Problems row or the Changes pane put the caret on
+  the line but the view did not move (egui scrolls only to a caret the
+  text box moved itself); the editor now scrolls the requested line to
+  the middle on the next draw.
+- Diff in the Changes pane showed nothing when "Auto-apply edits" was on,
+  because every review auto-finished; a review the user asks for is shown
+  regardless of that setting. All three from Brad's OFR session notes.
+- Files: `crates/kognit-app/src/{editor,app,theme}.rs`.
+
+### Connect an assistant: pick Claude or any ACP Registry agent in one window - commit: 862da87
 - File ▸ Connect an assistant… (opens by itself on a first start with
   nothing configured; also from the chat's "no API key" label). Paste a
   Claude key, or pick an agent from the ACP Registry, the curated list of

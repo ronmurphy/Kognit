@@ -72,6 +72,9 @@ pub struct KognitApp {
     changes: crate::changes::ChangesPane,
     /// "Connect an assistant": pick the Claude API or an ACP agent.
     connect: crate::connect::ConnectDialog,
+    /// The next review is shown even with auto-apply on: the user asked
+    /// for it (Diff in the Changes pane).
+    force_review: bool,
     /// What each shell tab is running, refreshed every frame.
     shell_jobs: Vec<crate::tasks::ShellJob>,
     acp_terminal_seq: u64,
@@ -144,6 +147,7 @@ impl KognitApp {
             tasks_view: crate::tasks::TasksView::default(),
             changes: crate::changes::ChangesPane::default(),
             connect: crate::connect::ConnectDialog::default(),
+            force_review: false,
             shell_jobs: Vec::new(),
             acp_terminal_seq: 0,
             acp_native_before: std::collections::HashMap::new(),
@@ -1236,6 +1240,7 @@ impl KognitApp {
                 }
                 self.open_file(path);
                 self.review_queue.push_front(change);
+                self.force_review = true;
                 self.advance_review();
             }
             Action::Clear => self.changes.clear(),
@@ -2098,6 +2103,7 @@ impl KognitApp {
     /// nothing to review (so the caller moves on).
     fn start_review(&mut self, change: FileChange) -> bool {
         let applied = change.applied;
+        let forced = std::mem::take(&mut self.force_review);
         // For a proposal the editor must still hold `before`; for an applied
         // change (ACP wrote the file) it must hold `after`.
         let expected = if applied {
@@ -2140,7 +2146,7 @@ impl KognitApp {
         if applied {
             review.set_all(Decision::Accepted);
         }
-        if self.settings.review_edits {
+        if self.settings.review_edits || forced {
             self.chat.info(if applied {
                 format!(
                     "The agent made {n} change{plural} to {}. Reject any you want reverted.",
