@@ -5,6 +5,7 @@
 mod acp;
 mod app;
 mod bottom;
+mod changes;
 mod chat;
 mod chats;
 mod claude_sessions;

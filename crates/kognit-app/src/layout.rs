@@ -1,6 +1,6 @@
 //! Rearrangeable panes (UI overhaul phase 5).
 //!
-//! The window's parts (Files, Editor, Chat, Terminal, Tasks, Problems, Logs) are
+//! The window's parts (Files, Editor, Chat, Terminal, Tasks, Changes, Problems, Logs) are
 //! *panes* in an `egui_tiles` tree. Containers in the tree split the space
 //! horizontally or vertically or stack panes as tabs; the user drags a
 //! pane's tab to move it, drops it beside another pane to split, or onto
@@ -28,17 +28,19 @@ pub enum Pane {
     Chat,
     Terminal,
     Tasks,
+    Changes,
     Problems,
     Logs,
 }
 
 impl Pane {
-    pub const ALL: [Pane; 7] = [
+    pub const ALL: [Pane; 8] = [
         Pane::Files,
         Pane::Editor,
         Pane::Chat,
         Pane::Terminal,
         Pane::Tasks,
+        Pane::Changes,
         Pane::Problems,
         Pane::Logs,
     ];
@@ -46,7 +48,13 @@ impl Pane {
     /// The panes that started life as tabs of the bottom panel. They share
     /// one visibility switch (View ▸ Panel, Ctrl+`) and new ones join the
     /// group of an older saved layout.
-    pub const BOTTOM: [Pane; 4] = [Pane::Terminal, Pane::Tasks, Pane::Problems, Pane::Logs];
+    pub const BOTTOM: [Pane; 5] = [
+        Pane::Terminal,
+        Pane::Tasks,
+        Pane::Changes,
+        Pane::Problems,
+        Pane::Logs,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -55,6 +63,7 @@ impl Pane {
             Pane::Chat => "Chat",
             Pane::Terminal => "Terminal",
             Pane::Tasks => "Tasks",
+            Pane::Changes => "Changes",
             Pane::Problems => "Problems",
             Pane::Logs => "Logs",
         }

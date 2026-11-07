@@ -164,7 +164,9 @@ is the client. What it does around you:
   tabs), the chat beside it with each tool call folded to one line (title,
   status, how long it ran), the terminal with your commands' output
   mirrored, a Tasks pane listing every running command with its clock
-  and exit code, a Problems tab and a Logs tab. A picture file you name in a
+  and exit code, a Changes pane listing the files you touched each turn
+  with their line counts and what the user kept or reverted, a Problems
+  tab and a Logs tab. A picture file you name in a
   reply (`scratch/preview.png`) is drawn under the reply, so you can show
   rather than describe. Paths in replies are plain text, not links yet.
 - Your permission requests become approval cards. Which actions ask is set

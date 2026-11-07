@@ -68,6 +68,8 @@ pub struct KognitApp {
     /// the tools (API) and fed by the ACP terminal handlers.
     tasks: crate::tasks::Tasks,
     tasks_view: crate::tasks::TasksView,
+    /// Files the assistant changed, run by run, with review outcomes.
+    changes: crate::changes::ChangesPane,
     /// What each shell tab is running, refreshed every frame.
     shell_jobs: Vec<crate::tasks::ShellJob>,
     acp_terminal_seq: u64,
@@ -135,6 +137,7 @@ impl KognitApp {
             acp_term_logs: std::collections::HashMap::new(),
             tasks: crate::tasks::Tasks::default(),
             tasks_view: crate::tasks::TasksView::default(),
+            changes: crate::changes::ChangesPane::default(),
             shell_jobs: Vec::new(),
             acp_terminal_seq: 0,
             acp_native_before: std::collections::HashMap::new(),
@@ -1101,10 +1104,54 @@ impl KognitApp {
                         self.shell_jobs = jobs;
                         self.apply_task_actions(actions);
                     }
+                    Pane::Changes => {
+                        let ctx = ui.ctx().clone();
+                        for action in self.changes.ui(ui, p, root.as_deref()) {
+                            self.apply_change_action(action, &ctx);
+                        }
+                    }
                     Pane::Problems => *jump = self.bottom.problems_ui(ui, p, root.as_deref()),
                     Pane::Logs => self.bottom.logs_ui(ui, p, root.as_deref()),
                 }
             });
+    }
+
+    /// A click in the Changes pane.
+    fn apply_change_action(&mut self, action: crate::changes::Action, ctx: &egui::Context) {
+        use crate::changes::Action;
+        match action {
+            Action::Open { path, line } => {
+                self.open_file(path);
+                self.editor.goto_line(ctx, line);
+            }
+            Action::DiffAgain(change) => {
+                // Only meaningful while the file still holds what the agent
+                // left; after further edits the diff would not line up.
+                let Some(path) = change.path.clone() else {
+                    return;
+                };
+                let current = self
+                    .editor
+                    .with_path_mut(&path)
+                    .map(|pane| pane.doc.text().to_owned())
+                    .or_else(|| std::fs::read_to_string(&path).ok());
+                if current.as_deref() != Some(change.after.as_str()) {
+                    self.status = format!(
+                        "{} has changed since that review; nothing to show again",
+                        path.display()
+                    );
+                    return;
+                }
+                if self.review.is_some() {
+                    self.status = "Finish the current review first".into();
+                    return;
+                }
+                self.open_file(path);
+                self.review_queue.push_front(change);
+                self.advance_review();
+            }
+            Action::Clear => self.changes.clear(),
+        }
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -1878,6 +1925,13 @@ impl KognitApp {
             }
             return;
         }
+        // The Changes pane keeps the list; the review below walks it.
+        let by = match Backend::from_setting(&self.settings.backend) {
+            Backend::Acp => self.chat.acp_agent_name().unwrap_or("agent").to_owned(),
+            Backend::Api => self.settings.model.clone(),
+        };
+        self.changes.record_run(&by, &changes);
+        crate::layout::activate(&mut self.layout, crate::layout::Pane::Changes);
         // Review the document that is already on screen first.
         let current = self.current_doc_key();
         let (mut first, rest): (Vec<_>, Vec<_>) =
@@ -1903,6 +1957,8 @@ impl KognitApp {
                     self.review_queue.pop_front();
                     self.chat
                         .info("Skipped changes to the untitled buffer (it was replaced).");
+                    self.changes
+                        .note_skipped(&None, "the untitled buffer was replaced");
                     continue;
                 };
                 // With tabs this never asks: the current document keeps its
@@ -1949,10 +2005,13 @@ impl KognitApp {
                 "Edits to {} dropped: the file changed during the request.",
                 self.editor.doc.title()
             ));
+            self.changes
+                .note_skipped(&change.path, "the file changed during the request");
             return false;
         }
         let mut review = DiffReview::new(change.before, change.after);
         if review.is_empty() {
+            self.changes.note_skipped(&change.path, "no difference");
             return false;
         }
         let n = review.hunks.len();
@@ -1986,7 +2045,7 @@ impl KognitApp {
     /// Apply the accepted hunks (or none, on discard) as a single undo step,
     /// then move on to the next queued document.
     fn finish_review(&mut self, apply: bool) {
-        let Some((_, review, applied)) = self.review.take() else {
+        let Some((key, review, applied)) = self.review.take() else {
             return;
         };
         let accepted = if apply {
@@ -2020,6 +2079,7 @@ impl KognitApp {
         self.chat
             .info(format!("{title}: applied {accepted}, rejected {rejected}."));
         self.chat.note_review_outcome(accepted, rejected);
+        self.changes.note_outcome(&key, accepted, rejected);
         self.status = format!("{title}: applied {accepted} change(s), rejected {rejected}");
         self.advance_review();
     }

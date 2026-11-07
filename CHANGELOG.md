@@ -9,7 +9,18 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### A Tasks pane: every running command, with a clock and a Stop button - commit: pending
+### A Changes pane: the files the assistant touched, run by run - commit: pending
+- The second item on the OFR agent's list. After each turn the pane adds
+  a run (time, who, n files) with one row per file: outcome glyph, name,
+  `+added −removed`, the first changed line. Clicking a row opens the
+  file at that line. The outcome fills in as you review: kept all,
+  reverted all, a mix, or why a review was skipped. **Diff** shows the
+  change again as a keep-or-revert review while the file still holds what
+  the agent left. Ten runs are kept; Clear forgets them.
+- The pane joins the bottom group; a saved layout gains it in place.
+- Files: `crates/kognit-app/src/{changes,app,layout}.rs`, docs.
+
+### A Tasks pane: every running command, with a clock and a Stop button - commit: 51dc996
 - New pane (bottom group, next to Terminal) listing every command run under
   Kognit: the API assistant's tools (`run_command`, `run_tests`,
   `get_diagnostics`, git), an ACP agent's `terminal/create` commands, the

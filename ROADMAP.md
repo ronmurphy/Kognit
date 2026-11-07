@@ -180,9 +180,9 @@ the same rules:
     agent's and the user's shells', with elapsed time, exit code, a Stop
     button and the output of the clicked one; which also covers the
     "dropdown of the last N commands" wish).
-  - A **touched-this-turn list** beside the tree: each file the agent
-    changed, opening at the change with the diff highlighted, so a review
-    happens in the editor without the chat.
+  - ~~A **touched-this-turn list**~~ done: the Changes pane (files per
+    run with counts, first changed line, review outcome; click opens at
+    the change, Diff shows the review again).
   - Clickable `file:line` in replies, opening the editor there.
   - A per-project check command (e.g. `godot --headless --check-only`)
     feeding the Problems tab, named in `.kognit/kognit.toml`.
