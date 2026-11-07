@@ -185,6 +185,9 @@ its exit code. A running one has a Stop button (Ctrl+C for your shells);
 clicking a row shows its output. The status bar says "● 1 command running"
 whenever something is, and clicking that opens the pane.
 
+A `path:line` in a reply (`src/main.rs:42`) is a link when the file
+exists; click it and the editor opens there.
+
 **Changes** lists the files the assistant touched, run by run: each with
 its added and removed line counts, the line of the first change, and
 what you decided in the review (kept, reverted, a mix, or still waiting).

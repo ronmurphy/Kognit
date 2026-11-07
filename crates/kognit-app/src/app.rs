@@ -2503,6 +2503,10 @@ impl eframe::App for KognitApp {
         }
         self.resolve_acp_waiters();
         self.sync_terminal_tasks();
+        if let Some((path, line)) = actions.open_at {
+            self.open_file(path);
+            self.editor.goto_line(ctx, line);
+        }
         if actions.acp_turn_started {
             self.acp_git_before = self
                 .files

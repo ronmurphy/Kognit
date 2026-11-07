@@ -9,7 +9,14 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### Settings ▸ Inspection: open the inspector port without the environment variable - commit: pending
+### `path:line` in replies opens the editor there - commit: pending
+- A mention like `src/ui/trade_panel.gd:505` (or `:505:12`) in a reply
+  becomes a link when the file exists in the workspace; clicking it opens
+  the file at that line. Inline-code mentions keep their backticks;
+  fenced code blocks are left alone. Third item on the OFR agent's list.
+- Files: `crates/kognit-app/src/{chat,app}.rs`, `docs/AGENT-GUIDE.md`.
+
+### Settings ▸ Inspection: open the inspector port without the environment variable - commit: 8083b28
 - A checkbox that does what `EGUI_INSPECTION=1` does: listen on
   127.0.0.1:5719 for egui-mcp. Turning it on takes effect at once (no
   restart); turning it off applies at the next start, since the listener

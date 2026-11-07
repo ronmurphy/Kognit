@@ -170,6 +170,8 @@ pub struct ChatActions {
     /// ACP backend: file requests from the agent, to answer this frame.
     pub acp_reads: Vec<AcpRead>,
     pub acp_writes: Vec<AcpWrite>,
+    /// The user clicked a `path:line` link in a reply: open the editor there.
+    pub open_at: Option<(PathBuf, usize)>,
     /// ACP backend: a prompt just went to the agent; note the workspace
     /// state so edits made with any tool can be found afterwards.
     pub acp_turn_started: bool,
@@ -246,6 +248,12 @@ pub struct ChatPanel {
     acp_needs_preamble: bool,
     /// When each still-running tool row started, by entry index.
     tool_started: HashMap<usize, Instant>,
+    /// Per assistant entry: the reply with `path:line` mentions turned into
+    /// links, and what each link opens. Built once per entry, since it
+    /// checks the disk; cleared with the transcript.
+    linkified: HashMap<usize, Linkified>,
+    /// A link click waiting for the app to act on it.
+    pending_open: Option<(PathBuf, usize)>,
     /// API backend: model calls one request may take.
     max_turns: usize,
     /// ACP tool-call id -> index into `entries`, so updates find their row.
@@ -309,6 +317,8 @@ impl ChatPanel {
             acp_turn_started: false,
             acp_needs_preamble: false,
             tool_started: HashMap::new(),
+            linkified: HashMap::new(),
+            pending_open: None,
             max_turns: 64,
             acp_tools: HashMap::new(),
             acp_interact_tx: None,
@@ -872,6 +882,8 @@ impl ChatPanel {
 
     pub fn clear(&mut self) {
         self.visible = 300;
+        self.linkified.clear();
+        self.md_cache.link_hooks_clear();
         self.autosave();
         self.chat_id = None;
         self.chat_created = None;
@@ -1248,6 +1260,7 @@ impl ChatPanel {
     pub fn poll_events(&mut self) -> ChatActions {
         let mut actions = ChatActions {
             acp_turn_started: std::mem::take(&mut self.acp_turn_started),
+            open_at: self.pending_open.take(),
             ..Default::default()
         };
         // Temporarily take the receiver out of `self` so we can call other
@@ -1895,7 +1908,26 @@ impl ChatPanel {
                                 .id_salt(("thinking", i))
                                 .show(ui, |ui| ui.weak(thinking));
                             }
-                            themed_viewer().show(ui, &mut self.md_cache, text);
+                            // `path:line` mentions become links that open the
+                            // editor there. The link targets are registered as
+                            // commonmark "hooks" so a click reaches us instead
+                            // of the browser; hook state lasts one `show`.
+                            let root = self.workspace.clone();
+                            let linked = self
+                                .linkified
+                                .entry(i)
+                                .or_insert_with(|| linkify_paths(text, i, root.as_deref()));
+                            for (url, _, _) in &linked.targets {
+                                if self.md_cache.get_link_hook(url).is_none() {
+                                    self.md_cache.add_link_hook(url.clone());
+                                }
+                            }
+                            themed_viewer().show(ui, &mut self.md_cache, &linked.markdown);
+                            for (url, path, line) in &linked.targets {
+                                if self.md_cache.get_link_hook(url) == Some(true) {
+                                    self.pending_open = Some((path.clone(), *line));
+                                }
+                            }
                             // Pictures the reply names (a rendered preview,
                             // a probe screenshot) are shown under it, so
                             // the user need not open them by hand.
@@ -2075,6 +2107,91 @@ fn themed_viewer() -> CommonMarkViewer<'static> {
     CommonMarkViewer::new()
         .syntax_theme_dark(crate::code_theme::DARK_TM)
         .syntax_theme_light(crate::code_theme::LIGHT_TM)
+}
+
+/// A reply with its `path:line` mentions turned into Markdown links.
+pub(crate) struct Linkified {
+    pub markdown: String,
+    /// `(link url, file, 1-based line)` per link, in order of appearance.
+    pub targets: Vec<(String, PathBuf, usize)>,
+}
+
+/// Turn `src/main.rs:12` (and `:12:4`) mentions of files that exist into
+/// links, outside fenced code blocks. Inline-code mentions keep their
+/// backticks inside the link text. `entry` makes the urls unique per
+/// transcript entry, since the hooks are shared by the whole cache.
+pub(crate) fn linkify_paths(text: &str, entry: usize, root: Option<&Path>) -> Linkified {
+    use std::sync::OnceLock;
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    // A path-looking word with an extension, a colon, a line, optionally a
+    // column. `[^\s`...]` keeps punctuation and quotes out of the path.
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r"(?P<path>[A-Za-z0-9_~./\-]+\.[A-Za-z0-9]+):(?P<line>\d+)(?::\d+)?")
+            .expect("valid regex")
+    });
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut targets: Vec<(String, PathBuf, usize)> = Vec::new();
+    let mut in_fence = false;
+    for (li, line_text) in text.split_inclusive('\n').enumerate() {
+        if line_text.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            out.push_str(line_text);
+            continue;
+        }
+        if in_fence {
+            out.push_str(line_text);
+            continue;
+        }
+        let mut last = 0;
+        for m in re.find_iter(line_text) {
+            let caps = re.captures(m.as_str()).expect("matched");
+            let path_str = &caps["path"];
+            let line: usize = caps["line"].parse().unwrap_or(1);
+            let candidate = Path::new(path_str);
+            let resolved = if candidate.is_absolute() {
+                candidate.to_path_buf()
+            } else if let Some(root) = root {
+                root.join(candidate)
+            } else {
+                continue;
+            };
+            if !resolved.is_file() {
+                continue;
+            }
+            // Inline code around the match: `src/a.rs:12` -> [`src/a.rs:12`](url)
+            let before = &line_text[..m.start()];
+            let after = &line_text[m.end()..];
+            let ticked = before.ends_with('`') && after.starts_with('`');
+            // Already a link's text or url? Leave it alone.
+            if before.ends_with('[')
+                || before.ends_with('(')
+                || before.contains("](")
+                    && !before.ends_with(' ')
+                    && before
+                        .rfind("](")
+                        .is_some_and(|p| !before[p..].contains(')'))
+            {
+                continue;
+            }
+            let (start, end) = if ticked {
+                (m.start() - 1, m.end() + 1)
+            } else {
+                (m.start(), m.end())
+            };
+            let start = start.max(last);
+            out.push_str(&line_text[last..start]);
+            let url = format!("kognit://open/{entry}/{li}/{}", targets.len());
+            let label = &line_text[start..end];
+            out.push_str(&format!("[{label}]({url})"));
+            targets.push((url, resolved, line.max(1)));
+            last = end;
+        }
+        out.push_str(&line_text[last..]);
+    }
+    Linkified {
+        markdown: out,
+        targets,
+    }
 }
 
 /// Existing image files named in a reply, in order, at most four. A word
@@ -2527,6 +2644,37 @@ mod tests {
         history.push(Message::user_text("turn 3"));
         assert_eq!(prune_old_images(&mut history), 1);
         assert_eq!(prune_old_images(&mut Vec::new()), 0);
+    }
+
+    #[test]
+    fn path_line_mentions_of_real_files_become_links() {
+        let dir = std::env::temp_dir().join(format!("kognit-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/a.rs"), "x").unwrap();
+        let text = "See src/a.rs:12 and `src/a.rs:3:4`, not missing.rs:1.\n```\nsrc/a.rs:5\n```\n";
+        let l = linkify_paths(text, 7, Some(&dir));
+        assert_eq!(l.targets.len(), 2, "{}", l.markdown);
+        assert_eq!(l.targets[0].1, dir.join("src/a.rs"));
+        assert_eq!((l.targets[0].2, l.targets[1].2), (12, 3));
+        assert!(
+            l.markdown.contains("[src/a.rs:12](kognit://open/7/0/0)"),
+            "{}",
+            l.markdown
+        );
+        assert!(
+            l.markdown.contains("[`src/a.rs:3:4`](kognit://open/7/0/1)"),
+            "{}",
+            l.markdown
+        );
+        assert!(l.markdown.contains("not missing.rs:1."));
+        assert!(
+            l.markdown.contains("```\nsrc/a.rs:5\n```"),
+            "fenced code untouched"
+        );
+        // No workspace: relative paths cannot be checked, nothing is linked.
+        assert!(linkify_paths(text, 0, None).targets.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -168,7 +168,8 @@ is the client. What it does around you:
   with their line counts and what the user kept or reverted, a Problems
   tab and a Logs tab. A picture file you name in a
   reply (`scratch/preview.png`) is drawn under the reply, so you can show
-  rather than describe. Paths in replies are plain text, not links yet.
+  rather than describe. A `path:line` in a reply (`src/ui/panel.gd:505`)
+  becomes a link that opens the editor there, so point at code that way.
 - Your permission requests become approval cards. Which actions ask is set
   by your session mode, which the user switches from a Mode dropdown in the
   chat header (ask first, accept edits, plan, and so on).

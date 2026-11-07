@@ -183,7 +183,8 @@ the same rules:
   - ~~A **touched-this-turn list**~~ done: the Changes pane (files per
     run with counts, first changed line, review outcome; click opens at
     the change, Diff shows the review again).
-  - Clickable `file:line` in replies, opening the editor there.
+  - ~~Clickable `file:line` in replies~~ done: a `path:line` mention of
+    a real file is a link that opens the editor at that line.
   - A per-project check command (e.g. `godot --headless --check-only`)
     feeding the Problems tab, named in `.kognit/kognit.toml`.
   - A view of which rules and memory files the agent was given.
