@@ -315,6 +315,9 @@ impl KognitApp {
         // Canonical paths make "is this the same file?" a plain comparison.
         let path = std::fs::canonicalize(&path).unwrap_or(path);
         let existed = path.exists();
+        // The Editor may be a tab behind another pane; opening a file is a
+        // request to see it.
+        crate::layout::activate(&mut self.layout, crate::layout::Pane::Editor);
         match self.editor.open(&path) {
             Ok(true) => self.status = format!("Switched to {}", path.display()),
             Ok(false) if existed => self.status = format!("Opened {}", path.display()),
@@ -1850,6 +1853,8 @@ impl KognitApp {
                 )
             });
             self.review = Some((change.path, review, applied));
+            // The review lives in the Editor pane: bring it forward.
+            crate::layout::activate(&mut self.layout, crate::layout::Pane::Editor);
         } else {
             review.set_all(Decision::Accepted);
             self.review = Some((change.path, review, applied));
@@ -2045,6 +2050,7 @@ impl KognitApp {
     /// Show `path` as a preview tab (single click in the tree).
     fn open_preview_file(&mut self, path: PathBuf) {
         let path = std::fs::canonicalize(&path).unwrap_or(path);
+        crate::layout::activate(&mut self.layout, crate::layout::Pane::Editor);
         if let Err(e) = self.editor.open_preview(&path) {
             self.status = e;
         }

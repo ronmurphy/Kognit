@@ -9,7 +9,13 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### UI overhaul phase 5: rearrangeable panes with two presets - commit: pending
+### The Editor tab comes forward when it is needed - commit: pending
+- With the Editor stacked behind another pane (Brad's first layout put it
+  as a tab beside Chat), opening a file from the tree or the palette, or
+  a review starting, now brings the Editor tab to the front.
+- Files: `crates/kognit-app/src/app.rs`.
+
+### UI overhaul phase 5: rearrangeable panes with two presets - commit: 9b4c21c
 - Files, Editor, Chat, Terminal, Problems and Logs are now panes in an
   `egui_tiles` tree. Each has a tab bar that is its title and drag handle:
   drag to move, drop beside a pane to split, onto a tab bar to stack.
