@@ -5,6 +5,9 @@ without spending API credits or needing a network.
 
     python3 tools/fake-claude.py            # listens on http://127.0.0.1:8787
     python3 tools/fake-claude.py 9000       # other port
+    python3 tools/fake-claude.py 8787 --command "sleep 40; echo done"
+                                            # turn 2 runs this instead of
+                                            # `echo hello...` (Tasks pane tests)
 
 Then in Kognit: File > Settings > API base URL = http://127.0.0.1:8787
 (any non-empty API key works).
@@ -141,13 +144,19 @@ class Handler(BaseHTTPRequestHandler):
     def turn_edit_other(self):
         """Turn 2: run a command (needs the user's Allow), then edit the file we opened."""
         self.start_message()
-        self.tool_call(0, "toolu_fake_cmd", "run_command", {"command": "echo hello from fake claude; ls"})
+        self.tool_call(0, "toolu_fake_cmd", "run_command", {"command": COMMAND})
         self.tool_call(1, "toolu_fake4", "edit_document",
                        {"old_text": "//! Demo file for the editor.", "new_text": "//! Demo file for the editor (reviewed)."})
         self.end_turn("tool_use")
 
 
+COMMAND = "echo hello from fake claude; ls"
+
 if __name__ == "__main__":
+    if "--command" in sys.argv:
+        i = sys.argv.index("--command")
+        COMMAND = sys.argv[i + 1]
+        del sys.argv[i:i + 2]
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8787
     print(f"fake-claude listening on http://127.0.0.1:{port}  (Ctrl+C to stop)")
     ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()

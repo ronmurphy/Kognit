@@ -176,9 +176,10 @@ the same rules:
   (With the GUI running, the `screenshot` tool now covers the API side.)
 - From the first long agent session on a real project (OFR, Godot, 6000
   checks), the agent's own wish list, in its order:
-  - A **tasks panel**: every running command (the agent's and the user's)
-    with elapsed time, exit code and a stop button; the "Agent output"
-    tab keeps a dropdown of the last N commands, not only the last.
+  - ~~A **tasks panel**~~ done: the Tasks pane (every command, the
+    agent's and the user's shells', with elapsed time, exit code, a Stop
+    button and the output of the clicked one; which also covers the
+    "dropdown of the last N commands" wish).
   - A **touched-this-turn list** beside the tree: each file the agent
     changed, opening at the change with the diff highlighted, so a review
     happens in the editor without the chat.

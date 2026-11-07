@@ -2467,6 +2467,7 @@ dependencies = [
  "image",
  "kognit-ai",
  "kognit-core",
+ "libc",
  "portable-pty",
  "regex",
  "rfd",

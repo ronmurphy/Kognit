@@ -21,6 +21,7 @@ mod review;
 mod screenshot;
 mod shell;
 mod tabs;
+mod tasks;
 mod terminal;
 mod theme;
 mod workspace;

@@ -13,6 +13,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::io::AsyncReadExt;
+use tokio::sync::oneshot;
+
+use crate::tasks::{Source, State, TaskId, Tasks};
 
 /// Environment variables whose names contain any of these are not passed to
 /// child processes. Case-insensitive.
@@ -27,6 +30,8 @@ pub struct CommandResult {
     /// `None` if killed by a signal or by the timeout.
     pub exit_code: Option<i32>,
     pub timed_out: bool,
+    /// The user pressed Stop in the Tasks pane; `exit_code` is `None`.
+    pub stopped: bool,
     /// stdout and stderr interleaved, possibly truncated in the middle.
     pub output: String,
 }
@@ -34,23 +39,26 @@ pub struct CommandResult {
 impl CommandResult {
     /// A short status for humans and the model: "exit code 0", "timed out"...
     pub fn status(&self) -> String {
-        match (self.timed_out, self.exit_code) {
-            (true, _) => "timed out".to_owned(),
-            (false, Some(c)) => format!("exit code {c}"),
-            (false, None) => "killed by signal".to_owned(),
+        match (self.stopped, self.timed_out, self.exit_code) {
+            (true, _, _) => "stopped by the user".to_owned(),
+            (_, true, _) => "timed out".to_owned(),
+            (_, false, Some(c)) => format!("exit code {c}"),
+            (_, false, None) => "killed by signal".to_owned(),
         }
     }
 }
 
 /// Run `command` and return its output, cut in the middle if it is long.
 /// This is what most tools want: enough to read, never enough to flood the
-/// model's context.
+/// model's context. `tasks` is the Tasks pane's registry; pass `None` to
+/// run unwatched (tests do).
 pub async fn run_shell(
     root: &Path,
     command: &str,
     timeout: Duration,
+    tasks: Option<&Tasks>,
 ) -> Result<CommandResult, String> {
-    let mut result = run_shell_full(root, command, timeout).await?;
+    let mut result = run_shell_full(root, command, timeout, tasks).await?;
     result.output = truncate_middle(&result.output);
     Ok(result)
 }
@@ -61,18 +69,22 @@ pub async fn run_shell(
 ///
 /// Return values, since they are easy to mix up (this applies to `run_shell`
 /// too, which only adds the truncation):
-/// - `Ok` with `timed_out: false`: the command ran. A non-zero exit code is
-///   still `Ok`, so check `exit_code` to see whether it succeeded.
+/// - `Ok` with `timed_out: false` and `stopped: false`: the command ran. A
+///   non-zero exit code is still `Ok`, so check `exit_code` to see whether
+///   it succeeded.
 /// - `Ok` with `timed_out: true`: the command was killed at the timeout,
 ///   `exit_code` is `None`, and `output` holds whatever it printed before
 ///   that, ending with a "(killed after Ns)" line.
+/// - `Ok` with `stopped: true`: the user pressed Stop in the Tasks pane;
+///   otherwise like a timeout, ending with "(stopped by the user)".
 /// - `Err`: the command never ran (for example, `sh` could not be started).
 pub async fn run_shell_full(
     root: &Path,
     command: &str,
     timeout: Duration,
+    tasks: Option<&Tasks>,
 ) -> Result<CommandResult, String> {
-    run_shell_with(root, command, timeout, &[], None).await
+    run_shell_with(root, command, timeout, &[], None, tasks).await
 }
 
 /// The runner behind `run_shell` / `run_shell_full`, with two extras used by
@@ -81,13 +93,35 @@ pub async fn run_shell_full(
 /// as it arrives, prefixed with the seconds since the command started. The
 /// file is written during the run, so a program that hangs or is killed
 /// still leaves a complete log behind.
+///
+/// With `tasks`, the command is listed in the Tasks pane while it runs:
+/// its output streams there too, and the pane's Stop button kills it.
 pub async fn run_shell_with(
     root: &Path,
     command: &str,
     timeout: Duration,
     extra_env: &[(String, String)],
     log_file: Option<&Path>,
+    tasks: Option<&Tasks>,
 ) -> Result<CommandResult, String> {
+    // Register with the Tasks pane first, so even a command that fails to
+    // start leaves a row saying why.
+    let shown = extra_env
+        .iter()
+        .map(|(k, v)| format!("{k}={v} "))
+        .chain([command.to_owned()])
+        .collect::<String>();
+    let task = tasks.map(|t| (t.clone(), t.start(&shown, Source::Api)));
+    // Unwatched runs get a receiver that never fires. Its sender has to
+    // stay alive until the end of this function: dropping a sender
+    // completes the receiver at once (as an error), which would read as
+    // an instant Stop.
+    let (_idle_tx, idle_rx) = oneshot::channel::<()>();
+    let mut stop_rx = match &task {
+        Some((t, id)) => t.stop_signal(*id),
+        None => idle_rx,
+    };
+
     // `2>&1` inside the shell keeps stdout/stderr in their real order.
     let wrapped = format!("( {command} ) 2>&1");
     let mut cmd = tokio::process::Command::new("sh");
@@ -103,17 +137,30 @@ pub async fn run_shell_with(
         .envs(extra_env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         // If the future is dropped (timeout), kill the child too.
         .kill_on_drop(true);
+    // Its own process group, so Stop and the timeout can kill the whole
+    // family at once (see `kill_all`).
+    #[cfg(unix)]
+    cmd.process_group(0);
 
     let sink = match log_file {
-        Some(path) => Some(Arc::new(Mutex::new(LogSink::create(
-            path, command, root, extra_env,
-        )?))),
+        Some(path) => match LogSink::create(path, command, root, extra_env) {
+            Ok(s) => Some(Arc::new(Mutex::new(s))),
+            Err(e) => {
+                fail_task(&task, &e);
+                return Err(e);
+            }
+        },
         None => None,
     };
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("could not start `sh`: {e}"))?;
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let msg = format!("could not start `sh`: {e}");
+            fail_task(&task, &msg);
+            return Err(msg);
+        }
+    };
 
     // Read the output as it arrives into a shared buffer, instead of asking
     // for it all at once when the command ends. That way a command that is
@@ -122,18 +169,30 @@ pub async fn run_shell_with(
     let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
-    let reader = tokio::spawn(pump(stdout, Arc::clone(&buf), sink.clone()));
+    let reader = tokio::spawn(pump(stdout, Arc::clone(&buf), sink.clone(), task.clone()));
     // `2>&1` above merges stderr into stdout, so this pipe is normally
     // empty; it is drained anyway so the child can never block on it.
-    let err_reader = tokio::spawn(pump(stderr, Arc::clone(&buf), sink.clone()));
+    let err_reader = tokio::spawn(pump(stderr, Arc::clone(&buf), sink.clone(), task.clone()));
 
-    let status = tokio::time::timeout(timeout, child.wait()).await;
-    let (exit_code, timed_out) = match status {
-        Ok(Ok(status)) => (status.code(), false),
-        Ok(Err(e)) => return Err(format!("command failed to run: {e}")),
-        Err(_) => {
-            let _ = child.kill().await;
-            (None, true)
+    // Three things can end the wait: the child exits, the timeout passes,
+    // or the user presses Stop. `select!` runs whichever happens first and
+    // drops the others.
+    let (exit_code, timed_out, stopped) = tokio::select! {
+        status = child.wait() => match status {
+            Ok(status) => (status.code(), false, false),
+            Err(e) => {
+                let msg = format!("command failed to run: {e}");
+                fail_task(&task, &msg);
+                return Err(msg);
+            }
+        },
+        _ = tokio::time::sleep(timeout) => {
+            kill_all(&mut child).await;
+            (None, true, false)
+        }
+        _ = &mut stop_rx => {
+            kill_all(&mut child).await;
+            (None, false, true)
         }
     };
     // Give the readers a moment to drain what is left in the pipes. A short
@@ -145,29 +204,68 @@ pub async fn run_shell_with(
 
     let bytes = std::mem::take(&mut *buf.lock().expect("buffer lock"));
     let mut output = String::from_utf8_lossy(&bytes).into_owned();
-    if timed_out {
+    if timed_out || stopped {
         if !output.is_empty() && !output.ends_with('\n') {
             output.push('\n');
         }
-        output.push_str(&format!("(killed after {}s)", timeout.as_secs()));
+        if timed_out {
+            output.push_str(&format!("(killed after {}s)", timeout.as_secs()));
+        } else {
+            output.push_str("(stopped by the user)");
+        }
     }
     let result = CommandResult {
         exit_code,
         timed_out,
+        stopped,
         output,
     };
     if let Some(sink) = sink {
         sink.lock().expect("log lock").finish(&result.status());
     }
+    if let Some((t, id)) = &task {
+        let state = if stopped {
+            State::Stopped
+        } else if timed_out {
+            State::TimedOut
+        } else {
+            State::Exited(exit_code)
+        };
+        t.finish(*id, state);
+    }
     Ok(result)
 }
 
-/// Copy everything from `pipe` into `buf` (and the log, if any), chunk by
-/// chunk, until it closes.
+/// Kill the command and everything it started. `sh -c` runs the command
+/// in a subshell, so killing `sh` alone would leave `cargo`, `sleep` and
+/// friends running as orphans, still holding the output pipe open. The
+/// child was started in its own process group, so the group is the whole
+/// family: a negative pid tells `kill` to signal the group.
+async fn kill_all(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        // SAFETY: a plain syscall taking two integers; no memory is shared.
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGKILL);
+        }
+    }
+    let _ = child.kill().await;
+}
+
+/// Mark the task as never having run.
+fn fail_task(task: &Option<(Tasks, TaskId)>, why: &str) {
+    if let Some((t, id)) = task {
+        t.finish(*id, State::Failed(why.to_owned()));
+    }
+}
+
+/// Copy everything from `pipe` into `buf` (and the log and the Tasks pane,
+/// if any), chunk by chunk, until it closes.
 async fn pump<R: AsyncReadExt + Unpin>(
     mut pipe: R,
     buf: Arc<Mutex<Vec<u8>>>,
     sink: Option<Arc<Mutex<LogSink>>>,
+    task: Option<(Tasks, TaskId)>,
 ) {
     let mut chunk = [0u8; 8192];
     loop {
@@ -179,6 +277,9 @@ async fn pump<R: AsyncReadExt + Unpin>(
                     .extend_from_slice(&chunk[..n]);
                 if let Some(s) = &sink {
                     s.lock().expect("log lock").feed(&chunk[..n]);
+                }
+                if let Some((t, id)) = &task {
+                    t.feed(*id, &chunk[..n]);
                 }
             }
         }
@@ -1064,6 +1165,7 @@ Caused by:
         let mut r = CommandResult {
             exit_code: Some(101),
             timed_out: false,
+            stopped: false,
             output: String::new(),
         };
         assert_eq!(r.status(), "exit code 101");
@@ -1071,6 +1173,8 @@ Caused by:
         assert_eq!(r.status(), "killed by signal");
         r.timed_out = true;
         assert_eq!(r.status(), "timed out");
+        r.stopped = true;
+        assert_eq!(r.status(), "stopped by the user");
     }
 
     #[test]
@@ -1091,6 +1195,7 @@ Caused by:
             &root,
             "pwd; echo tok=$KOGNIT_TEST_SECRET_TOKEN; exit 3",
             Duration::from_secs(10),
+            None,
         )
         .await
         .unwrap();
@@ -1110,6 +1215,7 @@ Caused by:
             &std::env::temp_dir(),
             "echo started; echo oops >&2; sleep 5; echo never",
             Duration::from_millis(300),
+            None,
         )
         .await
         .unwrap();
@@ -1135,6 +1241,7 @@ Caused by:
             Duration::from_millis(400),
             &env,
             Some(&log),
+            None,
         )
         .await
         .unwrap();
@@ -1156,6 +1263,52 @@ Caused by:
     }
 
     #[tokio::test]
+    async fn stop_from_the_tasks_pane_kills_the_command() {
+        let tasks = Tasks::default();
+        let t2 = tasks.clone();
+        // Press Stop once the command has shown up as running.
+        tokio::spawn(async move {
+            loop {
+                let id = t2.with(|l| l.iter().find(|t| t.is_running()).map(|t| t.id));
+                if let Some(id) = id {
+                    // Give it a moment to print its first line.
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    assert_eq!(t2.stop(id), crate::tasks::Stop::Signalled);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        let started = std::time::Instant::now();
+        let r = run_shell(
+            &std::env::temp_dir(),
+            "echo going; sleep 5; echo never",
+            Duration::from_secs(10),
+            Some(&tasks),
+        )
+        .await
+        .unwrap();
+        assert!(r.stopped && !r.timed_out && r.exit_code.is_none(), "{r:?}");
+        // The whole process group died, so the pipe closed at once; had
+        // `sleep` survived as an orphan, the drain would have waited 2s.
+        assert!(
+            started.elapsed() < Duration::from_millis(1500),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(r.status(), "stopped by the user");
+        assert!(r.output.starts_with("going\n"), "{}", r.output);
+        assert!(r.output.ends_with("(stopped by the user)"));
+        assert!(!r.output.contains("never"));
+        tasks.with(|l| {
+            assert_eq!(l.len(), 1);
+            assert_eq!(l[0].state, crate::tasks::State::Stopped);
+            assert_eq!(l[0].command, "echo going; sleep 5; echo never");
+            assert_eq!(l[0].output, "going\n", "the pane saw the output too");
+        });
+    }
+
+    #[tokio::test]
     async fn does_not_wait_for_a_background_child_forever() {
         // The command exits at once but leaves a child holding the pipe.
         let start = std::time::Instant::now();
@@ -1163,6 +1316,7 @@ Caused by:
             &std::env::temp_dir(),
             "echo hi; sleep 30 >/dev/null 2>&1 & true",
             Duration::from_secs(10),
+            None,
         )
         .await
         .unwrap();

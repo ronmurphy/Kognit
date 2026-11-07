@@ -172,11 +172,18 @@ export ANTHROPIC_API_KEY=sk-ant-...
 cargo run --release -p kognit-app -- /path/to/a/folder
 ```
 
-The window is made of panes (Files, Editor, Chat, Terminal, Problems,
-Logs) you can rearrange: drag a pane by its tab, drop it beside another
-pane to split or onto a tab bar to stack. View ▸ Layout has two presets,
-**Code first** (editor in the middle) and **Agent first** (chat in the
-middle), and Reset. The arrangement is remembered.
+The window is made of panes (Files, Editor, Chat, Terminal, Tasks,
+Problems, Logs) you can rearrange: drag a pane by its tab, drop it beside
+another pane to split or onto a tab bar to stack. View ▸ Layout has two
+presets, **Code first** (editor in the middle) and **Agent first** (chat
+in the middle), and Reset. The arrangement is remembered.
+
+**Tasks** lists every command running under Kognit: the assistant's
+(`run_command`, tests, checks, git), an ACP agent's, and whatever your own
+shell tabs have in the foreground, each with a live clock and, once done,
+its exit code. A running one has a Stop button (Ctrl+C for your shells);
+clicking a row shows its output. The status bar says "● 1 command running"
+whenever something is, and clicking that opens the pane.
 
 To have Kognit in your application menu and taskbar with its icon (the
 Node K, see `assets/icons/`), install it for your user, no sudo:

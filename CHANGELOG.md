@@ -9,7 +9,32 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### Any MCP agent can drive Kognit: egui_inspection on by request - commit: pending
+### A Tasks pane: every running command, with a clock and a Stop button - commit: pending
+- New pane (bottom group, next to Terminal) listing every command run under
+  Kognit: the API assistant's tools (`run_command`, `run_tests`,
+  `get_diagnostics`, git), an ACP agent's `terminal/create` commands, the
+  commands an ACP agent runs in its own shell (mirrored, no Stop), and what
+  each of the user's shell tabs has in the foreground (read from the PTY's
+  process group and `/proc`). Each row: source, live elapsed time, state
+  (running, exit code, timed out, stopped). Click a row for its output
+  (streamed while it runs, with Copy); Stop kills a running one, Ctrl+C
+  interrupts a shell's job, Show jumps to the Terminal tab.
+- Stop and the timeout now kill the command's whole process group. Before,
+  killing `sh` left the real command running as an orphan.
+- The tool result of a stopped command ends with `[stopped by the user]`;
+  the agent guide tells the model not to rerun it unasked.
+- The status bar shows "● N commands running" (click to open the pane);
+  palette: Show Tasks. A layout saved before this pane existed keeps its
+  shape: the new pane joins the group holding the other bottom panes
+  instead of the layout being reset.
+- `tools/fake-claude.py --command "..."` picks the command its scripted
+  turn runs, for testing slow commands. First item of the OFR agent's wish
+  list.
+- Files: `crates/kognit-app/src/tasks.rs` (new), `shell.rs`, `terminal.rs`,
+  `layout.rs`, `app.rs`, `doc_tools.rs`, `chat.rs`, `palette.rs`,
+  `Cargo.toml` (libc), docs.
+
+### Any MCP agent can drive Kognit: egui_inspection on by request - commit: 05011a3, 04192db
 - eframe's `inspection` feature is compiled in. Start Kognit with
   `EGUI_INSPECTION=1` and it listens on `127.0.0.1:5719` for egui's
   inspector protocol; the `egui-mcp` server (from the egui/Rerun team,

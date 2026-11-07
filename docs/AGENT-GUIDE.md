@@ -106,7 +106,10 @@ disk first so the command sees them, and they stay reviewable):
 
 - `run_command(command, timeout_secs?, log_name?, log_level?)`: `sh -c` in
   the root. `log_name` saves the complete timestamped output to
-  `.kognit/logs/` and `log_level` sets `RUST_LOG` for that run.
+  `.kognit/logs/` and `log_level` sets `RUST_LOG` for that run. The user
+  watches it in a Tasks pane and can press Stop there; a result ending in
+  `[stopped by the user]` means exactly that, so do not run it again
+  unasked (ask what they would like instead).
 - `read_log(name?, filter?, last?, context?)`: tail or regex-search a saved
   log; no name lists the logs. No approval.
 - `get_diagnostics(package?)`: `cargo check` or `tsc`, parsed to
@@ -160,7 +163,8 @@ is the client. What it does around you:
 - What the user sees: a file tree, the editor (one file at a time, with
   tabs), the chat beside it with each tool call folded to one line (title,
   status, how long it ran), the terminal with your commands' output
-  mirrored, a Problems tab and a Logs tab. A picture file you name in a
+  mirrored, a Tasks pane listing every running command with its clock
+  and exit code, a Problems tab and a Logs tab. A picture file you name in a
   reply (`scratch/preview.png`) is drawn under the reply, so you can show
   rather than describe. Paths in replies are plain text, not links yet.
 - Your permission requests become approval cards. Which actions ask is set

@@ -24,6 +24,7 @@ use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 static NEXT_UID: AtomicU64 = AtomicU64::new(1);
 
@@ -57,6 +58,12 @@ pub struct TermSession {
     /// Signal name if the child was killed by one.
     pub exit_signal: Option<String>,
     size: (u16, u16),
+    /// True for the user's interactive shells (the + button), false for a
+    /// command an agent asked to run and for log-only tabs.
+    pub is_shell: bool,
+    /// The foreground job last seen in a shell tab: its process group,
+    /// command line and when it was first seen, so the Tasks pane can time it.
+    foreground: Option<(i32, String, Instant)>,
 }
 
 impl TermSession {
@@ -85,7 +92,9 @@ impl TermSession {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "shell".into());
-        Self::spawn(cmd_with_defaults(&mut cmd, cwd), title, ctx)
+        let mut session = Self::spawn(cmd_with_defaults(&mut cmd, cwd), title, ctx)?;
+        session.is_shell = true;
+        Ok(session)
     }
 
     /// Run one command (argv) in a PTY, e.g. for an agent. The environment is
@@ -126,6 +135,8 @@ impl TermSession {
             exit_code: None,
             exit_signal: None,
             size: (24, 80),
+            is_shell: false,
+            foreground: None,
         }
     }
 
@@ -202,6 +213,8 @@ impl TermSession {
             exit_code: None,
             exit_signal: None,
             size: (rows, cols),
+            is_shell: false,
+            foreground: None,
         })
     }
 
@@ -225,6 +238,42 @@ impl TermSession {
         if let Some(pty) = &mut self.pty {
             let _ = pty.child.kill();
         }
+    }
+
+    /// Ctrl+C: interrupt whatever the shell is running, as the key would.
+    pub fn interrupt(&mut self) {
+        self.write(b"\x03");
+    }
+
+    /// What a shell tab is running right now, and since when. `None` when
+    /// the shell itself has the terminal (idle), the tab is not a shell, or
+    /// the platform cannot say.
+    ///
+    /// How: the PTY knows its foreground process group (`tcgetpgrp`); when
+    /// that is not the shell's own pid, a command is running, and
+    /// `/proc/<pid>/cmdline` names it (Linux). The result is remembered
+    /// so the start time holds between frames.
+    pub fn foreground_job(&mut self) -> Option<(String, Instant)> {
+        let Some(pty) = &self.pty else {
+            return None;
+        };
+        if !self.is_shell || self.exit_code.is_some() {
+            return None;
+        }
+        let shell_pid = pty.child.process_id();
+        let pgid = match pty.master.process_group_leader() {
+            Some(pgid) if Some(pgid as u32) != shell_pid => pgid,
+            _ => {
+                self.foreground = None;
+                return None;
+            }
+        };
+        if !matches!(&self.foreground, Some((seen, _, _)) if *seen == pgid) {
+            self.foreground = Some((pgid, command_line_of(pgid), Instant::now()));
+        }
+        self.foreground
+            .as_ref()
+            .map(|(_, cmd, since)| (cmd.clone(), *since))
     }
 
     /// Send bytes to the process (keystrokes, pasted text).
@@ -639,6 +688,28 @@ fn ansi_color(i: u8, default: egui::Color32, _is_fg: bool) -> egui::Color32 {
     }
 }
 
+/// The command line of a process from `/proc` (Linux). Arguments are
+/// separated by NUL bytes there; shown with spaces. Falls back to the
+/// short name, then to the pid.
+fn command_line_of(pid: i32) -> String {
+    if let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) {
+        let line = String::from_utf8_lossy(&raw)
+            .split('\0')
+            .filter(|a| !a.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !line.is_empty() {
+            return line;
+        }
+    }
+    if let Ok(name) = std::fs::read_to_string(format!("/proc/{pid}/comm")) {
+        if !name.trim().is_empty() {
+            return name.trim().to_owned();
+        }
+    }
+    format!("pid {pid}")
+}
+
 /// The bottom panel: a row of tabs and the active session.
 #[derive(Default)]
 pub struct TerminalPanel {
@@ -671,6 +742,34 @@ impl TerminalPanel {
 
     pub fn session_mut(&mut self, uid: u64) -> Option<&mut TermSession> {
         self.sessions.iter_mut().find(|s| s.uid == uid)
+    }
+
+    /// Bring one tab forward. Returns false if it is gone.
+    pub fn show(&mut self, uid: u64) -> bool {
+        match self.sessions.iter().position(|s| s.uid == uid) {
+            Some(i) => {
+                self.active = i;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The user's shell tabs and what each is running, for the Tasks pane.
+    pub fn shell_jobs(&mut self) -> Vec<crate::tasks::ShellJob> {
+        self.sessions
+            .iter_mut()
+            .filter(|s| s.is_shell)
+            .map(|s| {
+                let job = s.foreground_job();
+                crate::tasks::ShellJob {
+                    uid: s.uid,
+                    shell: s.title.clone(),
+                    since: job.as_ref().map(|(_, t)| *t).unwrap_or_else(Instant::now),
+                    command: job.map(|(c, _)| c),
+                }
+            })
+            .collect()
     }
 
     /// Check every session for exit, even while the panel is hidden, so
@@ -763,6 +862,18 @@ impl TerminalPanel {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn command_line_of_reads_proc() {
+        // Our own process is the one line we can be sure of.
+        let me = super::command_line_of(std::process::id() as i32);
+        assert!(!me.is_empty() && !me.starts_with("pid "), "{me}");
+        // A pid nobody has: the fallback text.
+        assert_eq!(
+            super::command_line_of(i32::MAX - 1),
+            format!("pid {}", i32::MAX - 1)
+        );
+    }
+
     use super::*;
     use std::time::{Duration, Instant};
 

@@ -1,6 +1,6 @@
 //! Rearrangeable panes (UI overhaul phase 5).
 //!
-//! The window's parts (Files, Editor, Chat, Terminal, Problems, Logs) are
+//! The window's parts (Files, Editor, Chat, Terminal, Tasks, Problems, Logs) are
 //! *panes* in an `egui_tiles` tree. Containers in the tree split the space
 //! horizontally or vertically or stack panes as tabs; the user drags a
 //! pane's tab to move it, drops it beside another pane to split, or onto
@@ -27,19 +27,26 @@ pub enum Pane {
     Editor,
     Chat,
     Terminal,
+    Tasks,
     Problems,
     Logs,
 }
 
 impl Pane {
-    pub const ALL: [Pane; 6] = [
+    pub const ALL: [Pane; 7] = [
         Pane::Files,
         Pane::Editor,
         Pane::Chat,
         Pane::Terminal,
+        Pane::Tasks,
         Pane::Problems,
         Pane::Logs,
     ];
+
+    /// The panes that started life as tabs of the bottom panel. They share
+    /// one visibility switch (View ▸ Panel, Ctrl+`) and new ones join the
+    /// group of an older saved layout.
+    pub const BOTTOM: [Pane; 4] = [Pane::Terminal, Pane::Tasks, Pane::Problems, Pane::Logs];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -47,6 +54,7 @@ impl Pane {
             Pane::Editor => "Editor",
             Pane::Chat => "Chat",
             Pane::Terminal => "Terminal",
+            Pane::Tasks => "Tasks",
             Pane::Problems => "Problems",
             Pane::Logs => "Logs",
         }
@@ -83,11 +91,10 @@ pub fn preset(which: Preset) -> Tree<Pane> {
     let editor = tiles.insert_pane(Pane::Editor);
     let chat = tiles.insert_pane(Pane::Chat);
     let bottom = {
-        let kids = vec![
-            tiles.insert_pane(Pane::Terminal),
-            tiles.insert_pane(Pane::Problems),
-            tiles.insert_pane(Pane::Logs),
-        ];
+        let kids = Pane::BOTTOM
+            .iter()
+            .map(|&p| tiles.insert_pane(p))
+            .collect::<Vec<_>>();
         tiles.insert_tab_tile(kids)
     };
     let root =
@@ -119,16 +126,50 @@ pub fn preset(which: Preset) -> Tree<Pane> {
     Tree::new(egui::Id::unique(TREE_ID), root, tiles)
 }
 
-/// A saved tree, or the preset when there is none, it does not parse, or
-/// it predates a pane kind (then it would have no tile for it).
+/// A saved tree, or the preset when there is none or it does not parse.
+/// A saved tree from before a pane kind existed has no tile for it; the
+/// missing pane is added next to its bottom-panel siblings rather than
+/// throwing the user's arrangement away.
 pub fn load(saved: &str, fallback: Preset) -> Tree<Pane> {
-    if let Ok(tree) = serde_json::from_str::<Tree<Pane>>(saved) {
-        let complete = Pane::ALL.iter().all(|p| tree.tiles.find_pane(p).is_some());
-        if complete && tree.root().is_some() {
-            return tree;
+    if let Ok(mut tree) = serde_json::from_str::<Tree<Pane>>(saved) {
+        if tree.root().is_some() {
+            add_missing_panes(&mut tree);
+            let complete = Pane::ALL.iter().all(|p| tree.tiles.find_pane(p).is_some());
+            if complete {
+                return tree;
+            }
         }
     }
     preset(fallback)
+}
+
+/// Give every pane kind a tile. A new pane goes into the container that
+/// holds another bottom pane (the tab group, in the presets), else the
+/// root container. A tree with no containers at all is left alone, and
+/// `load` falls back to a preset.
+fn add_missing_panes(tree: &mut Tree<Pane>) {
+    for pane in Pane::ALL {
+        if tree.tiles.find_pane(&pane).is_some() {
+            continue;
+        }
+        // Where do its siblings live?
+        let home = Pane::BOTTOM
+            .iter()
+            .filter(|&&p| p != pane)
+            .filter_map(|p| tree.tiles.find_pane(p))
+            .find_map(|id| tree.tiles.parent_of(id))
+            .or_else(|| {
+                tree.root()
+                    .filter(|&r| tree.tiles.get_container(r).is_some())
+            });
+        let Some(home) = home else {
+            return;
+        };
+        let new = tree.tiles.insert_pane(pane);
+        if let Some(Tile::Container(c)) = tree.tiles.get_mut(home) {
+            c.add_child(new);
+        }
+    }
 }
 
 pub fn save(tree: &Tree<Pane>) -> String {
@@ -293,22 +334,34 @@ mod tests {
             assert_eq!(back.root(), tree.root());
             assert_eq!(back.tiles.len(), tree.tiles.len());
         }
-        // Garbage, or an old layout missing a pane, falls back.
+        // Garbage falls back to the preset.
         assert!(load("not json", Preset::CodeFirst).root().is_some());
+    }
+
+    #[test]
+    fn an_old_layout_gains_a_new_pane_without_losing_its_shape() {
+        // A layout saved before the Tasks pane existed: no tile for it.
         let mut old = preset(Preset::CodeFirst);
-        let logs = old.tiles.find_pane(&Pane::Logs).unwrap();
-        old.tiles.remove(logs);
+        let tasks = old.tiles.find_pane(&Pane::Tasks).unwrap();
+        old.tiles.remove(tasks);
+        let tiles_before = old.tiles.len();
+        let root_before = old.root();
         let json = save(&old);
-        assert!(load(&json, Preset::CodeFirst)
-            .tiles
-            .find_pane(&Pane::Logs)
-            .is_some());
+
+        let back = load(&json, Preset::AgentFirst);
+        let tasks = back.tiles.find_pane(&Pane::Tasks).expect("Tasks added");
+        // Same tree, one more tile, and it sits with the other bottom panes.
+        assert_eq!(back.root(), root_before);
+        assert_eq!(back.tiles.len(), tiles_before + 1);
+        let group = back.tiles.parent_of(tasks).unwrap();
+        let terminal = back.tiles.find_pane(&Pane::Terminal).unwrap();
+        assert_eq!(back.tiles.parent_of(terminal), Some(group));
     }
 
     #[test]
     fn hiding_the_bottom_panes_hides_their_group_and_showing_one_restores_it() {
         let mut tree = preset(Preset::CodeFirst);
-        for p in [Pane::Terminal, Pane::Problems, Pane::Logs] {
+        for p in Pane::BOTTOM {
             set_visible(&mut tree, p, false);
         }
         let terminal = tree.tiles.find_pane(&Pane::Terminal).unwrap();

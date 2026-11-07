@@ -51,7 +51,7 @@ pub fn encode_png(img: &egui::ColorImage, max_edge: u32) -> Result<(Vec<u8>, (u3
     // egui stores pixels as RGBA with premultiplied alpha; the window is
     // opaque, so forcing alpha to 255 just makes the PNG plain RGB-looking.
     let mut raw = img.as_raw().to_vec();
-    for px in raw.chunks_exact_mut(4) {
+    for px in raw.as_chunks_mut::<4>().0 {
         px[3] = 255;
     }
     import_rgba(w as u32, h as u32, raw, max_edge)

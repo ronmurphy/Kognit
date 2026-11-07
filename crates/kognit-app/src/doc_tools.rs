@@ -112,6 +112,9 @@ pub struct WorkspaceTools {
     fs_events: Vec<FsEvent>,
     /// Where to mirror command output for the user (the terminal panel).
     output_log: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    /// The Tasks pane's registry: commands run through the tools show
+    /// there and can be stopped from there. `None` in tests.
+    tasks: Option<crate::tasks::Tasks>,
     /// Where to send parsed diagnostics for the Problems tab:
     /// `(source command, diagnostics)`.
     problems: Option<tokio::sync::mpsc::UnboundedSender<(String, Vec<Diagnostic>)>>,
@@ -167,6 +170,7 @@ impl WorkspaceTools {
             interact: None,
             fs_events: Vec::new(),
             output_log: None,
+            tasks: None,
             problems: None,
             egui: None,
             flushed: HashMap::new(),
@@ -212,6 +216,12 @@ impl WorkspaceTools {
     /// Mirror command output to the GUI's terminal panel.
     pub fn with_output_log(mut self, tx: tokio::sync::mpsc::UnboundedSender<String>) -> Self {
         self.output_log = Some(tx);
+        self
+    }
+
+    /// List the commands the tools run in the Tasks pane.
+    pub fn with_tasks(mut self, tasks: crate::tasks::Tasks) -> Self {
+        self.tasks = Some(tasks);
         self
     }
 
@@ -360,7 +370,14 @@ impl WorkspaceTools {
             Ok(r) => r.to_path_buf(),
             Err(e) => return ToolOutcome::Err(e),
         };
-        match run_shell(&root, &format!("git {args}"), Duration::from_secs(60)).await {
+        match run_shell(
+            &root,
+            &format!("git {args}"),
+            Duration::from_secs(60),
+            self.tasks.as_ref(),
+        )
+        .await
+        {
             Ok(r) if r.exit_code == Some(0) => ToolOutcome::Ok(if r.output.trim().is_empty() {
                 "(no output)".to_owned()
             } else {
@@ -850,6 +867,7 @@ impl WorkspaceTools {
             Duration::from_secs(secs),
             &extra_env,
             log_file.as_deref(),
+            self.tasks.as_ref(),
         )
         .await
         {
@@ -1033,11 +1051,17 @@ impl WorkspaceTools {
             Ok(n) => n,
             Err(e) => return ToolOutcome::Err(e),
         };
-        let result =
-            match run_shell(&root, &command, Duration::from_secs(MAX_COMMAND_TIMEOUT)).await {
-                Ok(r) => r,
-                Err(e) => return ToolOutcome::Err(e),
-            };
+        let result = match run_shell(
+            &root,
+            &command,
+            Duration::from_secs(MAX_COMMAND_TIMEOUT),
+            self.tasks.as_ref(),
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(e) => return ToolOutcome::Err(e),
+        };
         self.log_output(format!(
             "$ {command}\n{}\n[exit code {:?}]\n\n",
             result.output, result.exit_code
@@ -1124,7 +1148,14 @@ impl WorkspaceTools {
         self.fs_events.push(FsEvent::CommandRan);
         // The full output: a failure in the middle of a long log must still
         // reach the parser. Only the summary below goes to the model.
-        let result = match run_shell_full(&root, &command, Duration::from_secs(secs)).await {
+        let result = match run_shell_full(
+            &root,
+            &command,
+            Duration::from_secs(secs),
+            self.tasks.as_ref(),
+        )
+        .await
+        {
             Ok(r) => r,
             Err(e) => return ToolOutcome::Err(e),
         };
@@ -1279,10 +1310,12 @@ impl WorkspaceTools {
         }
         let quoted: Vec<String> = rels.iter().map(|r| shell_quote(r)).collect();
         // `git check-ignore` exits 0 and prints the paths that are ignored.
+        // (Unwatched: a quick internal check, not a command worth a Tasks row.)
         if let Ok(r) = run_shell(
             &root,
             &format!("git check-ignore -- {}", quoted.join(" ")),
             Duration::from_secs(30),
+            None,
         )
         .await
         {
@@ -1314,7 +1347,7 @@ impl WorkspaceTools {
             files = quoted.join(" "),
             msg = shell_quote(&message)
         );
-        match run_shell(&root, &cmd, Duration::from_secs(60)).await {
+        match run_shell(&root, &cmd, Duration::from_secs(60), self.tasks.as_ref()).await {
             Ok(r) if r.exit_code == Some(0) => {
                 ToolOutcome::Ok(format!("{note}Committed: {}", r.output.trim()))
             }
@@ -2435,6 +2468,7 @@ mod tests {
         let result = CommandResult {
             exit_code: Some(101),
             timed_out: false,
+            stopped: false,
             output: "lots of log".into(),
         };
         let report = TestReport {
@@ -2477,6 +2511,7 @@ mod tests {
         let result = CommandResult {
             exit_code: Some(101),
             timed_out: false,
+            stopped: false,
             output: "Compiling x\nerror[E0308]: mismatched types\n --> src/lib.rs:2:5".into(),
         };
         let text = format_test_report("cargo test", &result, &TestReport::default(), None);

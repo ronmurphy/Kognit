@@ -318,6 +318,28 @@ A log-only session (no process) backs the "Agent output" tab: tools send
 their command and output down a channel and the app appends it, so colours in
 compiler output render the same as in a real terminal.
 
+## The Tasks pane
+
+`kognit-app/src/tasks.rs` keeps one registry of commands, `Tasks`, an
+`Arc<Mutex<Vec<Task>>>` cloned into everything that runs them. The API
+tools' runner (`shell::run_shell_with`) starts a task, streams output into
+it from the pipe reader, and waits with `tokio::select!` on three things:
+the child exiting, the timeout, and a `oneshot` the pane's Stop button
+fires. Stop and the timeout kill the command's whole process group (it is
+started with `process_group(0)`), because `sh -c` runs the command in a
+subshell and killing `sh` alone would leave `cargo` or `sleep` running as
+an orphan holding the pipe open. The tool result then ends with
+"[stopped by the user]", so the model knows not to retry.
+
+ACP commands that run as Terminal tabs are linked to their tab's uid; the
+app sweeps those once a frame and finishes the task from the tab's exit
+code. Commands an ACP agent runs in its own shell arrive as mirrored text
+and are listed too, without a Stop. The user's shell tabs are not in the
+registry at all: `TermSession::foreground_job` asks the PTY for its
+foreground process group (`tcgetpgrp`) and, when that is not the shell
+itself, reads `/proc/<pid>/cmdline`; the pane shows it with a Ctrl+C button
+that writes `0x03` to the tab.
+
 ## The ACP backend
 
 `kognit-app/src/acp.rs` makes Kognit a client for the Agent Client Protocol.

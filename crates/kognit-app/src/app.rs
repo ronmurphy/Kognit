@@ -63,7 +63,13 @@ pub struct KognitApp {
     acp_terminals: std::collections::HashMap<String, u64>,
     /// Agent-run command ids (terminal extension) seen so far, so each gets
     /// one header in the "Agent output" tab.
-    acp_term_logs: std::collections::HashMap<String, u64>,
+    acp_term_logs: std::collections::HashMap<String, crate::tasks::TaskId>,
+    /// Every command running under Kognit, for the Tasks pane. Cloned into
+    /// the tools (API) and fed by the ACP terminal handlers.
+    tasks: crate::tasks::Tasks,
+    tasks_view: crate::tasks::TasksView,
+    /// What each shell tab is running, refreshed every frame.
+    shell_jobs: Vec<crate::tasks::ShellJob>,
     acp_terminal_seq: u64,
     /// Files the agent said it would touch with its own tools this turn,
     /// keyed by resolved path, holding the text *before* it did. Diffed
@@ -127,6 +133,9 @@ impl KognitApp {
             terminal: TerminalPanel::default(),
             acp_terminals: std::collections::HashMap::new(),
             acp_term_logs: std::collections::HashMap::new(),
+            tasks: crate::tasks::Tasks::default(),
+            tasks_view: crate::tasks::TasksView::default(),
+            shell_jobs: Vec::new(),
             acp_terminal_seq: 0,
             acp_native_before: std::collections::HashMap::new(),
             acp_git_before: None,
@@ -367,6 +376,7 @@ impl KognitApp {
             instructions,
             memory,
             output_log: Some(self.output_log_tx.clone()),
+            tasks: Some(self.tasks.clone()),
             problems: Some(self.problems_tx.clone()),
         }
     }
@@ -891,7 +901,7 @@ impl KognitApp {
                 if ui
                     .add(
                         egui::Button::new(format!(
-                            "{} Panel (Terminal, Problems, Logs)",
+                            "{} Panel (Terminal, Tasks, Problems, Logs)",
                             tick(self.settings.terminal_open)
                         ))
                         .shortcut_text("Ctrl+`"),
@@ -1085,6 +1095,12 @@ impl KognitApp {
                         self.apply_header_action(action);
                     }
                     Pane::Terminal => self.terminal.ui(ui, root),
+                    Pane::Tasks => {
+                        let jobs = std::mem::take(&mut self.shell_jobs);
+                        let actions = self.tasks_view.ui(ui, p, &self.tasks, &jobs);
+                        self.shell_jobs = jobs;
+                        self.apply_task_actions(actions);
+                    }
                     Pane::Problems => *jump = self.bottom.problems_ui(ui, p, root.as_deref()),
                     Pane::Logs => self.bottom.logs_ui(ui, p, root.as_deref()),
                 }
@@ -1111,7 +1127,35 @@ impl KognitApp {
                         self.status = msg;
                     }
                     ui.weak(&self.status);
+                    let running = self.tasks.running()
+                        + self
+                            .shell_jobs
+                            .iter()
+                            .filter(|j| j.command.is_some())
+                            .count();
+                    let mut open_tasks = false;
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if running > 0 {
+                            // A quiet reminder that something is still going,
+                            // wherever the Tasks pane is; click to see it.
+                            let text = if running == 1 {
+                                "● 1 command running".to_owned()
+                            } else {
+                                format!("● {running} commands running")
+                            };
+                            if ui
+                                .add(
+                                    egui::Label::new(egui::RichText::new(text).color(p.accent))
+                                        .sense(egui::Sense::click()),
+                                )
+                                .on_hover_text("Show the Tasks pane")
+                                .clicked()
+                            {
+                                open_tasks = true;
+                            }
+                            ui.ctx()
+                                .request_repaint_after(std::time::Duration::from_millis(500));
+                        }
                         if let Some(name) = self.chat.acp_agent_name() {
                             ui.weak(format!("agent: {name}"));
                         } else if let Some(err) = &self.provider_error {
@@ -1120,6 +1164,9 @@ impl KognitApp {
                             ui.weak(format!("last turn: {inp} in / {out} out tokens"));
                         }
                     });
+                    if open_tasks {
+                        self.show_tasks();
+                    }
                 });
             });
     }
@@ -1511,6 +1558,12 @@ impl KognitApp {
                 argv.extend(args);
                 match self.terminal.open_command(&argv, cwd.as_deref(), &env, ctx) {
                     Ok(uid) => {
+                        // The Tasks pane lists it; the sweep each frame
+                        // finishes it when the tab's process exits.
+                        let task = self
+                            .tasks
+                            .start(&argv.join(" "), crate::tasks::Source::AcpTerminal);
+                        self.tasks.link_terminal(task, uid);
                         self.acp_terminal_seq += 1;
                         let id = format!("kognit-term-{}", self.acp_terminal_seq);
                         self.acp_terminals.insert(id.clone(), uid);
@@ -1566,9 +1619,15 @@ impl KognitApp {
                 // command id is seen. (Real PTYs the agent asks us to open get
                 // their own tabs; mirrors all go to one place.)
                 if !self.acp_term_logs.contains_key(&id) {
-                    self.acp_term_logs.insert(id.clone(), 0);
                     let name = title.as_deref().unwrap_or("agent command");
+                    // Listed in the Tasks pane too, though it cannot be
+                    // stopped from there: the agent owns the process.
+                    let task = self.tasks.start(name, crate::tasks::Source::AcpOwn);
+                    self.acp_term_logs.insert(id.clone(), task);
                     self.terminal.log_agent_output(&format!("$ {name}\n"));
+                }
+                if let Some(task) = self.acp_term_logs.get(&id) {
+                    self.tasks.feed(*task, data.as_bytes());
                 }
                 self.terminal.log_agent_output(&data);
                 self.settings.terminal_open = true;
@@ -1592,7 +1651,9 @@ impl KognitApp {
                 }
             }
             AcpEvent::TerminalExited { id, code } => {
-                if self.acp_term_logs.remove(&id).is_some() {
+                if let Some(task) = self.acp_term_logs.remove(&id) {
+                    self.tasks
+                        .finish(task, crate::tasks::State::Exited(code.map(|c| c as i32)));
                     let line = match code {
                         Some(c) => format!("\n[exit code {c}]\n\n"),
                         None => "\n[finished]\n\n".to_owned(),
@@ -1616,6 +1677,65 @@ impl KognitApp {
     }
 
     /// Answer `terminal/wait_for_exit` requests whose command has finished.
+    /// Finish the Tasks rows of commands that run in Terminal tabs once
+    /// their process has exited (or their tab was closed). Also looks at
+    /// what the user's shells are running, every frame, so a job's clock
+    /// starts when it starts and not when the Tasks pane is first shown.
+    fn sync_terminal_tasks(&mut self) {
+        use crate::tasks::State;
+        self.shell_jobs = self.terminal.shell_jobs();
+        for (task, uid) in self.tasks.running_in_terminals() {
+            match self.terminal.session_mut(uid) {
+                Some(s) => {
+                    s.poll_exit();
+                    if let Some(code) = s.exit_code {
+                        let state = match &s.exit_signal {
+                            Some(_) => State::Exited(None),
+                            None => State::Exited(Some(code as i32)),
+                        };
+                        self.tasks.finish(task, state);
+                    }
+                }
+                None => self.tasks.finish(task, State::Stopped),
+            }
+        }
+    }
+
+    /// Carry out what the user clicked in the Tasks pane.
+    fn apply_task_actions(&mut self, actions: Vec<crate::tasks::Action>) {
+        use crate::tasks::{Action, Stop};
+        for a in actions {
+            match a {
+                Action::Stop(id) => match self.tasks.stop(id) {
+                    Stop::Signalled | Stop::Nothing => {}
+                    Stop::Terminal(uid) => {
+                        if let Some(s) = self.terminal.session_mut(uid) {
+                            s.kill();
+                        }
+                    }
+                },
+                Action::ShowTerminal(uid) => {
+                    if self.terminal.show(uid) {
+                        self.settings.terminal_open = true;
+                        crate::layout::activate(&mut self.layout, crate::layout::Pane::Terminal);
+                    }
+                }
+                Action::Interrupt(uid) => {
+                    if let Some(s) = self.terminal.session_mut(uid) {
+                        s.interrupt();
+                    }
+                }
+                Action::ClearFinished => self.tasks.clear_finished(),
+            }
+        }
+    }
+
+    /// Open the bottom group on the Tasks pane.
+    fn show_tasks(&mut self) {
+        self.settings.terminal_open = true;
+        crate::layout::activate(&mut self.layout, crate::layout::Pane::Tasks);
+    }
+
     fn resolve_acp_waiters(&mut self) {
         if self.acp_waiters.is_empty() {
             return;
@@ -2032,6 +2152,7 @@ impl KognitApp {
             C::ToggleTerminal => self.toggle_terminal(ctx),
             C::ToggleFiles => self.toggle_setting(|s| &mut s.show_files),
             C::ToggleChat => self.toggle_setting(|s| &mut s.show_chat),
+            C::ShowTasks => self.show_tasks(),
             C::ResetLayout => self.reset_layout(ctx),
             C::LayoutCodeFirst => self.apply_preset(crate::layout::Preset::CodeFirst),
             C::LayoutAgentFirst => self.apply_preset(crate::layout::Preset::AgentFirst),
@@ -2263,6 +2384,7 @@ impl eframe::App for KognitApp {
             self.handle_acp_terminal(ev, ctx);
         }
         self.resolve_acp_waiters();
+        self.sync_terminal_tasks();
         if actions.acp_turn_started {
             self.acp_git_before = self
                 .files
@@ -2342,7 +2464,7 @@ impl eframe::App for KognitApp {
         use crate::layout::{self as layout, Pane};
         layout::set_visible(&mut self.layout, Pane::Files, self.settings.show_files);
         layout::set_visible(&mut self.layout, Pane::Chat, self.settings.show_chat);
-        for pane in [Pane::Terminal, Pane::Problems, Pane::Logs] {
+        for pane in Pane::BOTTOM {
             layout::set_visible(&mut self.layout, pane, self.settings.terminal_open);
         }
         let mut jump: Option<crate::bottom::Jump> = None;

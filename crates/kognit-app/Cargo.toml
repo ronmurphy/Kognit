@@ -54,3 +54,8 @@ arboard = { version = "3", default-features = false, features = ["wayland-data-c
 # adapter, Gemini CLI, ...) as JSON-RPC subprocesses. `process` = spawning.
 agent-client-protocol = { version = "5", features = ["process"] }
 egui_tiles = "0.18"
+
+[target.'cfg(unix)'.dependencies]
+# One syscall: killing a command's whole process group when the user
+# presses Stop in the Tasks pane (or the timeout hits).
+libc = "0.2"
