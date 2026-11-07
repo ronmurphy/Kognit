@@ -162,15 +162,18 @@ pub fn list_logs(root: &Path) -> Vec<(String, u64, String)> {
 /// make sure `.gitignore` ignores it. Quiet housekeeping: saved chats hold
 /// code and file contents, and nobody wants those in a commit by accident.
 /// A `.gitignore` that already covers `.kognit` in any spelling is left alone.
-pub fn ensure_kognit_dir(root: &Path) -> Result<(), String> {
+/// Returns `Ok(true)` when it had to add `.kognit/` to the `.gitignore`,
+/// so the caller can tell the user (an unexplained uncommitted change in a
+/// repository makes careful agents stop and look).
+pub fn ensure_kognit_dir(root: &Path) -> Result<bool, String> {
     std::fs::create_dir_all(root.join(KOGNIT_DIR)).map_err(|e| e.to_string())?;
     if !root.join(".git").exists() {
-        return Ok(()); // not a repository: nothing to ignore
+        return Ok(false); // not a repository: nothing to ignore
     }
     let ignore_path = root.join(".gitignore");
     let existing = std::fs::read_to_string(&ignore_path).unwrap_or_default();
     if ignores_kognit(&existing) {
-        return Ok(());
+        return Ok(false);
     }
     let mut out = existing;
     if !out.is_empty() && !out.ends_with('\n') {
@@ -180,7 +183,8 @@ pub fn ensure_kognit_dir(root: &Path) -> Result<(), String> {
         out.push('\n');
     }
     out.push_str("# Kognit's per-folder data (saved chats, assistant memory)\n.kognit/\n");
-    std::fs::write(&ignore_path, out).map_err(|e| e.to_string())
+    std::fs::write(&ignore_path, out).map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
 /// Does this `.gitignore` text already ignore the whole `.kognit` folder?

@@ -9,7 +9,28 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### The Node K icon: window, title bar, desktop entry - commit: pending
+### From the first real agent session: catch every edit, say where you are - commit: pending
+- An ACP agent that edits with sed or a script names no file, so Kognit
+  showed no diff and the editor stayed on "untitled" through four edits.
+  Now git is asked before and after each turn (`gitwatch.rs`): every file
+  dirty afterwards that was not before, or whose text moved on, gets the
+  keep-or-revert review, with git's copy as the "before" for files that
+  were clean. Tool-call snapshots still win where they exist.
+- A resumed Claude Code session never got the Kognit guide (the agent was
+  started before the first prompt); it does now, so the agent knows what
+  the user sees and that Kognit reviews its edits.
+- Tool rows show how long a call took once it is over two seconds, live
+  while it runs, so a five-minute suite reads differently from a grep.
+- Replies that name an existing image file (`scratch/preview.png`) show
+  the picture under the reply, up to four per message.
+- Kognit says in the chat and the status line when it adds `.kognit/` to
+  a repository's `.gitignore`, and the guide tells the agent that change
+  is Kognit's; a careful agent used to stop and investigate it.
+- The API turn cap is a setting (default 64, was 32): Settings ▸ Turn cap.
+- Files: `crates/kognit-app/src/{gitwatch,app,chat,config,workspace}.rs`,
+  `docs/AGENT-GUIDE.md`, `ROADMAP.md`.
+
+### The Node K icon: window, title bar, desktop entry - commit: d214a9f
 - Brad's icon set lives in `assets/icons/` (SVG master and size-specific
   drawings, nine PNG sizes, symbolic variant, generator scripts, design
   notes). Four of the pushed PNGs were WebP files with a .png name and five

@@ -66,6 +66,9 @@ pub struct KognitApp {
     /// keyed by resolved path, holding the text *before* it did. Diffed
     /// against the disk when the turn ends so the user still gets a review.
     acp_native_before: std::collections::HashMap<PathBuf, String>,
+    /// Git's view of the workspace when the current ACP turn began, so
+    /// edits made with tools that name no file are still caught.
+    acp_git_before: Option<crate::gitwatch::Snapshot>,
     /// Agents waiting for a command to finish.
     acp_waiters: Vec<(
         u64,
@@ -122,6 +125,7 @@ impl KognitApp {
             acp_term_logs: std::collections::HashMap::new(),
             acp_terminal_seq: 0,
             acp_native_before: std::collections::HashMap::new(),
+            acp_git_before: None,
             acp_waiters: Vec::new(),
             output_log_tx,
             output_log_rx,
@@ -280,6 +284,21 @@ impl KognitApp {
         // Turn "." or "../foo" into a full path so the label is meaningful
         // and the saved workspace survives a change of working directory.
         let path = std::fs::canonicalize(&path).unwrap_or(path);
+        // Make `.kognit/` and its gitignore line now rather than on first
+        // use, and say so: an unexplained dirty `.gitignore` is the kind of
+        // thing a careful agent stops to investigate.
+        match crate::workspace::ensure_kognit_dir(&path) {
+            Ok(true) => {
+                self.status =
+                    "Added .kognit/ to this repository's .gitignore (not committed)".into();
+                self.chat.note(
+                    "Kognit added `.kognit/` to the workspace `.gitignore` (uncommitted); \
+                     commit it whenever convenient.",
+                );
+            }
+            Ok(false) => {}
+            Err(e) => tracing::warn!("could not prepare .kognit/: {e}"),
+        }
         self.files.set_root(path.clone());
         self.settings.last_workspace = Some(path);
         if let Err(e) = self.settings.save() {
@@ -1163,6 +1182,16 @@ impl KognitApp {
                             }
                         });
                         ui.end_row();
+
+                        ui.label("Turn cap (API)");
+                        ui.add(
+                            egui::DragValue::new(&mut self.settings.max_turns).range(4..=500),
+                        )
+                        .on_hover_text(
+                            "Model calls one request may take; each tool round is one. The run \
+                             stops with a note when it is reached. Does not apply to ACP agents.",
+                        );
+                        ui.end_row();
                     });
                 ui.add_space(8.0);
                 ui.weak("Fonts: JetBrains Mono Nerd Font + Noto Sans Symbols 2 (embedded)");
@@ -1292,7 +1321,14 @@ impl KognitApp {
     /// each difference into an already-applied change for review, and reload
     /// the open document if it was one of them.
     fn collect_native_edits(&mut self) {
-        let snapshots = std::mem::take(&mut self.acp_native_before);
+        let mut snapshots = std::mem::take(&mut self.acp_native_before);
+        // Git fallback: anything dirty now that was not when the turn
+        // began, unless a tool call already told us about the file.
+        if let (Some(before), Some(root)) = (self.acp_git_before.take(), self.files.root()) {
+            for c in crate::gitwatch::changes_since(std::path::Path::new(root), &before) {
+                snapshots.entry(c.path).or_insert(c.before);
+            }
+        }
         for (path, before) in snapshots {
             // A deleted file reads as "" here, which the review shows as
             // every line removed; rejecting it recreates the file.
@@ -2067,6 +2103,7 @@ impl eframe::App for KognitApp {
         // 1. Absorb anything the background agent produced since last frame.
         self.poll_models();
         self.chat.set_auto_approve(self.settings.auto_approve_tools);
+        self.chat.set_max_turns(self.settings.max_turns);
         self.chat.set_backend(
             Backend::from_setting(&self.settings.backend),
             &self.settings.acp_command,
@@ -2093,6 +2130,12 @@ impl eframe::App for KognitApp {
             self.handle_acp_terminal(ev, ctx);
         }
         self.resolve_acp_waiters();
+        if actions.acp_turn_started {
+            self.acp_git_before = self
+                .files
+                .root()
+                .and_then(|r| crate::gitwatch::take(std::path::Path::new(r)));
+        }
         if actions.acp_turn_done {
             self.collect_native_edits();
             let changes = std::mem::take(&mut self.acp_changes);

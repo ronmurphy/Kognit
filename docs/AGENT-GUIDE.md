@@ -28,7 +28,11 @@ command environment is scrubbed of them and the commit tool refuses them.
 
 ## Kognit's folder in the workspace
 
-`.kognit/` holds Kognit's per-workspace data and is git-ignored:
+`.kognit/` holds Kognit's per-workspace data and is git-ignored. Kognit
+adds the `.kognit/` line to the workspace `.gitignore` itself when it first
+opens a repository and says so in the chat; that uncommitted change is
+Kognit's, not a stray edit, and the user commits it when convenient.
+Inside the folder:
 
 - `.kognit/memory.md`: notes kept between conversations (conventions,
   decisions, where things live). Shown to you at the start of each session.
@@ -147,8 +151,18 @@ is the client. What it does around you:
 - It offers you file access and a terminal over ACP; using them is your
   choice. Edits you make with your own tools are still reviewed: when a tool
   call or permission request names a file, Kognit snapshots it, and when the
-  turn ends it shows the user a keep-or-revert diff of what changed. So edit
-  freely, and expect the user to revert hunks sometimes.
+  turn ends it shows the user a keep-or-revert diff of what changed. Edits
+  made some other way (sed, a script) are caught too, from git's view of
+  the workspace, but prefer your Edit and Write tools for source files:
+  the user then sees the change as it lands, and an exact-match edit of a
+  large file is safer than a stream editor. Edit freely, and expect the
+  user to revert hunks sometimes.
+- What the user sees: a file tree, the editor (one file at a time, with
+  tabs), the chat beside it with each tool call folded to one line (title,
+  status, how long it ran), the terminal with your commands' output
+  mirrored, a Problems tab and a Logs tab. A picture file you name in a
+  reply (`scratch/preview.png`) is drawn under the reply, so you can show
+  rather than describe. Paths in replies are plain text, not links yet.
 - Your permission requests become approval cards. Which actions ask is set
   by your session mode, which the user switches from a Mode dropdown in the
   chat header (ask first, accept edits, plan, and so on).

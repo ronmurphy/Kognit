@@ -172,6 +172,19 @@ the same rules:
   a diff) to a PNG from a theme file, so an agent can see what it made
   and the user can preview a theme before switching. Both agents asked.
   (With the GUI running, the `screenshot` tool now covers the API side.)
+- From the first long agent session on a real project (OFR, Godot, 6000
+  checks), the agent's own wish list, in its order:
+  - A **tasks panel**: every running command (the agent's and the user's)
+    with elapsed time, exit code and a stop button; the "Agent output"
+    tab keeps a dropdown of the last N commands, not only the last.
+  - A **touched-this-turn list** beside the tree: each file the agent
+    changed, opening at the change with the diff highlighted, so a review
+    happens in the editor without the chat.
+  - Clickable `file:line` in replies, opening the editor there.
+  - A per-project check command (e.g. `godot --headless --check-only`)
+    feeding the Problems tab, named in `.kognit/kognit.toml`.
+  - A view of which rules and memory files the agent was given.
+  - A little more line height in long chat replies with headings.
 - Screenshot of one pane: `screenshot(region: "editor" | "chat" | "panel")`
   cropped to that pane's rect, cheaper and easier for the model to read than
   the whole window. And, behind a setting, other windows via the XDG

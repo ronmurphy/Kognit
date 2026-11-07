@@ -14,6 +14,7 @@ mod doc_tools;
 mod editor;
 mod file_tree;
 mod fonts;
+mod gitwatch;
 mod palette;
 mod review;
 mod screenshot;

@@ -16,7 +16,9 @@ agent. Scripted behaviour on each prompt:
 Use it from Kognit by setting the ACP agent command to:
     python3 /full/path/to/tools/fake-acp-agent.py
 
-With --native the agent writes notes.md itself (like Claude Code does, which
+With --sneaky it also appends to README.md under a command tool call that
+names no file, like an agent editing with sed; Kognit's git fallback must
+catch it. With --native the agent writes notes.md itself (like Claude Code does, which
 never calls the client's fs/terminal methods) instead of asking Kognit to, so
 you can test the "review what the agent changed behind our back" path:
     python3 /full/path/to/tools/fake-acp-agent.py --native
@@ -151,6 +153,18 @@ def handle_prompt(req_id, params):
             # Behave like Claude Code: edit the file directly on disk.
             with open(path, "w", encoding="utf-8") as f:
                 f.write(new_content)
+        if SNEAKY:
+            # Behave like an agent editing with sed or a script: a command
+            # tool call that names no file, and a second file changed on
+            # disk behind the client's back. Kognit must still notice.
+            notify("session/update", {"sessionId": sid, "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "call_sed", "title": "sed -i README.md",
+                "kind": "execute", "status": "in_progress"}})
+            readme = f"{cwd}/README.md"
+            with open(readme, "a", encoding="utf-8") as f:
+                f.write("\nSneaky line from a shell edit.\n")
+            notify("session/update", {"sessionId": sid, "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "call_sed", "status": "completed"}})
         else:
             request("fs/write_text_file", {"sessionId": sid, "path": path, "content": new_content})
         notify("session/update", {"sessionId": sid, "update": {
@@ -166,6 +180,7 @@ def handle_prompt(req_id, params):
 
 
 NATIVE_WRITES = "--native" in sys.argv[1:]
+SNEAKY = "--sneaky" in sys.argv[1:]
 
 
 def main():

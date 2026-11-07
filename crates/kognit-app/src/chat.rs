@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Instant;
 
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use kognit_ai::interact::{self, InteractReceiver, UserPrompt, UserReply, UserRequest};
@@ -144,6 +145,9 @@ pub(crate) enum Entry {
         /// `serde(default)` so chats saved before this field existed load.
         #[serde(default)]
         image: Option<PathBuf>,
+        /// How long the tool ran, once it has finished.
+        #[serde(default)]
+        elapsed_ms: Option<u64>,
     },
     /// A screenshot the user attached to their message, as a file.
     Screenshot(PathBuf),
@@ -163,6 +167,9 @@ pub struct ChatActions {
     /// ACP backend: file requests from the agent, to answer this frame.
     pub acp_reads: Vec<AcpRead>,
     pub acp_writes: Vec<AcpWrite>,
+    /// ACP backend: a prompt just went to the agent; note the workspace
+    /// state so edits made with any tool can be found afterwards.
+    pub acp_turn_started: bool,
     /// ACP backend: the agent finished a turn; time to review what it wrote.
     pub acp_turn_done: bool,
     /// ACP backend: terminal requests (create/output/wait/kill/release).
@@ -229,6 +236,15 @@ pub struct ChatPanel {
     workspace: Option<PathBuf>,
     /// A prompt sent before the agent finished starting up.
     acp_queued_prompt: Option<acp::Prompt>,
+    /// Set by `submit_acp`, read once by `poll_events`.
+    acp_turn_started: bool,
+    /// The next ACP prompt must carry the Kognit guide: the agent was
+    /// started without one (a resumed session).
+    acp_needs_preamble: bool,
+    /// When each still-running tool row started, by entry index.
+    tool_started: HashMap<usize, Instant>,
+    /// API backend: model calls one request may take.
+    max_turns: usize,
     /// ACP tool-call id -> index into `entries`, so updates find their row.
     acp_tools: HashMap<String, usize>,
     /// Sender that feeds ACP permission requests into `interact_rx`.
@@ -287,6 +303,10 @@ impl ChatPanel {
             pending_resume: None,
             workspace: None,
             acp_queued_prompt: None,
+            acp_turn_started: false,
+            acp_needs_preamble: false,
+            tool_started: HashMap::new(),
+            max_turns: 64,
             acp_tools: HashMap::new(),
             acp_interact_tx: None,
             focus_input: false,
@@ -311,6 +331,15 @@ impl ChatPanel {
     /// Called by the app each frame so the panel knows the current setting.
     pub fn set_auto_approve(&mut self, on: bool) {
         self.auto_approve = on;
+    }
+
+    pub fn set_max_turns(&mut self, n: usize) {
+        self.max_turns = n.max(1);
+    }
+
+    /// A line from Kognit itself in the transcript (not sent to the model).
+    pub fn note(&mut self, text: &str) {
+        self.entries.push(Entry::Info(text.to_owned()));
     }
 
     /// Called by the app each frame. Switching away from ACP stops the agent.
@@ -429,6 +458,7 @@ impl ChatPanel {
                         "failed" => Some((detail, true)),
                         _ => None,
                     };
+                    let running = result.is_none();
                     self.entries.push(Entry::Tool {
                         // One line per tool row: a long command would
                         // otherwise widen the whole panel.
@@ -436,8 +466,13 @@ impl ChatPanel {
                         summary: format!("[{kind}]"),
                         result,
                         image: None,
+                        elapsed_ms: None,
                     });
-                    self.acp_tools.insert(id, self.entries.len() - 1);
+                    let idx = self.entries.len() - 1;
+                    if running {
+                        self.tool_started.insert(idx, Instant::now());
+                    }
+                    self.acp_tools.insert(id, idx);
                 }
                 AcpEvent::ToolUpdate {
                     id,
@@ -446,19 +481,32 @@ impl ChatPanel {
                     detail,
                 } => {
                     if let Some(&idx) = self.acp_tools.get(&id) {
-                        if let Some(Entry::Tool { name, result, .. }) = self.entries.get_mut(idx) {
+                        let elapsed = self.tool_started.get(&idx).map(|t| t.elapsed());
+                        if let Some(Entry::Tool {
+                            name,
+                            result,
+                            elapsed_ms,
+                            ..
+                        }) = self.entries.get_mut(idx)
+                        {
                             if let Some(t) = title {
                                 *name = truncate(&t, 90);
                             }
-                            match status.as_deref() {
+                            let done = match status.as_deref() {
                                 Some("completed") => {
-                                    *result = Some((detail.unwrap_or_default(), false))
+                                    *result = Some((detail.unwrap_or_default(), false));
+                                    true
                                 }
                                 Some("failed") => {
                                     *result =
-                                        Some((detail.unwrap_or_else(|| "failed".into()), true))
+                                        Some((detail.unwrap_or_else(|| "failed".into()), true));
+                                    true
                                 }
-                                _ => {}
+                                _ => false,
+                            };
+                            if done {
+                                *elapsed_ms = elapsed.map(|d| d.as_millis() as u64);
+                                self.tool_started.remove(&idx);
                             }
                         }
                     }
@@ -543,8 +591,10 @@ impl ChatPanel {
                     id.chars().take(8).collect::<String>()
                 )));
                 // Start the agent now, with no prompt; the replay fills the
-                // transcript and the user carries on from there.
+                // transcript and the user carries on from there. The guide
+                // goes with the first prompt, as for a new session.
                 self.ensure_acp_started(agent);
+                self.acp_needs_preamble = true;
             }
             Backend::Api => {
                 let Some(root) = agent.workspace_root.as_deref() else {
@@ -564,6 +614,7 @@ impl ChatPanel {
                                         summary,
                                         result: Some((String::new(), false)),
                                         image: None,
+                                        elapsed_ms: None,
                                     }
                                 }
                             });
@@ -631,7 +682,8 @@ impl ChatPanel {
         self.entries.push(Entry::User(shown));
         // A new agent session knows nothing about Kognit: its first prompt
         // carries the guide (the transcript shows only the user's words).
-        let prompt = if self.acp.is_none() {
+        let prompt = if self.acp.is_none() || self.acp_needs_preamble {
+            self.acp_needs_preamble = false;
             format!("{}{prompt}", acp_preamble())
         } else {
             prompt
@@ -644,6 +696,7 @@ impl ChatPanel {
             return;
         }
         self.busy = true;
+        self.acp_turn_started = true;
         if self.acp_ready {
             if let Some(h) = &self.acp {
                 if !h.prompt(prompt) {
@@ -1190,7 +1243,10 @@ impl ChatPanel {
 
     /// Drain events from the background task. Call once per frame.
     pub fn poll_events(&mut self) -> ChatActions {
-        let mut actions = ChatActions::default();
+        let mut actions = ChatActions {
+            acp_turn_started: std::mem::take(&mut self.acp_turn_started),
+            ..Default::default()
+        };
         // Temporarily take the receiver out of `self` so we can call other
         // `&mut self` methods inside the loop without a double borrow.
         self.poll_acp(&mut actions);
@@ -1253,7 +1309,10 @@ impl ChatPanel {
                     name,
                     result: None,
                     image: None,
+                    elapsed_ms: None,
                 });
+                self.tool_started
+                    .insert(self.entries.len() - 1, Instant::now());
             }
             AgentEvent::ToolResult {
                 output,
@@ -1262,14 +1321,23 @@ impl ChatPanel {
                 ..
             } => {
                 // Attach to the most recent tool entry still waiting for a result.
-                if let Some(Entry::Tool { result, image, .. }) = self
+                if let Some(idx) = self
                     .entries
-                    .iter_mut()
-                    .rev()
-                    .find(|e| matches!(e, Entry::Tool { result: None, .. }))
+                    .iter()
+                    .rposition(|e| matches!(e, Entry::Tool { result: None, .. }))
                 {
-                    *result = Some((output, is_error));
-                    *image = picture;
+                    let elapsed = self.tool_started.remove(&idx).map(|t| t.elapsed());
+                    if let Some(Entry::Tool {
+                        result,
+                        image,
+                        elapsed_ms,
+                        ..
+                    }) = self.entries.get_mut(idx)
+                    {
+                        *result = Some((output, is_error));
+                        *image = picture;
+                        *elapsed_ms = elapsed.map(|d| d.as_millis() as u64);
+                    }
                 }
             }
             AgentEvent::Done { history, .. } => {
@@ -1394,7 +1462,7 @@ impl ChatPanel {
 
         let config = AgentConfig {
             system: Some(system_prompt(agent)),
-            max_turns: 32,
+            max_turns: self.max_turns,
         };
         let history = self.history.clone();
         let mut executor = WorkspaceTools::new(
@@ -1804,6 +1872,12 @@ impl ChatPanel {
                                 .show(ui, |ui| ui.weak(thinking));
                             }
                             themed_viewer().show(ui, &mut self.md_cache, text);
+                            // Pictures the reply names (a rendered preview,
+                            // a probe screenshot) are shown under it, so
+                            // the user need not open them by hand.
+                            for path in image_paths_in(text, self.workspace.as_deref()) {
+                                picture(ui, &path);
+                            }
                         })
                         .response;
                     Self::copy_menu(&r, text, &whole, &mut copied);
@@ -1813,7 +1887,29 @@ impl ChatPanel {
                     summary,
                     result,
                     image,
+                    elapsed_ms,
                 } => {
+                    // A duration on the row when it is worth knowing: a
+                    // five-minute test run should read differently from
+                    // a grep. Live for a running tool, final once done.
+                    let duration = match (result, elapsed_ms, self.tool_started.get(&i)) {
+                        (None, _, Some(t)) => {
+                            ui.ctx()
+                                .request_repaint_after(std::time::Duration::from_millis(500));
+                            Some(t.elapsed().as_secs_f64())
+                        }
+                        (Some(_), Some(ms), _) => Some(*ms as f64 / 1000.0),
+                        _ => None,
+                    }
+                    .filter(|s| *s >= 2.0)
+                    .map(|s| {
+                        if s >= 60.0 {
+                            format!("  {}m{:02}s", (s / 60.0) as u64, (s % 60.0) as u64)
+                        } else {
+                            format!("  {s:.0}s")
+                        }
+                    })
+                    .unwrap_or_default();
                     let (icon, color) = match result {
                         None => ("⏳", ui.visuals().weak_text_color()),
                         Some((_, false)) => ("✓", crate::theme::palette(ui.ctx()).ok),
@@ -1824,7 +1920,7 @@ impl ChatPanel {
                         None => format!("[{name} {summary}]"),
                     };
                     let header = egui::CollapsingHeader::new(
-                        egui::RichText::new(format!("{icon} {name} {summary}"))
+                        egui::RichText::new(format!("{icon} {name} {summary}{duration}"))
                             .color(color)
                             .small(),
                     )
@@ -1955,6 +2051,40 @@ fn themed_viewer() -> CommonMarkViewer<'static> {
     CommonMarkViewer::new()
         .syntax_theme_dark(crate::code_theme::DARK_TM)
         .syntax_theme_light(crate::code_theme::LIGHT_TM)
+}
+
+/// Existing image files named in a reply, in order, at most four. A word
+/// ending in an image extension is tried as a path, relative to the
+/// workspace or absolute; a word that is not a file is ignored.
+pub(crate) fn image_paths_in(text: &str, root: Option<&Path>) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for word in text.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '`' | '(' | ')' | '"' | '\'' | ',' | ';' | '<' | '>' | '[' | ']'
+            )
+    }) {
+        let word = word.trim_end_matches(['.', ':', '!', '?']);
+        if !crate::screenshot::is_image_file(Path::new(word)) {
+            continue;
+        }
+        let candidate = Path::new(word);
+        let path = if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else if let Some(root) = root {
+            root.join(candidate)
+        } else {
+            continue;
+        };
+        if path.is_file() && !out.contains(&path) {
+            out.push(path);
+            if out.len() == 4 {
+                break;
+            }
+        }
+    }
+    out
 }
 
 /// What an old picture turns into in the history.
@@ -2373,5 +2503,25 @@ mod tests {
         history.push(Message::user_text("turn 3"));
         assert_eq!(prune_old_images(&mut history), 1);
         assert_eq!(prune_old_images(&mut Vec::new()), 0);
+    }
+
+    #[test]
+    fn replies_that_name_image_files_get_them_drawn() {
+        let dir = std::env::temp_dir().join(format!("kognit-imgpaths-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("scratch")).unwrap();
+        std::fs::write(dir.join("scratch/preview.png"), b"x").unwrap();
+        let text = format!(
+            "Rendered it to `scratch/preview.png` (and {}/scratch/preview.png again). \
+             missing.png is not there, notes.md is not an image.",
+            dir.display()
+        );
+        let found = image_paths_in(&text, Some(&dir));
+        assert_eq!(found, vec![dir.join("scratch/preview.png")]);
+        assert!(
+            image_paths_in(&text, None).len() == 1,
+            "absolute path still found"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

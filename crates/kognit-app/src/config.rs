@@ -5,6 +5,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+fn default_max_turns() -> usize {
+    64
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)] // missing keys fall back to Default, so old configs keep loading
 pub struct Settings {
@@ -21,6 +25,10 @@ pub struct Settings {
     /// Answer every approval card (commands, diagnostics, rename, delete)
     /// with Allow automatically. Off by default; the user's explicit choice.
     pub auto_approve_tools: bool,
+    /// API backend: how many model calls one request may take (each tool
+    /// round is a call). The run stops with a note when it is reached.
+    #[serde(default = "default_max_turns")]
+    pub max_turns: usize,
     /// API endpoint. Change only for a proxy or a local test server.
     pub base_url: String,
     /// "api" = Kognit's own agent loop over the Claude API; "acp" = an
@@ -96,6 +104,7 @@ impl Default for Settings {
             max_tokens: 64_000,
             review_edits: true,
             auto_approve_tools: false,
+            max_turns: default_max_turns(),
             base_url: kognit_ai::anthropic::DEFAULT_BASE_URL.to_owned(),
             backend: "api".to_owned(),
             acp_command: "claude-agent-acp".to_owned(),
