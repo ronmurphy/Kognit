@@ -187,6 +187,11 @@ the same rules:
     feeding the Problems tab, named in `.kognit/kognit.toml`.
   - A view of which rules and memory files the agent was given.
   - A little more line height in long chat replies with headings.
+- A **Report pane**: a tile the assistant can fill with a table or a
+  list (test results, a file inventory, a comparison) that is also
+  readable back through the inspector's widget tree, so one agent can
+  write it and another, or the same one later, can read it as data
+  rather than from a screenshot. Brad's idea on finding egui-mcp.
 - UI tests through egui-mcp: a scripted run (open folder, send a prompt
   to the fake server, read the transcript from the widget tree) in
   `tools/`, so a layout change is checked without a person clicking.
