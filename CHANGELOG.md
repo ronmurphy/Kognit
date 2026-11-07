@@ -9,7 +9,18 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### The Editor tab comes forward when it is needed - commit: pending
+### Any MCP agent can drive Kognit: egui_inspection on by request - commit: pending
+- eframe's `inspection` feature is compiled in. Start Kognit with
+  `EGUI_INSPECTION=1` and it listens on `127.0.0.1:5719` for egui's
+  inspector protocol; the `egui-mcp` server (from the egui/Rerun team,
+  `cargo install egui_mcp`) then lets Claude Code, Codex or any MCP client
+  read Kognit's widget tree, click, type, scroll and take screenshots.
+  Off unless the variable is set; loopback only. This is also a proper
+  test harness: keyboard input never reached the window under the
+  headless display, the inspector types directly.
+- Files: `crates/kognit-app/Cargo.toml`.
+
+### The Editor tab comes forward when it is needed - commit: 717a86c
 - With the Editor stacked behind another pane (Brad's first layout put it
   as a tab beside Chat), opening a file from the tree or the palette, or
   a review starting, now brings the Editor tab to the front.

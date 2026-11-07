@@ -25,7 +25,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # (arboard on X11, smithay-clipboard on Wayland). Without it egui falls back to
 # a private in-app clipboard, so Ctrl+C in the chat never reaches KDE/GNOME.
 # "links" makes clicked hyperlinks open in the browser.
-eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "clipboard", "links"] }
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "clipboard", "links", "inspection"] }
 egui = "0.37"
 # syntect: syntax highlighting. all_loaders: lets egui show PNG/JPEG/SVG images.
 egui_extras = { version = "0.37", features = ["syntect", "all_loaders"] }
