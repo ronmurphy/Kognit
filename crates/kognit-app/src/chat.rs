@@ -254,6 +254,8 @@ pub struct ChatPanel {
     linkified: HashMap<usize, Linkified>,
     /// A link click waiting for the app to act on it.
     pending_open: Option<(PathBuf, usize)>,
+    /// A picture the user clicked, shown full size in a floating viewer.
+    viewing: Option<PathBuf>,
     /// API backend: model calls one request may take.
     max_turns: usize,
     /// ACP tool-call id -> index into `entries`, so updates find their row.
@@ -319,6 +321,7 @@ impl ChatPanel {
             tool_started: HashMap::new(),
             linkified: HashMap::new(),
             pending_open: None,
+            viewing: None,
             max_turns: 64,
             acp_tools: HashMap::new(),
             acp_interact_tx: None,
@@ -1828,7 +1831,50 @@ impl ChatPanel {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(50));
         }
+        self.picture_viewer(ui.ctx());
         action
+    }
+
+    /// The floating viewer for a clicked picture: as large as the window
+    /// allows, scrollable beyond that. Esc or the close button dismisses it.
+    fn picture_viewer(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.viewing.clone() else {
+            return;
+        };
+        let mut open = true;
+        let screen = ctx.content_rect();
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "picture".into());
+        egui::Window::new(name)
+            .id(egui::Id::unique("picture_viewer"))
+            .open(&mut open)
+            .collapsible(false)
+            .default_size(screen.size() * 0.8)
+            .max_size(screen.size() * 0.95)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.weak(path.display().to_string());
+                    if ui.small_button("Copy path").clicked() {
+                        ui.ctx().copy_text(path.display().to_string());
+                    }
+                });
+                egui::ScrollArea::both()
+                    .auto_shrink([true, true])
+                    .show(ui, |ui| {
+                        // Fit the window; a picture smaller than that keeps
+                        // its own size rather than being blown up.
+                        ui.add(
+                            egui::Image::new(format!("file://{}", path.display()))
+                                .fit_to_original_size(1.0)
+                                .max_size(ui.available_size()),
+                        );
+                    });
+            });
+        if !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.viewing = None;
+        }
     }
 
     /// The whole conversation as plain text, for copying.
@@ -1932,7 +1978,9 @@ impl ChatPanel {
                             // a probe screenshot) are shown under it, so
                             // the user need not open them by hand.
                             for path in image_paths_in(text, self.workspace.as_deref()) {
-                                picture(ui, &path);
+                                if picture(ui, &path).clicked() {
+                                    self.viewing = Some(path.clone());
+                                }
                             }
                         })
                         .response;
@@ -2001,7 +2049,9 @@ impl ChatPanel {
                     });
                     Self::copy_menu(&header.header_response, &tool_text, &whole, &mut copied);
                     if let Some(path) = image {
-                        picture(ui, path);
+                        if picture(ui, path).clicked() {
+                            self.viewing = Some(path.clone());
+                        }
                     }
                 }
                 Entry::Screenshot(path) => {
@@ -2010,7 +2060,9 @@ impl ChatPanel {
                             .weak()
                             .small(),
                     );
-                    picture(ui, path);
+                    if picture(ui, path).clicked() {
+                        self.viewing = Some(path.clone());
+                    }
                 }
                 Entry::Info(text) => {
                     let r = ui.weak(text);
@@ -2274,25 +2326,27 @@ fn prune_image_block(block: &mut kognit_ai::ContentBlock) -> usize {
     }
 }
 
-/// Draw a saved screenshot inline, scaled to the panel, or say where it
-/// went if the file is gone.
-fn picture(ui: &mut egui::Ui, path: &Path) {
+/// Draw a picture as a thumbnail in the transcript (click to view it full
+/// size), or say where it went if the file is gone. Returns the response
+/// so the caller can act on the click.
+fn picture(ui: &mut egui::Ui, path: &Path) -> egui::Response {
     if !path.exists() {
-        ui.weak(format!(
+        return ui.weak(format!(
             "(screenshot no longer on disk: {})",
             path.display()
         ));
-        return;
     }
     // egui's file loader reads the PNG once and caches it by URI.
     let uri = format!("file://{}", path.display());
     ui.add(
         egui::Image::new(uri)
             .fit_to_original_size(1.0)
-            .max_width(ui.available_width().min(640.0))
-            .corner_radius(4.0),
+            .max_size(egui::vec2(ui.available_width().min(280.0), 160.0))
+            .corner_radius(4.0)
+            .sense(egui::Sense::click()),
     )
-    .on_hover_text(path.display().to_string());
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+    .on_hover_text(format!("{}\nClick to view full size", path.display()))
 }
 
 /// Plain text of a transcript, for copying and for recaps.

@@ -9,7 +9,15 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### Review decisions and Settings are locked while an agent turn runs - commit: pending
+### Pictures in the chat are thumbnails; click to view full size - commit: pending
+- Screenshots the tool took, pictures you attached and images a reply
+  names are drawn as thumbnails (at most 280 by 160) instead of filling
+  the transcript. Clicking one opens it in a floating viewer sized to the
+  window, scrollable beyond that, with the path and a Copy path button;
+  Esc or the close button dismisses it. As VS Code does it.
+- Files: `crates/kognit-app/src/chat.rs`.
+
+### Review decisions and Settings are locked while an agent turn runs - commit: 6e8c6bf
 - An agent that can drive the window through the inspector must not keep
   its own edits or flip auto-approve mid-turn, and neither should a stray
   click. While a turn runs the review pane's buttons are disabled with a
