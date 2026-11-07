@@ -1081,10 +1081,27 @@ impl KognitApp {
                     }
                     Pane::Editor => {
                         if let Some((_, review, applied)) = &mut self.review {
-                            match review_ui(ui, review, *applied) {
+                            // While an agent turn runs, the review takes no
+                            // decisions: an agent that can drive the window
+                            // (the inspector) must not keep its own edits,
+                            // and a mid-turn misclick is no better.
+                            let busy = self.chat.is_busy();
+                            let action = ui
+                                .add_enabled_ui(!busy, |ui| review_ui(ui, review, *applied))
+                                .inner;
+                            if busy {
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Claude is working; keep or revert when the turn ends.",
+                                    )
+                                    .color(p.accent),
+                                );
+                            }
+                            match action {
                                 ReviewAction::None => {}
-                                ReviewAction::Apply => self.finish_review(true),
-                                ReviewAction::Discard => self.finish_review(false),
+                                ReviewAction::Apply if !busy => self.finish_review(true),
+                                ReviewAction::Discard if !busy => self.finish_review(false),
+                                _ => {}
                             }
                         } else {
                             let branch = self.files.branch().map(str::to_owned);
@@ -2616,7 +2633,14 @@ impl eframe::App for KognitApp {
 
         // 3. Floating windows.
         if self.show_settings {
-            self.settings_window(ctx);
+            if self.chat.is_busy() {
+                // Same reason as the review lock: nothing that can drive the
+                // window changes autonomy or secrets mid-turn.
+                self.show_settings = false;
+                self.status = "Settings open when the agent's turn ends".into();
+            } else {
+                self.settings_window(ctx);
+            }
         }
         self.unsaved_changes_dialog(ctx);
         {

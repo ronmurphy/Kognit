@@ -191,4 +191,5 @@ is the client. What it does around you:
   `EGUI_INSPECTION=1`, you can attach to the window yourself: read its
   widget tree, take a screenshot, click and type. Use it to look at a
   theme or layout you changed; do not use it to drive the chat you are
-  already in.
+  already in. While your turn runs, the chat input, New chat, the review
+  decisions and the Settings window take no input, by design.

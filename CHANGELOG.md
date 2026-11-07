@@ -9,7 +9,17 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### `path:line` in replies opens the editor there - commit: pending
+### Review decisions and Settings are locked while an agent turn runs - commit: pending
+- An agent that can drive the window through the inspector must not keep
+  its own edits or flip auto-approve mid-turn, and neither should a stray
+  click. While a turn runs the review pane's buttons are disabled with a
+  note, and the Settings window does not open. The chat input and New
+  chat were already disabled during a turn, so an agent cannot prompt
+  itself. Brad's question after watching the OFR agent plan to use the
+  inspector.
+- Files: `crates/kognit-app/src/app.rs`, `docs/AGENT-GUIDE.md`.
+
+### `path:line` in replies opens the editor there - commit: d19f061
 - A mention like `src/ui/trade_panel.gd:505` (or `:505:12`) in a reply
   becomes a link when the file exists in the workspace; clicking it opens
   the file at that line. Inline-code mentions keep their backticks;
