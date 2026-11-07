@@ -51,9 +51,10 @@ pub struct Settings {
     pub window_size: Option<[f32; 2]>,
     #[serde(default)]
     pub window_maximized: bool,
-    /// Which bottom-panel tab is in front: "terminal", "problems", "logs".
+    /// The pane arrangement (an `egui_tiles` tree as JSON). Empty means
+    /// the "Code first" preset.
     #[serde(default)]
-    pub bottom_tab: String,
+    pub layout_json: String,
     /// Shell for new terminal tabs. Empty means `$SHELL`.
     pub terminal_shell: String,
     /// Last opened folder, reopened on launch.
@@ -113,7 +114,7 @@ impl Default for Settings {
             show_chat: true,
             window_size: None,
             window_maximized: false,
-            bottom_tab: String::new(),
+            layout_json: String::new(),
             terminal_shell: String::new(),
             last_workspace: None,
             open_files: Vec::new(),

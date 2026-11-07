@@ -53,3 +53,4 @@ arboard = { version = "3", default-features = false, features = ["wayland-data-c
 # Agent Client Protocol: talk to external coding agents (Claude Code via an
 # adapter, Gemini CLI, ...) as JSON-RPC subprocesses. `process` = spawning.
 agent-client-protocol = { version = "5", features = ["process"] }
+egui_tiles = "0.18"

@@ -1,6 +1,7 @@
-//! The bottom panel: Terminal, Problems and Logs as tabs in one place.
+//! The Problems and Logs panes (the Terminal pane is `terminal.rs`). They
+//! started life as tabs of one bottom panel; with tiles each is a pane
+//! the user can put anywhere, and this struct keeps their state.
 //!
-//! - **Terminal** is the existing terminal panel (shells, Agent output).
 //! - **Problems** is the last set of diagnostics the assistant's tools
 //!   produced (`get_diagnostics`, and failing tests from `run_tests`), as a
 //!   list the user can click to jump to the file and line.
@@ -12,34 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
 use crate::shell::Diagnostic;
-use crate::terminal::TerminalPanel;
 use crate::theme::Palette;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Tab {
-    #[default]
-    Terminal,
-    Problems,
-    Logs,
-}
-
-impl Tab {
-    pub fn from_setting(s: &str) -> Self {
-        match s {
-            "problems" => Self::Problems,
-            "logs" => Self::Logs,
-            _ => Self::Terminal,
-        }
-    }
-
-    pub fn to_setting(self) -> &'static str {
-        match self {
-            Self::Terminal => "terminal",
-            Self::Problems => "problems",
-            Self::Logs => "logs",
-        }
-    }
-}
 
 /// What the user clicked in the Problems tab.
 pub struct Jump {
@@ -62,7 +36,6 @@ struct LogsView {
 
 #[derive(Default)]
 pub struct BottomPanel {
-    pub tab: Tab,
     /// The latest diagnostics, replaced wholesale by each check.
     pub problems: Vec<Diagnostic>,
     /// Which command produced them, for the header line.
@@ -74,13 +47,6 @@ pub struct BottomPanel {
 const MAX_LOG_LINES: usize = 2000;
 
 impl BottomPanel {
-    pub fn new(tab: Tab) -> Self {
-        Self {
-            tab,
-            ..Default::default()
-        }
-    }
-
     /// Replace the problems list. Returns true when there is something to
     /// show, so the caller can bring the tab forward.
     pub fn set_problems(&mut self, source: &str, problems: Vec<Diagnostic>) -> bool {
@@ -89,55 +55,13 @@ impl BottomPanel {
         !self.problems.is_empty()
     }
 
-    /// Draw the tab strip and the active tab. `terminal` is drawn in place
-    /// for the Terminal tab. Returns a file/line the user asked to jump to.
-    pub fn ui(
+    /// The Problems pane. Returns a file/line the user asked to jump to.
+    pub fn problems_ui(
         &mut self,
         ui: &mut egui::Ui,
         p: &Palette,
-        terminal: &mut TerminalPanel,
         root: Option<&Path>,
     ) -> Option<Jump> {
-        let mut jump = None;
-        ui.horizontal(|ui| {
-            let problems_label = if self.problems.is_empty() {
-                "Problems".to_owned()
-            } else {
-                format!("Problems ({})", self.problems.len())
-            };
-            for (tab, label) in [
-                (Tab::Terminal, "Terminal".to_owned()),
-                (Tab::Problems, problems_label),
-                (Tab::Logs, "Logs".to_owned()),
-            ] {
-                let selected = self.tab == tab;
-                let text =
-                    egui::RichText::new(label).color(if selected { p.text } else { p.muted });
-                let r = ui.selectable_label(selected, text);
-                if r.clicked() {
-                    self.tab = tab;
-                }
-                if selected {
-                    // A 2px accent line under the active tab.
-                    let rect = r.rect;
-                    let bar = egui::Rect::from_min_max(
-                        egui::pos2(rect.left(), rect.bottom() + 1.0),
-                        egui::pos2(rect.right(), rect.bottom() + 3.0),
-                    );
-                    ui.painter().rect_filled(bar, 0.0, p.accent);
-                }
-            }
-        });
-        ui.add_space(4.0);
-        match self.tab {
-            Tab::Terminal => terminal.ui(ui, root.map(Path::to_path_buf)),
-            Tab::Problems => jump = self.problems_ui(ui, p, root),
-            Tab::Logs => self.logs_ui(ui, p, root),
-        }
-        jump
-    }
-
-    fn problems_ui(&mut self, ui: &mut egui::Ui, p: &Palette, root: Option<&Path>) -> Option<Jump> {
         if self.problems.is_empty() {
             ui.label(egui::RichText::new("No problems reported.").color(p.muted));
             ui.label(
@@ -190,7 +114,8 @@ impl BottomPanel {
         jump
     }
 
-    fn logs_ui(&mut self, ui: &mut egui::Ui, p: &Palette, root: Option<&Path>) {
+    /// The Logs pane.
+    pub fn logs_ui(&mut self, ui: &mut egui::Ui, p: &Palette, root: Option<&Path>) {
         let Some(root) = root else {
             ui.label(egui::RichText::new("Open a folder to see its logs.").color(p.muted));
             return;

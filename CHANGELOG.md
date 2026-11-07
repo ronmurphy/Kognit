@@ -9,7 +9,24 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### From the first real agent session: catch every edit, say where you are - commit: pending
+### UI overhaul phase 5: rearrangeable panes with two presets - commit: pending
+- Files, Editor, Chat, Terminal, Problems and Logs are now panes in an
+  `egui_tiles` tree. Each has a tab bar that is its title and drag handle:
+  drag to move, drop beside a pane to split, onto a tab bar to stack.
+  The arrangement is saved on exit and restored on start.
+- View ▸ Layout: **Code first** (the layout Kognit had, editor centred)
+  and **Agent first** (chat centred, editor at the side), plus Reset. Also
+  in the command palette. The Panels toggles hide and show panes as
+  before; an emptied split hides with its panes.
+- The bottom panel's own tab strip is gone: Terminal, Problems and Logs
+  are three panes that start as a tab group under the editor. Errors
+  still bring Problems forward.
+- The chat header fits a narrow pane: History / New chat / Stop move to a
+  second row under 620px instead of being pushed past the edge.
+- Files: `crates/kognit-app/src/{layout,app,bottom,chat,config,palette}.rs`,
+  `docs/UI-DESIGN.md`.
+
+### From the first real agent session: catch every edit, say where you are - commit: 2506989
 - An ACP agent that edits with sed or a script names no file, so Kognit
   showed no diff and the editor stayed on "untitled" through four edits.
   Now git is asked before and after each turn (`gitwatch.rs`): every file

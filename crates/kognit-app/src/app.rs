@@ -55,6 +55,9 @@ pub struct KognitApp {
     review: Option<(DocKey, DiffReview, bool)>,
     /// Files an ACP agent wrote during the current turn, for review when it ends.
     acp_changes: Vec<FileChange>,
+    /// The pane arrangement; see `layout.rs`. Taken out of `self` while
+    /// it is drawn, so the pane bodies can borrow the rest of the app.
+    layout: egui_tiles::Tree<crate::layout::Pane>,
     terminal: TerminalPanel,
     /// ACP terminal id -> terminal session uid.
     acp_terminals: std::collections::HashMap<String, u64>,
@@ -100,7 +103,7 @@ impl KognitApp {
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
         let (output_log_tx, output_log_rx) = tokio::sync::mpsc::unbounded_channel();
         let (problems_tx, problems_rx) = tokio::sync::mpsc::unbounded_channel();
-        let bottom_tab = crate::bottom::Tab::from_setting(&settings.bottom_tab);
+        let layout = crate::layout::load(&settings.layout_json, crate::layout::Preset::CodeFirst);
 
         let mut app = Self {
             settings,
@@ -120,6 +123,7 @@ impl KognitApp {
             palette: crate::palette::CommandPalette::default(),
             review: None,
             acp_changes: Vec::new(),
+            layout,
             terminal: TerminalPanel::default(),
             acp_terminals: std::collections::HashMap::new(),
             acp_term_logs: std::collections::HashMap::new(),
@@ -131,7 +135,7 @@ impl KognitApp {
             output_log_rx,
             problems_tx,
             problems_rx,
-            bottom: crate::bottom::BottomPanel::new(bottom_tab),
+            bottom: crate::bottom::BottomPanel::default(),
             review_queue: VecDeque::new(),
             dev_prompt: std::env::var("KOGNIT_DEV_PROMPT")
                 .ok()
@@ -375,8 +379,18 @@ impl KognitApp {
 
     /// Forget every remembered panel size, scroll position and collapsed
     /// state. The way back when a panel has been dragged somewhere silly.
-    fn reset_layout(ctx: &egui::Context) {
+    fn reset_layout(&mut self, ctx: &egui::Context) {
         ctx.memory_mut(|m| m.data.clear());
+        self.apply_preset(crate::layout::Preset::CodeFirst);
+    }
+
+    /// Switch to one of the shipped arrangements and remember it.
+    fn apply_preset(&mut self, preset: crate::layout::Preset) {
+        self.layout = crate::layout::preset(preset);
+        self.settings.layout_json = crate::layout::save(&self.layout);
+        if let Err(e) = self.settings.save() {
+            tracing::warn!("could not save settings: {e}");
+        }
     }
 
     fn toggle_terminal(&mut self, ctx: &egui::Context) {
@@ -884,14 +898,32 @@ impl KognitApp {
                     self.toggle_terminal(ctx);
                     ui.close();
                 }
-                if ui
-                    .button("Reset Layout")
-                    .on_hover_text("Forget dragged panel sizes and scroll positions")
-                    .clicked()
-                {
-                    Self::reset_layout(ctx);
-                    ui.close();
-                }
+                ui.separator();
+                ui.menu_button("Layout", |ui| {
+                    ui.label(egui::RichText::new("Presets").weak().small());
+                    for preset in [
+                        crate::layout::Preset::CodeFirst,
+                        crate::layout::Preset::AgentFirst,
+                    ] {
+                        if ui.button(preset.label()).clicked() {
+                            self.apply_preset(preset);
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
+                    ui.weak(
+                        "Drag a pane by its tab to move it; drop it beside\n\
+                         another pane to split, or on a tab bar to stack.",
+                    );
+                    if ui
+                        .button("Reset Layout")
+                        .on_hover_text("Back to Code first, and forget scroll positions")
+                        .clicked()
+                    {
+                        self.reset_layout(ctx);
+                        ui.close();
+                    }
+                });
                 ui.separator();
                 ui.menu_button("Theme", |ui| {
                     ui.label(egui::RichText::new("Mode").weak().small());
@@ -962,6 +994,98 @@ impl KognitApp {
                 });
             });
         });
+    }
+
+    /// The body of one pane. The tab bar above it is drawn by the tree
+    /// and already names the pane, so bodies carry no title of their own.
+    fn draw_pane(
+        &mut self,
+        ui: &mut egui::Ui,
+        pane: crate::layout::Pane,
+        p: &crate::theme::Palette,
+        jump: &mut Option<crate::bottom::Jump>,
+    ) {
+        use crate::layout::Pane;
+        // Paint the whole pane first (a frame only paints behind its
+        // content), then lay the content out with the pane's margin.
+        let frame = match pane {
+            Pane::Editor => crate::theme::base_frame(p),
+            _ => crate::theme::panel_frame(p.surface),
+        };
+        ui.painter().rect_filled(ui.max_rect(), 0.0, frame.fill);
+        egui::Frame::NONE
+            .inner_margin(frame.inner_margin)
+            .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                let root = self.files.root().map(PathBuf::from);
+                match pane {
+                    Pane::Files => {
+                        ui.horizontal(|ui| {
+                            if let Some(root) = self.files.root() {
+                                let name = root
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().to_string())
+                                    .unwrap_or_else(|| root.display().to_string());
+                                ui.label(egui::RichText::new(name).strong())
+                                    .on_hover_text(root.display().to_string());
+                            } else {
+                                ui.weak("No folder open");
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .small_button("↻")
+                                        .on_hover_text("Re-read the folder")
+                                        .clicked()
+                                    {
+                                        self.files.refresh();
+                                    }
+                                },
+                            );
+                        });
+                        ui.add_space(4.0);
+                        self.open_section(ui, p);
+                        ui.add_space(8.0);
+                        crate::theme::pane_title(ui, p, "Folder");
+                        if let Some((path, pinned)) = self.files.ui(ui) {
+                            if pinned {
+                                self.request_open_file(path);
+                            } else {
+                                self.open_preview_file(path);
+                            }
+                        }
+                    }
+                    Pane::Editor => {
+                        if let Some((_, review, applied)) = &mut self.review {
+                            match review_ui(ui, review, *applied) {
+                                ReviewAction::None => {}
+                                ReviewAction::Apply => self.finish_review(true),
+                                ReviewAction::Discard => self.finish_review(false),
+                            }
+                        } else {
+                            let branch = self.files.branch().map(str::to_owned);
+                            self.editor.ui(ui, self.chat.is_busy(), branch.as_deref());
+                        }
+                    }
+                    Pane::Chat => {
+                        let agent = self.agent_context();
+                        let header = HeaderOptions {
+                            models: &self.models,
+                            current_model: &self.settings.model,
+                            current_effort: &self.settings.effort,
+                            backend: Backend::from_setting(&self.settings.backend),
+                        };
+                        let action =
+                            self.chat
+                                .ui(ui, &self.rt, self.provider.clone(), &agent, header);
+                        self.apply_header_action(action);
+                    }
+                    Pane::Terminal => self.terminal.ui(ui, root),
+                    Pane::Problems => *jump = self.bottom.problems_ui(ui, p, root.as_deref()),
+                    Pane::Logs => self.bottom.logs_ui(ui, p, root.as_deref()),
+                }
+            });
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -1903,7 +2027,9 @@ impl KognitApp {
             C::ToggleTerminal => self.toggle_terminal(ctx),
             C::ToggleFiles => self.toggle_setting(|s| &mut s.show_files),
             C::ToggleChat => self.toggle_setting(|s| &mut s.show_chat),
-            C::ResetLayout => Self::reset_layout(ctx),
+            C::ResetLayout => self.reset_layout(ctx),
+            C::LayoutCodeFirst => self.apply_preset(crate::layout::Preset::CodeFirst),
+            C::LayoutAgentFirst => self.apply_preset(crate::layout::Preset::AgentFirst),
             C::NewChat => self.chat.clear(),
             C::AttachScreenshot => self.chat.request_screenshot(ctx),
             C::AttachImageFile => self.chat.pick_image_file(ctx),
@@ -2080,6 +2206,7 @@ impl eframe::App for KognitApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.chat.save_now();
         self.save_session();
+        self.settings.layout_json = crate::layout::save(&self.layout);
         if let Err(e) = self.settings.save() {
             tracing::warn!("could not save settings: {e}");
         }
@@ -2168,7 +2295,7 @@ impl eframe::App for KognitApp {
             if self.bottom.set_problems(&source, diags) && has_errors {
                 // Errors are worth bringing forward; warnings wait their turn.
                 self.settings.terminal_open = true;
-                self.bottom.tab = crate::bottom::Tab::Problems;
+                crate::layout::activate(&mut self.layout, crate::layout::Pane::Problems);
             }
         }
         self.editor.suppress_shortcuts = self.settings.terminal_open && self.terminal.focused;
@@ -2203,107 +2330,39 @@ impl eframe::App for KognitApp {
         self.menu_bar(ui);
         self.status_bar(ui);
 
+        // The panes. Visibility follows the settings (View menu, shortcuts);
+        // where each pane sits is the tree's business.
         let p = crate::theme::palette(ctx);
-        if self.settings.show_files {
-            egui::Panel::left("files")
-                .resizable(true)
-                .default_size(220.0)
-                .frame(crate::theme::panel_frame(p.surface))
-                .show_separator_line(false)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        crate::theme::pane_title(ui, &p, "Files");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .small_button("↻")
-                                .on_hover_text("Re-read the folder")
-                                .clicked()
-                            {
-                                self.files.refresh();
-                            }
-                        });
-                    });
-                    if let Some(root) = self.files.root() {
-                        let name = root
-                            .file_name()
-                            .map(|n| n.to_string_lossy().to_string())
-                            .unwrap_or_else(|| root.display().to_string());
-                        ui.weak(name).on_hover_text(root.display().to_string());
-                    }
-                    ui.add_space(4.0);
-                    self.open_section(ui, &p);
-                    ui.add_space(8.0);
-                    crate::theme::pane_title(ui, &p, "Folder");
-                    if let Some((path, pinned)) = self.files.ui(ui) {
-                        if pinned {
-                            self.request_open_file(path);
-                        } else {
-                            self.open_preview_file(path);
-                        }
-                    }
-                });
+        use crate::layout::{self as layout, Pane};
+        layout::set_visible(&mut self.layout, Pane::Files, self.settings.show_files);
+        layout::set_visible(&mut self.layout, Pane::Chat, self.settings.show_chat);
+        for pane in [Pane::Terminal, Pane::Problems, Pane::Logs] {
+            layout::set_visible(&mut self.layout, pane, self.settings.terminal_open);
         }
-
-        if self.settings.show_chat {
-            egui::Panel::right("chat")
-                .resizable(true)
-                .default_size(420.0)
-                // Never wider than most of the window: a panel that grows past
-                // the edge looks like it vanished.
-                .size_range(280.0..=(ctx.content_rect().width() * 0.65).max(280.0))
-                .frame(crate::theme::panel_frame(p.surface))
-                .show_separator_line(false)
-                .show(ui, |ui| {
-                    let agent = self.agent_context();
-                    let header = HeaderOptions {
-                        models: &self.models,
-                        current_model: &self.settings.model,
-                        current_effort: &self.settings.effort,
-                        backend: Backend::from_setting(&self.settings.backend),
-                    };
-                    let action = self
-                        .chat
-                        .ui(ui, &self.rt, self.provider.clone(), &agent, header);
-                    self.apply_header_action(action);
-                });
-        }
-
-        if self.settings.terminal_open {
-            let root = self.files.root().map(PathBuf::from);
-            let mut jump = None;
-            egui::Panel::bottom("terminal")
-                .resizable(true)
-                .default_size(240.0)
-                .frame(crate::theme::panel_frame(p.surface))
-                .show_separator_line(false)
-                .show(ui, |ui| {
-                    jump = self.bottom.ui(ui, &p, &mut self.terminal, root.as_deref());
-                });
-            if let Some(j) = jump {
-                self.open_file(j.path);
-                self.editor.goto_line(ctx, j.line);
-            }
-            let tab = self.bottom.tab.to_setting();
-            if self.settings.bottom_tab != tab {
-                self.settings.bottom_tab = tab.to_owned();
-                let _ = self.settings.save();
-            }
-        }
-
+        let mut jump: Option<crate::bottom::Jump> = None;
+        // The tree is drawn by a `Host` whose closure borrows `self` for the
+        // pane bodies, so the tree itself has to be out of `self` meanwhile.
+        let mut tree = std::mem::replace(
+            &mut self.layout,
+            egui_tiles::Tree::empty(egui::Id::unique("kognit_layout_placeholder")),
+        );
         egui::CentralPanel::default()
-            .frame(crate::theme::base_frame(&p))
+            // The 1px gaps between panes show this fill: the border colour.
+            .frame(egui::Frame::NONE.fill(p.border))
             .show(ui, |ui| {
-                if let Some((_, review, applied)) = &mut self.review {
-                    match review_ui(ui, review, *applied) {
-                        ReviewAction::None => {}
-                        ReviewAction::Apply => self.finish_review(true),
-                        ReviewAction::Discard => self.finish_review(false),
-                    }
-                } else {
-                    let branch = self.files.branch().map(str::to_owned);
-                    self.editor.ui(ui, self.chat.is_busy(), branch.as_deref());
-                }
+                let mut draw =
+                    |pane: Pane, ui: &mut egui::Ui| self.draw_pane(ui, pane, &p, &mut jump);
+                let mut host = layout::Host {
+                    palette: p,
+                    draw: &mut draw,
+                };
+                tree.ui(&mut host, ui);
             });
+        self.layout = tree;
+        if let Some(j) = jump {
+            self.open_file(j.path);
+            self.editor.goto_line(ctx, j.line);
+        }
 
         // 3. Floating windows.
         if self.show_settings {

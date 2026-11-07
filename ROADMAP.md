@@ -154,7 +154,9 @@ the same rules:
   ~~2. open documents (Open list + header line)~~ done; ~~3a. custom title
   bar~~ done; ~~3b. command palette~~ done; ~~3c. theme file~~ done; ~~3d.
   quiet attention-based highlighting~~ done; ~~4. bottom panel with
-  Terminal / Problems / Logs~~ done; 5. rearrangeable panes (`egui_tiles`).
+  Terminal / Problems / Logs~~ done; ~~5. rearrangeable panes
+  (`egui_tiles`)~~ done, with Code-first and Agent-first presets. Still
+  to do: per-workspace layouts, export a layout as a file.
 - ~~Tabs / MDI (milestone 5)~~ part of the overhaul, phase 2. *(requested;
   also removes the save prompt between multi-file reviews.)*
 - Better text view: line numbers, current-line highlight, bracket matching,

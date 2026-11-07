@@ -1,0 +1,328 @@
+//! Rearrangeable panes (UI overhaul phase 5).
+//!
+//! The window's parts (Files, Editor, Chat, Terminal, Problems, Logs) are
+//! *panes* in an `egui_tiles` tree. Containers in the tree split the space
+//! horizontally or vertically or stack panes as tabs; the user drags a
+//! pane's tab to move it, drops it beside another pane to split, or onto
+//! a tab bar to stack. The arrangement is data (the tree serialises), so
+//! it is saved in Settings and comes back on the next start, and a preset
+//! is just a tree Kognit knows how to build.
+//!
+//! What stays outside the tree: the title bar and menus, the status line,
+//! the command palette, dialogs. The review pane replaces the editor's
+//! content inside the Editor pane.
+//!
+//! The pane *contents* are drawn by `KognitApp::draw_pane` in `app.rs`;
+//! this module owns the tree, the presets and the look of the tab bars.
+
+use egui_tiles::{Container, Linear, LinearDir, Tile, TileId, Tiles, Tree};
+use serde::{Deserialize, Serialize};
+
+use crate::theme::Palette;
+
+/// One part of the window. The order here is the order in menus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Pane {
+    Files,
+    Editor,
+    Chat,
+    Terminal,
+    Problems,
+    Logs,
+}
+
+impl Pane {
+    pub const ALL: [Pane; 6] = [
+        Pane::Files,
+        Pane::Editor,
+        Pane::Chat,
+        Pane::Terminal,
+        Pane::Problems,
+        Pane::Logs,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Pane::Files => "Files",
+            Pane::Editor => "Editor",
+            Pane::Chat => "Chat",
+            Pane::Terminal => "Terminal",
+            Pane::Problems => "Problems",
+            Pane::Logs => "Logs",
+        }
+    }
+}
+
+/// The arrangements Kognit ships. "Code first" is the editor-centred
+/// layout Kognit had before tiles; "Agent first" gives the chat the room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Preset {
+    CodeFirst,
+    AgentFirst,
+}
+
+impl Preset {
+    pub fn label(self) -> &'static str {
+        match self {
+            Preset::CodeFirst => "Code first",
+            Preset::AgentFirst => "Agent first",
+        }
+    }
+}
+
+/// The egui id the tree keeps its drag state under.
+const TREE_ID: &str = "kognit_layout";
+
+/// Build a preset. Shares are relative widths: a child with share 1.0 gets
+/// 1/(sum of shares) of the row. They are kept around 1.0 each on purpose:
+/// a pane the user drops into a row arrives with share 1.0, so shares of
+/// 16/54/30 would have made it a 1% sliver.
+pub fn preset(which: Preset) -> Tree<Pane> {
+    let mut tiles: Tiles<Pane> = Tiles::default();
+    let files = tiles.insert_pane(Pane::Files);
+    let editor = tiles.insert_pane(Pane::Editor);
+    let chat = tiles.insert_pane(Pane::Chat);
+    let bottom = {
+        let kids = vec![
+            tiles.insert_pane(Pane::Terminal),
+            tiles.insert_pane(Pane::Problems),
+            tiles.insert_pane(Pane::Logs),
+        ];
+        tiles.insert_tab_tile(kids)
+    };
+    let root =
+        match which {
+            Preset::CodeFirst => {
+                // Files | (Editor over the bottom group) | Chat
+                let middle = tiles.insert_new(Tile::Container(Container::Linear(
+                    Linear::new_binary(LinearDir::Vertical, [editor, bottom], 0.72),
+                )));
+                let mut row = Linear::new(LinearDir::Horizontal, vec![files, middle, chat]);
+                row.shares.set_share(files, 0.48); // 16%
+                row.shares.set_share(middle, 1.62); // 54%
+                row.shares.set_share(chat, 0.90); // 30%
+                tiles.insert_new(Tile::Container(Container::Linear(row)))
+            }
+            Preset::AgentFirst => {
+                // Files | (Chat over the bottom group) | Editor: the chat is the
+                // thing being read, the editor the thing being glanced at.
+                let middle = tiles.insert_new(Tile::Container(Container::Linear(
+                    Linear::new_binary(LinearDir::Vertical, [chat, bottom], 0.68),
+                )));
+                let mut row = Linear::new(LinearDir::Horizontal, vec![files, middle, editor]);
+                row.shares.set_share(files, 0.42); // 14%
+                row.shares.set_share(middle, 1.38); // 46%
+                row.shares.set_share(editor, 1.20); // 40%
+                tiles.insert_new(Tile::Container(Container::Linear(row)))
+            }
+        };
+    Tree::new(egui::Id::unique(TREE_ID), root, tiles)
+}
+
+/// A saved tree, or the preset when there is none, it does not parse, or
+/// it predates a pane kind (then it would have no tile for it).
+pub fn load(saved: &str, fallback: Preset) -> Tree<Pane> {
+    if let Ok(tree) = serde_json::from_str::<Tree<Pane>>(saved) {
+        let complete = Pane::ALL.iter().all(|p| tree.tiles.find_pane(p).is_some());
+        if complete && tree.root().is_some() {
+            return tree;
+        }
+    }
+    preset(fallback)
+}
+
+pub fn save(tree: &Tree<Pane>) -> String {
+    serde_json::to_string(tree).unwrap_or_default()
+}
+
+/// Show or hide one pane. A container whose children are all hidden is
+/// hidden too, so a split does not keep an empty strip on screen; showing
+/// a pane makes its ancestors visible again.
+pub fn set_visible(tree: &mut Tree<Pane>, pane: Pane, visible: bool) {
+    let Some(id) = tree.tiles.find_pane(&pane) else {
+        return;
+    };
+    tree.tiles.set_visible(id, visible);
+    let mut cur = id;
+    while let Some(parent) = tree.tiles.parent_of(cur) {
+        let any_child_visible = tree
+            .tiles
+            .get_container(parent)
+            .map(|c| c.children().any(|&ch| tree.tiles.is_visible(ch)))
+            .unwrap_or(true);
+        tree.tiles.set_visible(parent, any_child_visible);
+        cur = parent;
+    }
+}
+
+#[cfg(test)]
+pub fn is_visible(tree: &Tree<Pane>, pane: Pane) -> bool {
+    tree.tiles
+        .find_pane(&pane)
+        .is_some_and(|id| tree.tiles.is_visible_in_layout(id))
+}
+
+/// Bring a pane to the front of its tab group (and show it).
+pub fn activate(tree: &mut Tree<Pane>, pane: Pane) {
+    set_visible(tree, pane, true);
+    tree.make_active(|_, tile| matches!(tile, Tile::Pane(p) if *p == pane));
+}
+
+/// What the app hands the tree each frame: who draws the panes, and the
+/// palette for the tab bars. `draw` gets the pane and the ui for its area.
+pub struct Host<'a> {
+    pub palette: Palette,
+    pub draw: &'a mut dyn FnMut(Pane, &mut egui::Ui),
+}
+
+impl egui_tiles::Behavior<Pane> for Host<'_> {
+    fn pane_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        _tile_id: TileId,
+        pane: &mut Pane,
+    ) -> egui_tiles::UiResponse {
+        (self.draw)(*pane, ui);
+        egui_tiles::UiResponse::None
+    }
+
+    fn tab_title_for_pane(&mut self, pane: &Pane) -> egui::WidgetText {
+        pane.title().into()
+    }
+
+    fn is_tab_closable(&self, _tiles: &Tiles<Pane>, _tile_id: TileId) -> bool {
+        false // panes are hidden from the View menu, never closed
+    }
+
+    fn simplification_options(&self) -> egui_tiles::SimplificationOptions {
+        egui_tiles::SimplificationOptions {
+            // Every pane keeps a tab bar: it is the title and the drag handle.
+            all_panes_must_have_tabs: true,
+            ..Default::default()
+        }
+    }
+
+    fn tab_bar_height(&self, _style: &egui::Style) -> f32 {
+        26.0
+    }
+
+    fn gap_width(&self, _style: &egui::Style) -> f32 {
+        1.0 // the background shows through as a 1px border line
+    }
+
+    fn min_size(&self) -> f32 {
+        120.0
+    }
+
+    fn tab_bar_color(&self, _visuals: &egui::Visuals) -> egui::Color32 {
+        self.palette.raised
+    }
+
+    fn tab_bg_color(
+        &self,
+        _visuals: &egui::Visuals,
+        _tiles: &Tiles<Pane>,
+        _tile_id: TileId,
+        state: &egui_tiles::TabState,
+    ) -> egui::Color32 {
+        if state.active {
+            self.palette.surface
+        } else {
+            egui::Color32::TRANSPARENT
+        }
+    }
+
+    fn tab_outline_stroke(
+        &self,
+        _visuals: &egui::Visuals,
+        _tiles: &Tiles<Pane>,
+        _tile_id: TileId,
+        _state: &egui_tiles::TabState,
+    ) -> egui::Stroke {
+        egui::Stroke::NONE
+    }
+
+    fn tab_bar_hline_stroke(&self, _visuals: &egui::Visuals) -> egui::Stroke {
+        egui::Stroke::new(1.0, self.palette.border)
+    }
+
+    fn tab_text_color(
+        &self,
+        _visuals: &egui::Visuals,
+        _tiles: &Tiles<Pane>,
+        _tile_id: TileId,
+        state: &egui_tiles::TabState,
+    ) -> egui::Color32 {
+        if state.active {
+            self.palette.text
+        } else {
+            self.palette.muted
+        }
+    }
+
+    fn drag_preview_stroke(&self, _visuals: &egui::Visuals) -> egui::Stroke {
+        egui::Stroke::new(1.0, self.palette.accent)
+    }
+
+    fn drag_preview_color(&self, _visuals: &egui::Visuals) -> egui::Color32 {
+        self.palette.accent.gamma_multiply(0.25)
+    }
+
+    fn resize_stroke(&self, _style: &egui::Style, state: egui_tiles::ResizeState) -> egui::Stroke {
+        match state {
+            egui_tiles::ResizeState::Idle => egui::Stroke::NONE,
+            egui_tiles::ResizeState::Hovering => egui::Stroke::new(2.0, self.palette.hover),
+            egui_tiles::ResizeState::Dragging => egui::Stroke::new(2.0, self.palette.accent),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presets_have_every_pane_and_round_trip() {
+        for which in [Preset::CodeFirst, Preset::AgentFirst] {
+            let tree = preset(which);
+            for p in Pane::ALL {
+                assert!(tree.tiles.find_pane(&p).is_some(), "{which:?} lacks {p:?}");
+            }
+            let json = save(&tree);
+            let back = load(&json, Preset::AgentFirst);
+            assert_eq!(back.root(), tree.root());
+            assert_eq!(back.tiles.len(), tree.tiles.len());
+        }
+        // Garbage, or an old layout missing a pane, falls back.
+        assert!(load("not json", Preset::CodeFirst).root().is_some());
+        let mut old = preset(Preset::CodeFirst);
+        let logs = old.tiles.find_pane(&Pane::Logs).unwrap();
+        old.tiles.remove(logs);
+        let json = save(&old);
+        assert!(load(&json, Preset::CodeFirst)
+            .tiles
+            .find_pane(&Pane::Logs)
+            .is_some());
+    }
+
+    #[test]
+    fn hiding_the_bottom_panes_hides_their_group_and_showing_one_restores_it() {
+        let mut tree = preset(Preset::CodeFirst);
+        for p in [Pane::Terminal, Pane::Problems, Pane::Logs] {
+            set_visible(&mut tree, p, false);
+        }
+        let terminal = tree.tiles.find_pane(&Pane::Terminal).unwrap();
+        let group = tree.tiles.parent_of(terminal).unwrap();
+        assert!(!tree.tiles.is_visible(group), "empty tab group is hidden");
+        assert!(!is_visible(&tree, Pane::Problems));
+        assert!(is_visible(&tree, Pane::Editor));
+
+        activate(&mut tree, Pane::Problems);
+        assert!(tree.tiles.is_visible(group));
+        assert!(is_visible(&tree, Pane::Problems));
+        assert!(
+            !is_visible(&tree, Pane::Terminal),
+            "only the asked-for pane came back"
+        );
+    }
+}

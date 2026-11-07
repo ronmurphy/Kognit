@@ -1501,6 +1501,42 @@ impl ChatPanel {
         });
     }
 
+    /// History, New chat and Stop. `reversed` for a right-to-left row, so
+    /// New chat ends up at the far right either way.
+    fn header_buttons(&mut self, ui: &mut egui::Ui, reversed: bool) {
+        let new_chat = |ui: &mut egui::Ui, this: &mut Self| {
+            if ui
+                .add_enabled(!this.busy, egui::Button::new("New chat"))
+                .clicked()
+            {
+                this.clear();
+            }
+        };
+        if reversed {
+            new_chat(ui, self);
+        }
+        let menu = ui.add_enabled_ui(!self.busy, |ui| {
+            ui.menu_button("History", |ui| self.history_menu(ui))
+        });
+        // `inner` is `None` whenever the menu is closed; use that to
+        // re-read the folder next time it opens.
+        if menu.inner.inner.is_none() {
+            self.history_menu_open = false;
+        }
+        if self.busy
+            && self.backend == Backend::Acp
+            && ui
+                .button("Stop")
+                .on_hover_text("Cancel the agent's current turn")
+                .clicked()
+        {
+            self.cancel_acp();
+        }
+        if !reversed {
+            new_chat(ui, self);
+        }
+    }
+
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -1516,84 +1552,40 @@ impl ChatPanel {
                 self.resume_claude_session(id, agent);
             }
         }
+        // The header: the pickers, then History / New chat / Stop. In a wide
+        // pane the buttons sit at the right of the same row; in a narrow one
+        // they get a row of their own, so nothing is pushed past the edge
+        // (the pane's tab bar carries the title).
+        let wide = ui.available_width() >= 620.0;
         ui.horizontal(|ui| {
-            // The pickers need the room; drop the heading in a narrow panel.
-            if ui.available_width() > 620.0 {
-                let p = crate::theme::palette(ui.ctx());
-                crate::theme::pane_title(ui, &p, "Chat");
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add_enabled(!self.busy, egui::Button::new("New chat"))
-                    .clicked()
-                {
-                    self.clear();
-                }
-                let menu = ui.add_enabled_ui(!self.busy, |ui| {
-                    ui.menu_button("History", |ui| self.history_menu(ui))
-                });
-                // `inner` is `None` whenever the menu is closed; use that to
-                // re-read the folder next time it opens.
-                if menu.inner.inner.is_none() {
-                    self.history_menu_open = false;
-                }
-                if self.busy
-                    && self.backend == Backend::Acp
-                    && ui
-                        .button("Stop")
-                        .on_hover_text("Cancel the agent's current turn")
-                        .clicked()
-                {
-                    self.cancel_acp();
-                }
-                ui.add_enabled_ui(!self.busy, |ui| {
-                    // Backend picker.
-                    let mut backend = header.backend;
-                    egui::ComboBox::from_id_salt("backend_pick")
-                        .selected_text(backend.label())
-                        .width(110.0)
+            // The model picker takes what room there is, within reason.
+            let model_width = (ui.available_width() - 40.0).clamp(120.0, 200.0);
+            ui.add_enabled_ui(!self.busy, |ui| {
+                if header.backend == Backend::Api {
+                    // Model picker: the live list from the API, or just the
+                    // configured model while the list is loading/unavailable.
+                    let mut model = header.current_model.to_owned();
+                    let label = header
+                        .models
+                        .iter()
+                        .find(|m| m.id == model)
+                        .map(display_label)
+                        .unwrap_or_else(|| model.clone());
+                    egui::ComboBox::from_id_salt("model_pick")
+                        .selected_text(label)
+                        .width(model_width)
                         .show_ui(ui, |ui| {
-                            for b in [Backend::Api, Backend::Acp] {
-                                ui.selectable_value(&mut backend, b, b.label());
+                            if header.models.is_empty() {
+                                let current = model.clone();
+                                ui.selectable_value(&mut model, current.clone(), current);
+                                ui.weak("(model list not loaded)");
+                            }
+                            for m in header.models {
+                                ui.selectable_value(&mut model, m.id.clone(), display_label(m));
                             }
                         });
-                    if backend != header.backend {
-                        action.backend = Some(backend);
-                    }
-                    if header.backend == Backend::Acp {
-                        // Mode picker: Claude Code offers "ask before edits",
-                        // "accept edits", "plan" and so on. Shown once the
-                        // agent has told us its modes. The change is sent
-                        // between turns, hence the busy guard above.
-                        if !self.acp_modes.is_empty() {
-                            let current = self.acp_mode.clone().unwrap_or_default();
-                            let mut picked = current.clone();
-                            let label = self
-                                .acp_modes
-                                .iter()
-                                .find(|(id, _, _)| *id == current)
-                                .map(|(_, n, _)| n.as_str())
-                                .unwrap_or("mode");
-                            egui::ComboBox::from_id_salt("acp_mode_pick")
-                                .selected_text(label)
-                                .width(120.0)
-                                .show_ui(ui, |ui| {
-                                    for (id, name, desc) in &self.acp_modes {
-                                        let r = ui.selectable_value(&mut picked, id.clone(), name);
-                                        if !desc.is_empty() {
-                                            r.on_hover_text(desc);
-                                        }
-                                    }
-                                });
-                            if picked != current {
-                                if let Some(h) = &self.acp {
-                                    h.set_mode(picked);
-                                }
-                            }
-                        }
-                        // The agent's name is shown in the status bar; the
-                        // header is too narrow for it.
-                        return;
+                    if model != header.current_model {
+                        action.model = Some(model);
                     }
                     // Effort picker.
                     let mut effort = header.current_effort.to_owned();
@@ -1608,37 +1600,63 @@ impl ChatPanel {
                     if effort != header.current_effort {
                         action.effort = Some(effort);
                     }
-                    // Model picker: the live list from the API, or just the
-                    // configured model while the list is loading/unavailable.
-                    let mut model = header.current_model.to_owned();
-                    let label = header
-                        .models
+                } else if !self.acp_modes.is_empty() {
+                    // Mode picker: Claude Code offers "ask before edits",
+                    // "accept edits", "plan" and so on. Shown once the
+                    // agent has told us its modes. The change is sent
+                    // between turns, hence the busy guard above. (The
+                    // agent's name is in the status bar.)
+                    let current = self.acp_mode.clone().unwrap_or_default();
+                    let mut picked = current.clone();
+                    let label = self
+                        .acp_modes
                         .iter()
-                        .find(|m| m.id == model)
-                        .map(display_label)
-                        .unwrap_or_else(|| model.clone());
-                    egui::ComboBox::from_id_salt("model_pick")
+                        .find(|(id, _, _)| *id == current)
+                        .map(|(_, n, _)| n.as_str())
+                        .unwrap_or("mode");
+                    egui::ComboBox::from_id_salt("acp_mode_pick")
                         .selected_text(label)
-                        .width(200.0)
+                        .width(120.0)
                         .show_ui(ui, |ui| {
-                            if header.models.is_empty() {
-                                let current = model.clone();
-                                ui.selectable_value(&mut model, current.clone(), current);
-                                ui.weak("(model list not loaded)");
-                            }
-                            for m in header.models {
-                                ui.selectable_value(&mut model, m.id.clone(), display_label(m));
+                            for (id, name, desc) in &self.acp_modes {
+                                let r = ui.selectable_value(&mut picked, id.clone(), name);
+                                if !desc.is_empty() {
+                                    r.on_hover_text(desc);
+                                }
                             }
                         });
-                    if model != header.current_model {
-                        action.model = Some(model);
+                    if picked != current {
+                        if let Some(h) = &self.acp {
+                            h.set_mode(picked);
+                        }
                     }
-                });
-                if provider.is_none() && header.backend == Backend::Api {
-                    ui.colored_label(ui.visuals().warn_fg_color, "no API key");
+                }
+                // Backend picker.
+                let mut backend = header.backend;
+                egui::ComboBox::from_id_salt("backend_pick")
+                    .selected_text(backend.label())
+                    .width(110.0)
+                    .show_ui(ui, |ui| {
+                        for b in [Backend::Api, Backend::Acp] {
+                            ui.selectable_value(&mut backend, b, b.label());
+                        }
+                    });
+                if backend != header.backend {
+                    action.backend = Some(backend);
                 }
             });
+            if provider.is_none() && header.backend == Backend::Api {
+                ui.colored_label(ui.visuals().warn_fg_color, "no API key");
+            }
+            if wide {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.header_buttons(ui, true);
+                });
+            }
         });
+        if !wide {
+            ui.horizontal(|ui| self.header_buttons(ui, false));
+        }
         ui.separator();
 
         // Input box at the bottom; transcript fills the rest.

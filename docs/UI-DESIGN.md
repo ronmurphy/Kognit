@@ -195,12 +195,28 @@ The terminal panel becomes a bottom panel with three tabs:
   (re-read on change), with a filter box. The read side of the debug-log
   feature, for the user.
 
-## 5. Rearrangeable panes (egui_tiles)
+## 5. Rearrangeable panes (egui_tiles) (done: `layout.rs`)
 
-Files, Open list, editor, chat, terminal, problems and logs become tiles
-the user can drag into splits or tabs. The arrangement is saved per
-workspace and can be exported as a file to share. Needs the tab styling
-overridden through `Behavior` so tiles look like the rest of Kognit.
+Files, Editor, Chat, Terminal, Problems and Logs are panes in an
+`egui_tiles` tree (0.18, built against egui 0.37). Every pane keeps a tab
+bar, which is its title and its drag handle: drag a tab to move the pane,
+drop it beside another pane to split, or onto a tab bar to stack. The
+tree is data: it is saved in Settings as JSON on exit and loaded on start,
+falling back to a preset when it is missing, unparsable, or predates a
+pane kind. Two presets ship, View ▸ Layout: **Code first** (Files |
+Editor over the Terminal/Problems/Logs group | Chat, the layout before
+tiles) and **Agent first** (Files | Chat over the group | Editor).
+
+What stays outside the tree: the title bar and menus, the status line,
+the command palette, dialogs. The review pane replaces the editor's
+content inside the Editor pane. The View ▸ Panels toggles hide and show
+panes; a container whose panes are all hidden hides too. A new panel is
+one more `Pane` variant plus its body in `KognitApp::draw_pane`.
+
+Rules learned: preset shares stay near 1.0 per child, because a dropped
+pane arrives with share 1.0; the chat header has to fit a narrow pane, so
+it wraps its buttons onto a second row under 620px. Per-workspace layouts
+and exporting a layout as a file are still to do.
 
 ## Not in this overhaul
 
