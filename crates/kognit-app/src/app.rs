@@ -98,6 +98,9 @@ pub struct KognitApp {
     /// (pair it with `tools/fake-claude.py`). Consumed once.
     dev_prompt: Option<String>,
     font_report: crate::fonts::FontReport,
+    /// The inspector port is open (from the setting or the environment).
+    /// It cannot be closed again without a restart.
+    inspection_active: bool,
     status: String,
 }
 
@@ -153,8 +156,12 @@ impl KognitApp {
                 .ok()
                 .filter(|p| !p.is_empty()),
             font_report,
+            inspection_active: egui_inspection::bind_addr_from_env().is_some(),
             status: String::new(),
         };
+        if app.settings.inspection && !app.inspection_active {
+            app.start_inspection(&cc.egui_ctx);
+        }
         app.rebuild_provider();
 
         match start_path {
@@ -1116,6 +1123,24 @@ impl KognitApp {
             });
     }
 
+    /// Open the inspector port, as `EGUI_INSPECTION=1` would at startup.
+    /// Loopback only; the thread it spawns lives for the process, which is
+    /// why there is no stop: turning the setting off takes effect at the
+    /// next start.
+    fn start_inspection(&mut self, ctx: &egui::Context) {
+        const ADDR: &str = "127.0.0.1:5719";
+        ctx.add_plugin(egui_inspection::InspectionPlugin::new(Some(
+            "Kognit".into(),
+        )));
+        match egui_inspection::serve(ctx, ADDR) {
+            Ok(()) => {
+                self.inspection_active = true;
+                self.status = format!("Inspector listening on {ADDR}");
+            }
+            Err(e) => self.status = format!("Inspector could not listen on {ADDR}: {e}"),
+        }
+    }
+
     /// A click in the Changes pane.
     fn apply_change_action(&mut self, action: crate::changes::Action, ctx: &egui::Context) {
         use crate::changes::Action;
@@ -1202,6 +1227,11 @@ impl KognitApp {
                             }
                             ui.ctx()
                                 .request_repaint_after(std::time::Duration::from_millis(500));
+                        }
+                        if self.inspection_active {
+                            ui.weak("inspectable").on_hover_text(
+                                "The inspector port is open (Settings ▸ Inspection)",
+                            );
                         }
                         if let Some(name) = self.chat.acp_agent_name() {
                             ui.weak(format!("agent: {name}"));
@@ -1377,6 +1407,34 @@ impl KognitApp {
                                 save = true;
                             }
                         }
+                        ui.end_row();
+
+                        ui.label("Inspection");
+                        ui.vertical(|ui| {
+                            if ui
+                                .checkbox(
+                                    &mut self.settings.inspection,
+                                    "Let agents inspect and drive this window (egui-mcp)",
+                                )
+                                .on_hover_text(
+                                    "Opens egui's inspector on 127.0.0.1:5719, which the egui-mcp \
+                                     server connects to: an agent can then read the widget tree, \
+                                     click, type and take screenshots. Loopback only. The same as \
+                                     starting Kognit with EGUI_INSPECTION=1.",
+                                )
+                                .changed()
+                            {
+                                save = true;
+                                if self.settings.inspection && !self.inspection_active {
+                                    self.start_inspection(ctx);
+                                }
+                            }
+                            if self.inspection_active && !self.settings.inspection {
+                                ui.weak("Still open until Kognit is restarted.");
+                            } else if self.inspection_active {
+                                ui.weak("Listening on 127.0.0.1:5719.");
+                            }
+                        });
                         ui.end_row();
 
                         ui.label("Autonomy");

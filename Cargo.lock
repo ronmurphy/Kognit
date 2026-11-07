@@ -2463,6 +2463,7 @@ dependencies = [
  "egui",
  "egui_commonmark",
  "egui_extras",
+ "egui_inspection",
  "egui_tiles",
  "image",
  "kognit-ai",

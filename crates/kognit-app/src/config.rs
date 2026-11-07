@@ -72,6 +72,11 @@ pub struct Settings {
     /// of the system one. Needs a restart to take effect fully.
     #[serde(default = "default_true")]
     pub custom_title_bar: bool,
+    /// Listen for egui's inspector on 127.0.0.1:5719 (what `egui-mcp`
+    /// connects to), so an agent can read and drive the window. Same as
+    /// starting with `EGUI_INSPECTION=1`. Off by default.
+    #[serde(default)]
+    pub inspection: bool,
     /// Which palette: "auto" (project file, else user file, else built-in),
     /// "builtin", "user", "project", or a shipped palette's name.
     #[serde(default = "default_palette")]
@@ -121,6 +126,7 @@ impl Default for Settings {
             active_file: None,
             open_list_collapsed: false,
             custom_title_bar: true,
+            inspection: false,
             theme_palette: "auto".to_owned(),
             code_colors: "quiet".to_owned(),
         }

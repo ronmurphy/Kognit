@@ -9,7 +9,16 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### A Changes pane: the files the assistant touched, run by run - commit: pending
+### Settings ▸ Inspection: open the inspector port without the environment variable - commit: pending
+- A checkbox that does what `EGUI_INSPECTION=1` does: listen on
+  127.0.0.1:5719 for egui-mcp. Turning it on takes effect at once (no
+  restart); turning it off applies at the next start, since the listener
+  thread lives for the process. The status bar shows "inspectable" while
+  the port is open. Kognit now depends on `egui_inspection` directly for
+  this, the same build eframe's feature uses.
+- Files: `crates/kognit-app/src/{app,config}.rs`, `crates/kognit-app/Cargo.toml`.
+
+### A Changes pane: the files the assistant touched, run by run - commit: 5d87393
 - The second item on the OFR agent's list. After each turn the pane adds
   a run (time, who, n files) with one row per file: outcome glyph, name,
   `+added −removed`, the first changed line. Clicking a row opens the

@@ -264,12 +264,16 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit and why.
 
 ## Letting an agent drive Kognit (egui-mcp)
 
-Kognit compiles in egui's inspection plugin. Start it with the variable
-set and it listens on `127.0.0.1:5719` for an inspector:
+Kognit compiles in egui's inspection plugin. Tick **Settings ▸ Inspection**
+and it listens on `127.0.0.1:5719` for an inspector from then on (turning
+it on works at once; turning it off applies at the next start), or start
+it with the variable set for one run:
 
 ```bash
 EGUI_INSPECTION=1 kognit
 ```
+
+The status bar says "inspectable" while the port is open.
 
 The `egui-mcp` server from the egui/Rerun team turns that into MCP tools
 (widget tree, click, type, scroll, press keys, screenshot, resize), so

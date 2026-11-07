@@ -54,6 +54,9 @@ arboard = { version = "3", default-features = false, features = ["wayland-data-c
 # adapter, Gemini CLI, ...) as JSON-RPC subprocesses. `process` = spawning.
 agent-client-protocol = { version = "5", features = ["process"] }
 egui_tiles = "0.18"
+# egui's inspector protocol, the same build eframe's `inspection` feature
+# uses; depended on directly so Settings can start it without a restart.
+egui_inspection = { version = "0.37", default-features = false, features = ["plugin"] }
 
 [target.'cfg(unix)'.dependencies]
 # One syscall: killing a command's whole process group when the user
