@@ -9,7 +9,13 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### ACP agents' model and thinking choices in the chat header - commit: pending
+### Header options: no duplicate Mode, toggles carry their name - commit: pending
+- Claude Code lists its session mode among the config options too, so
+  the header showed two Mode pickers; the option tagged "mode" is
+  skipped. On/off options read "Fast mode: Off" instead of a bare "Off".
+- Files: `crates/kognit-app/src/{acp,chat}.rs`.
+
+### ACP agents' model and thinking choices in the chat header - commit: 376cad6
 - On the API backend the header has model and effort pickers; over ACP it
   had only Mode. ACP agents expose their own options as "session config
   options" (a model select, a thinking level, booleans); Kognit now reads

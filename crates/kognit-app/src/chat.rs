@@ -1703,12 +1703,19 @@ impl ChatPanel {
                 // sent between turns and the agent confirms the new list.
                 let mut change: Option<(String, String, bool)> = None;
                 for opt in &self.acp_configs {
-                    let label = opt
+                    let value_name = opt
                         .choices
                         .iter()
                         .find(|(v, _, _)| *v == opt.current)
                         .map(|(_, n, _)| n.as_str())
                         .unwrap_or(opt.name.as_str());
+                    // "Opus 5.5" says what it is; "Off" does not, so
+                    // toggles carry their name.
+                    let label = if opt.boolean {
+                        format!("{}: {value_name}", opt.name)
+                    } else {
+                        value_name.to_owned()
+                    };
                     let mut picked = opt.current.clone();
                     egui::ComboBox::from_id_salt(("acp_cfg", &opt.id))
                         .selected_text(label)

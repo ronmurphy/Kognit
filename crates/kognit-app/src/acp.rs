@@ -200,6 +200,15 @@ pub struct ConfigOption {
 
 fn config_options_of(opts: &[SessionConfigOption]) -> Vec<ConfigOption> {
     opts.iter()
+        // The session mode is a config option too in newer agents (Claude
+        // Code lists it with category "mode"); Kognit already has the Mode
+        // picker for that, so one copy is enough.
+        .filter(|o| {
+            !matches!(
+                o.category,
+                Some(agent_client_protocol::v1::schema::SessionConfigOptionCategory::Mode)
+            )
+        })
         .map(|o| match &o.kind {
             SessionConfigKind::Select(sel) => {
                 let flat: Vec<(String, String, String)> = match &sel.options {
