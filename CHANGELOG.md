@@ -9,7 +9,14 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### The jumped-to line flashes - commit: pending
+### The transcript names the agent that is speaking - commit: pending
+- Replies were headed "Claude" whatever the agent; with Copilot connected
+  through Connect an assistant (the first non-Claude agent in Kognit),
+  that read wrong. The speaker label, the input hint and the "changed n
+  files" line now use the ACP agent's name, Claude on the API.
+- Files: `crates/kognit-app/src/{chat,app}.rs`.
+
+### The jumped-to line flashes - commit: 3a14927
 - After a link, a Problems row or a Changes row jumps the editor to a
   line, that line carries a translucent accent band that fades over a
   second and a half, so the eye lands where the caret did.

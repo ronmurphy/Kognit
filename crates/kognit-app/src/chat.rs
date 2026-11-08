@@ -363,6 +363,23 @@ impl ChatPanel {
         self.max_turns = n.max(1);
     }
 
+    /// Who answers: the ACP agent's name once it has said it, else Claude.
+    /// Agents often report a package-like name; keep the readable part.
+    pub fn speaker(&self) -> String {
+        match &self.acp_agent_name {
+            Some(name) if self.backend == Backend::Acp => {
+                let short = name.rsplit('/').next().unwrap_or(name);
+                let short = short.strip_suffix("-acp").unwrap_or(short);
+                let mut chars = short.chars();
+                match chars.next() {
+                    Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
+                    None => "Agent".into(),
+                }
+            }
+            _ => "Claude".into(),
+        }
+    }
+
     /// A line from Kognit itself in the transcript (not sent to the model).
     pub fn note(&mut self, text: &str) {
         self.entries.push(Entry::Info(text.to_owned()));
@@ -1836,8 +1853,13 @@ impl ChatPanel {
                         self.pending_shots.remove(i);
                     }
                 }
+                // Computed before the text box borrows `self.input`.
+                let hint = format!(
+                    "Ask {} about this document… (Ctrl+Enter to send)",
+                    self.speaker()
+                );
                 let edit = egui::TextEdit::multiline(&mut self.input)
-                    .hint_text("Ask Claude about this document… (Ctrl+Enter to send)")
+                    .hint_text(hint)
                     .desired_rows(3)
                     .desired_width(f32::INFINITY)
                     .interactive(!self.busy);
@@ -2042,6 +2064,8 @@ impl ChatPanel {
                 }
             });
         }
+        let speaker = self.speaker();
+        let speaker = speaker.as_str();
         for (i, entry) in self.entries.iter().enumerate().skip(start) {
             match entry {
                 Entry::User(text) => {
@@ -2061,7 +2085,7 @@ impl ChatPanel {
                             // Tool-call turns often carry no prose, just reasoning;
                             // don't print an empty "Claude" heading for those.
                             if !text.trim().is_empty() {
-                                ui.label(egui::RichText::new("Claude").strong().small());
+                                ui.label(egui::RichText::new(speaker).strong().small());
                             }
                             if show_thinking && !thinking.trim().is_empty() {
                                 egui::CollapsingHeader::new(
@@ -2207,7 +2231,7 @@ impl ChatPanel {
                 );
             }
             if !self.streaming_text.is_empty() {
-                ui.label(egui::RichText::new("Claude").strong().small());
+                ui.label(egui::RichText::new(speaker).strong().small());
                 themed_viewer().show(ui, &mut self.md_cache, &self.streaming_text);
             }
         }

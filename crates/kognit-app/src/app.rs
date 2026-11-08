@@ -2202,7 +2202,8 @@ impl KognitApp {
         self.review_queue = first.into();
         if total > 1 {
             self.chat.info(format!(
-                "Claude changed {total} files. Reviewing them one at a time."
+                "{} changed {total} files. Reviewing them one at a time.",
+                self.chat.speaker()
             ));
         }
         self.advance_review();
