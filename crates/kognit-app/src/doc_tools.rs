@@ -1042,8 +1042,10 @@ impl WorkspaceTools {
         }
         let Some((kind, command)) = detect_checker(&root, package.as_deref()) else {
             return ToolOutcome::Err(
-                "No supported project found (looked for Cargo.toml or tsconfig.json). \
-                 Use run_command with the project's own checker."
+                "No checker known for this project: no Cargo.toml or tsconfig.json, and \
+                 no `[check] command` in kognit.toml. Use run_command with the project's \
+                 own checker, or add the command to kognit.toml so it feeds the Problems \
+                 pane."
                     .into(),
             );
         };
@@ -1759,8 +1761,9 @@ impl ToolExecutor for WorkspaceTools {
             ToolSpec::new(
                 "get_diagnostics",
                 "Compile-check the project and return errors and warnings as \
-                 file:line:col: level: message. Detects Cargo (cargo check) or \
-                 TypeScript (tsc) projects. Your pending edits are written to disk \
+                 file:line:col: level: message. Runs the project's own checker when \
+                 kognit.toml names one ([check] command), else detects Cargo (cargo \
+                 check) or TypeScript (tsc). Your pending edits are written to disk \
                  first (with the user's approval) so the check covers them. Call it \
                  after making code changes to \
                  confirm they compile, and when the user asks to fix the build. In a \

@@ -61,24 +61,55 @@ impl BottomPanel {
         ui: &mut egui::Ui,
         p: &Palette,
         root: Option<&Path>,
-    ) -> Option<Jump> {
+        checker: Option<&str>,
+        check_running: bool,
+    ) -> (Option<Jump>, bool) {
+        // The header: where the list came from, and a button to run the
+        // project's checker yourself (what `get_diagnostics` runs).
+        let mut run = false;
+        ui.horizontal(|ui| {
+            if self.problems.is_empty() {
+                ui.label(egui::RichText::new("No problems reported.").color(p.muted));
+            } else {
+                ui.label(
+                    egui::RichText::new(format!("From: {}", self.problems_source))
+                        .small()
+                        .color(p.muted),
+                );
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(cmd) = checker {
+                    if check_running {
+                        ui.spinner();
+                        ui.label(egui::RichText::new("checking…").small().color(p.muted));
+                    } else if ui
+                        .small_button("Run check")
+                        .on_hover_text(format!(
+                            "{cmd}\n(the project's checker: kognit.toml [check] command, \
+                             or cargo / tsc when detected)"
+                        ))
+                        .clicked()
+                    {
+                        run = true;
+                    }
+                }
+            });
+        });
         if self.problems.is_empty() {
-            ui.label(egui::RichText::new("No problems reported.").color(p.muted));
             ui.label(
-                egui::RichText::new(
+                egui::RichText::new(if checker.is_some() {
+                    "Run check, or ask Claude to check the project or run the tests; \
+                     errors and failing tests land here, click one to jump to it."
+                } else {
                     "Ask Claude to check the project or run the tests; errors and failing \
-                     tests land here, click one to jump to it.",
-                )
+                     tests land here, click one to jump to it. A `[check] command` in \
+                     kognit.toml adds a Run check button for the project's own checker."
+                })
                 .small()
                 .color(p.muted),
             );
-            return None;
+            return (None, run);
         }
-        ui.label(
-            egui::RichText::new(format!("From: {}", self.problems_source))
-                .small()
-                .color(p.muted),
-        );
         let mut jump = None;
         egui::ScrollArea::vertical()
             .id_salt("problems")
@@ -111,7 +142,7 @@ impl BottomPanel {
                     let _ = row;
                 }
             });
-        jump
+        (jump, run)
     }
 
     /// The Logs pane.

@@ -185,6 +185,20 @@ its exit code. A running one has a Stop button (Ctrl+C for your shells);
 clicking a row shows its output. The status bar says "● 1 command running"
 whenever something is, and clicking that opens the pane.
 
+**Problems** shows the last check's diagnostics, click one to jump to it.
+A project names its own checker in a committed `kognit.toml` at the root
+(a personal `.kognit/kognit.toml` overrides it):
+
+```toml
+[check]
+command = "godot --headless --check-only"
+```
+
+That command then backs the pane's **Run check** button and the
+assistant's `get_diagnostics`; cargo and tsc are detected without it.
+Output is parsed for cargo, tsc, the common `file:line: level:` shape and
+Godot's script errors.
+
 A `path:line` in a reply (`src/main.rs:42`) is a link when the file
 exists; click it and the editor opens there.
 

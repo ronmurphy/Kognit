@@ -112,9 +112,12 @@ disk first so the command sees them, and they stay reviewable):
   unasked (ask what they would like instead).
 - `read_log(name?, filter?, last?, context?)`: tail or regex-search a saved
   log; no name lists the logs. No approval.
-- `get_diagnostics(package?)`: `cargo check` or `tsc`, parsed to
-  `file:line:col: level: message`. `package` scopes a Cargo workspace to one
-  crate while iterating; leave it out for the final check.
+- `get_diagnostics(package?)`: the project's own checker when `kognit.toml`
+  names one (`[check] command = "..."`), else `cargo check` or `tsc`;
+  output parsed to `file:line:col: level: message` (cargo, tsc, the
+  common `file:line: level:` shape, Godot's script errors). `package`
+  scopes a Cargo workspace to one crate while iterating; leave it out for
+  the final check.
 - `run_tests(filter?, package?, timeout_secs?)`: `cargo test`, parsed to
   counts plus each failing test's name, location and assertion. `filter`
   reruns one test or module.

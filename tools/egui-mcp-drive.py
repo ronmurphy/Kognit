@@ -124,7 +124,11 @@ def main():
                     text = (n.get("label") or n.get("value") or "").replace("\n", "\\n")
                     print(f"{n['role']:18} {n['id']:18} {text[:70]!r}")
     elif a.cmd == "click":
-        print(m.tool("click", {"content_contains": a.text}))
+        # Buttons first: a caption or tooltip often repeats a button's text.
+        r = m.call("tools/call", {"name": "click", "arguments": {"content_contains": a.text, "role": "Button"}})
+        if r.get("isError"):
+            r = m.call("tools/call", {"name": "click", "arguments": {"content_contains": a.text}})
+        print(r.get("structuredContent") or "".join(c.get("text", "") for c in r["content"]))
     elif a.cmd == "type":
         if a.into is not None:
             if a.into == "":

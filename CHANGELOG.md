@@ -9,7 +9,19 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### Header hints from the agent's own look at the window - commit: pending
+### A project's own checker: kognit.toml, Run check, Godot and generic parsing - commit: pending
+- `kognit.toml` at the workspace root (committed) or `.kognit/kognit.toml`
+  (personal, overrides) can name `[check] command = "..."`. It backs a
+  **Run check** button in the Problems pane (a Tasks row, output in the
+  Agent output tab) and the assistant's `get_diagnostics`, ahead of the
+  cargo / tsc detection.
+- The diagnostics parser also reads the common `file:line: level:
+  message` shape and Godot's two-line `SCRIPT ERROR … at: (res://x.gd:12)`.
+  The OFR agent's remaining wish from build 1.
+- Files: `crates/kognit-app/src/{workspace,shell,bottom,app,doc_tools}.rs`,
+  `docs/AGENT-GUIDE.md`, `README.md`.
+
+### Header hints from the agent's own look at the window - commit: 53d331c
 - The Mode picker shows a small "auto" tag when Settings' auto-approve is
   on, since Kognit then answers every question the mode asks with Allow.
 - MCP tool rows read "egui: attach" instead of `mcp__egui__attach`, and

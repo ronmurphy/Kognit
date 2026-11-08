@@ -446,6 +446,13 @@ fn cargo_package_flag(package: Option<&str>) -> String {
 /// narrows a Cargo workspace to one crate (`-p`), which keeps the
 /// edit-check loop fast when only one crate changed.
 pub fn detect_checker(root: &Path, package: Option<&str>) -> Option<(&'static str, String)> {
+    // A project that names its own checker (kognit.toml) wins: a Godot or
+    // Python repo has no Cargo.toml, and a Rust repo may want clippy.
+    if let Some(cmd) = crate::workspace::load_project_config(root).check.command {
+        if !cmd.trim().is_empty() {
+            return Some(("project", cmd));
+        }
+    }
     if root.join("Cargo.toml").exists() {
         // `--message-format=short` prints one `file:line:col: level: msg` per
         // diagnostic, which is trivial to parse and cheap in tokens.
@@ -463,17 +470,43 @@ pub fn detect_checker(root: &Path, package: Option<&str>) -> Option<(&'static st
     None
 }
 
-/// Parse `cargo check --message-format=short` and `tsc --pretty false` lines.
+/// Parse `cargo check --message-format=short` and `tsc --pretty false`
+/// lines, the common `file:line: level: message` shape (gcc, clang, eslint
+/// compact, ruff, many linters), and Godot's two-line script errors.
 pub fn parse_diagnostics(output: &str) -> Vec<Diagnostic> {
     // cargo:  src/main.rs:12:5: error[E0308]: mismatched types
     // tsc:    src/app.ts(12,5): error TS2322: Type 'x' is not assignable
+    // generic: src/x.py:12: error: no such name   (column optional)
+    // godot:  SCRIPT ERROR: Parse Error: Expected ")" after ...
+    //                   at: GDScript::reload (res://src/main.gd:12)
     let cargo = regex::Regex::new(r"^(.+?):(\d+):(\d+): (error|warning)(?:\[[^\]]*\])?: (.*)$")
         .expect("valid regex");
     let tsc = regex::Regex::new(r"^(.+?)\((\d+),(\d+)\): (error|warning) (TS\d+): (.*)$")
         .expect("valid regex");
+    let generic = regex::Regex::new(
+        r"^(?i)([^\s:][^:]*?):(\d+)(?::(\d+))?:?\s+(error|warning)\b[: -]*\s*(.*)$",
+    )
+    .expect("valid regex");
+    let godot_msg =
+        regex::Regex::new(r"^\s*(?:SCRIPT ERROR|ERROR|WARNING):\s*(.*)$").expect("valid regex");
+    let godot_at =
+        regex::Regex::new(r"^\s*at:\s.*\((?:res://)?([^():]+):(\d+)\)\s*$").expect("valid regex");
 
     let mut out = Vec::new();
+    let mut pending_godot: Option<(String, String)> = None; // (level, message)
     for line in output.lines() {
+        if let Some((level, message)) = pending_godot.take() {
+            if let Some(c) = godot_at.captures(line) {
+                out.push(Diagnostic {
+                    file: c[1].to_owned(),
+                    line: c[2].parse().unwrap_or(0),
+                    col: 0,
+                    level,
+                    message,
+                });
+                continue;
+            }
+        }
         if let Some(c) = cargo.captures(line) {
             out.push(Diagnostic {
                 file: c[1].to_owned(),
@@ -490,6 +523,22 @@ pub fn parse_diagnostics(output: &str) -> Vec<Diagnostic> {
                 level: c[4].to_owned(),
                 message: format!("{} {}", &c[5], &c[6]),
             });
+        } else if let Some(c) = generic.captures(line) {
+            out.push(Diagnostic {
+                file: c[1].trim().to_owned(),
+                line: c[2].parse().unwrap_or(0),
+                col: c.get(3).and_then(|m| m.as_str().parse().ok()).unwrap_or(0),
+                level: c[4].to_lowercase(),
+                message: c[5].to_owned(),
+            });
+        } else if let Some(c) = godot_msg.captures(line) {
+            let level = if line.trim_start().starts_with("WARNING") {
+                "warning"
+            } else {
+                "error"
+            };
+            // The location is on the next line ("at: ... (res://x.gd:12)").
+            pending_godot = Some((level.to_owned(), c[1].trim().to_owned()));
         }
     }
     out
@@ -821,6 +870,31 @@ mod tests {
         assert!(t.ends_with(&"c".repeat(100)));
         assert!(t.contains("bytes omitted"));
         assert_eq!(truncate_middle("short"), "short");
+    }
+
+    #[test]
+    fn parses_generic_and_godot_lines() {
+        let out = "src/x.py:12: error: no such name\n\
+                   lib/a.c:3:9: warning: unused variable 'q'\n\
+                   SCRIPT ERROR: Parse Error: Expected closing \")\"\n\
+                   \t  at: GDScript::reload (res://src/render/view.gd:2723)\n\
+                   WARNING: Shadowed variable\n\
+                   at: _ready (res://src/main.gd:4)\n\
+                   just some text with a colon: nope\n";
+        let d = parse_diagnostics(out);
+        assert_eq!(d.len(), 4, "{d:?}");
+        assert_eq!(
+            (d[0].file.as_str(), d[0].line, d[0].level.as_str()),
+            ("src/x.py", 12, "error")
+        );
+        assert_eq!((d[1].file.as_str(), d[1].line, d[1].col), ("lib/a.c", 3, 9));
+        assert_eq!(d[2].file, "src/render/view.gd");
+        assert_eq!(d[2].line, 2723);
+        assert!(d[2].message.starts_with("Parse Error"), "{}", d[2].message);
+        assert_eq!(
+            (d[3].file.as_str(), d[3].level.as_str()),
+            ("src/main.gd", "warning")
+        );
     }
 
     #[test]

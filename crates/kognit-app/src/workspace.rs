@@ -38,6 +38,50 @@ pub fn load_memory(root: &Path) -> Option<String> {
     (!trimmed.is_empty()).then(|| clamp_text(trimmed, MAX_MEMORY_BYTES))
 }
 
+/// Per-project settings a repository can carry. `kognit.toml` at the root
+/// is the committed one (the team's); `.kognit/kognit.toml` is personal
+/// and overrides it key by key. Today:
+///
+/// ```toml
+/// [check]
+/// command = "godot --headless --check-only"   # feeds the Problems pane
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct ProjectConfig {
+    #[serde(default)]
+    pub check: CheckConfig,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct CheckConfig {
+    /// Run in the workspace root with `sh -c`; its output is parsed for
+    /// `file:line` diagnostics.
+    pub command: Option<String>,
+}
+
+pub const PROJECT_CONFIG: &str = "kognit.toml";
+pub const PERSONAL_CONFIG: &str = ".kognit/kognit.toml";
+
+/// Read both files; a malformed one is reported in the log and ignored.
+pub fn load_project_config(root: &Path) -> ProjectConfig {
+    let mut cfg = ProjectConfig::default();
+    for rel in [PROJECT_CONFIG, PERSONAL_CONFIG] {
+        let path = root.join(rel);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        match toml::from_str::<ProjectConfig>(&text) {
+            Ok(layer) => {
+                if layer.check.command.is_some() {
+                    cfg.check.command = layer.check.command;
+                }
+            }
+            Err(e) => tracing::warn!("{}: {e}", path.display()),
+        }
+    }
+    cfg
+}
+
 /// Write `text` to `path`, creating parent folders as needed.
 pub fn write_file(path: &Path, text: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
@@ -556,6 +600,39 @@ pub fn read_text_file(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_config_layers_root_then_personal() {
+        let dir = std::env::temp_dir().join(format!("kognit-projcfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".kognit")).unwrap();
+        assert_eq!(load_project_config(&dir).check.command, None);
+        std::fs::write(
+            dir.join("kognit.toml"),
+            "[check]\ncommand = \"make lint\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            load_project_config(&dir).check.command.as_deref(),
+            Some("make lint")
+        );
+        std::fs::write(
+            dir.join(".kognit/kognit.toml"),
+            "[check]\ncommand = \"make fastlint\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            load_project_config(&dir).check.command.as_deref(),
+            Some("make fastlint")
+        );
+        // A broken personal file does not take the team's setting away.
+        std::fs::write(dir.join(".kognit/kognit.toml"), "[check\n").unwrap();
+        assert_eq!(
+            load_project_config(&dir).check.command.as_deref(),
+            Some("make lint")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn kognit_dir_gets_ignored_in_a_git_repo_only() {

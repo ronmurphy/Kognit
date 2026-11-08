@@ -185,8 +185,9 @@ the same rules:
     the change, Diff shows the review again).
   - ~~Clickable `file:line` in replies~~ done: a `path:line` mention of
     a real file is a link that opens the editor at that line.
-  - A per-project check command (e.g. `godot --headless --check-only`)
-    feeding the Problems tab, named in `.kognit/kognit.toml`.
+  - ~~A per-project check command feeding the Problems tab~~ done:
+    `kognit.toml` `[check] command`, a Run check button, Godot and
+    generic `file:line` parsing.
   - A view of which rules and memory files the agent was given.
   - A little more line height in long chat replies with headings.
 - **Kognit's tools for ACP agents, the real route:** ACP's `session/new`

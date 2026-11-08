@@ -8,7 +8,7 @@
 //! ```
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kognit_ai::{AnthropicProvider, ModelInfo, Provider};
@@ -78,6 +78,9 @@ pub struct KognitApp {
     /// The next review is shown even with auto-apply on: the user asked
     /// for it (Diff in the Changes pane).
     force_review: bool,
+    /// A Run check from the Problems pane is in flight.
+    check_running: bool,
+    check_done: Option<std::sync::mpsc::Receiver<()>>,
     /// What each shell tab is running, refreshed every frame.
     shell_jobs: Vec<crate::tasks::ShellJob>,
     acp_terminal_seq: u64,
@@ -152,6 +155,8 @@ impl KognitApp {
             changes: crate::changes::ChangesPane::default(),
             connect: crate::connect::ConnectDialog::default(),
             force_review: false,
+            check_running: false,
+            check_done: None,
             shell_jobs: Vec::new(),
             acp_terminal_seq: 0,
             acp_native_before: std::collections::HashMap::new(),
@@ -1194,7 +1199,25 @@ impl KognitApp {
                             self.apply_change_action(action, &ctx);
                         }
                     }
-                    Pane::Problems => *jump = self.bottom.problems_ui(ui, p, root.as_deref()),
+                    Pane::Problems => {
+                        let checker = root
+                            .as_deref()
+                            .and_then(|r| crate::shell::detect_checker(r, None))
+                            .map(|(_, c)| c);
+                        let (j, run) = self.bottom.problems_ui(
+                            ui,
+                            p,
+                            root.as_deref(),
+                            checker.as_deref(),
+                            self.check_running,
+                        );
+                        *jump = j;
+                        if run {
+                            if let Some(cmd) = checker {
+                                self.run_project_check(cmd);
+                            }
+                        }
+                    }
                     Pane::Logs => self.bottom.logs_ui(ui, p, root.as_deref()),
                 }
             });
@@ -1246,6 +1269,45 @@ impl KognitApp {
         if let Err(e) = self.settings.save() {
             tracing::warn!("could not save settings: {e}");
         }
+    }
+
+    /// Run the project's checker from the Problems pane: a Tasks row, the
+    /// output in the Agent output tab, the parsed diagnostics into the
+    /// pane, the same path `get_diagnostics` takes.
+    fn run_project_check(&mut self, command: String) {
+        let Some(root) = self.files.root().map(Path::to_path_buf) else {
+            return;
+        };
+        self.check_running = true;
+        let tasks = self.tasks.clone();
+        let problems = self.problems_tx.clone();
+        let output = self.output_log_tx.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        self.check_done = Some(done_rx);
+        self.rt.spawn(async move {
+            let result = crate::shell::run_shell(
+                &root,
+                &command,
+                std::time::Duration::from_secs(600),
+                Some(&tasks),
+            )
+            .await;
+            match result {
+                Ok(r) => {
+                    let _ = output.send(format!(
+                        "$ {command}\n{}\n[exit code {:?}]\n\n",
+                        r.output, r.exit_code
+                    ));
+                    let diags = crate::shell::parse_diagnostics(&r.output);
+                    let _ = problems.send((command, diags));
+                }
+                Err(e) => {
+                    let _ = output.send(format!("$ {command}\n{e}\n\n"));
+                    let _ = problems.send((format!("{command} (failed: {e})"), Vec::new()));
+                }
+            }
+            let _ = done_tx.send(());
+        });
     }
 
     /// A click in the Changes pane.
@@ -2682,6 +2744,14 @@ impl eframe::App for KognitApp {
         }
         if logged && !self.settings.terminal_open {
             self.settings.terminal_open = true;
+        }
+        if self
+            .check_done
+            .as_ref()
+            .is_some_and(|rx| rx.try_recv().is_ok())
+        {
+            self.check_running = false;
+            self.check_done = None;
         }
         while let Ok((source, diags)) = self.problems_rx.try_recv() {
             let has_errors = diags.iter().any(|d| d.level == "error");
