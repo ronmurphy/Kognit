@@ -799,7 +799,7 @@ impl ChatPanel {
                     // The user opted in via Settings. Still leave a trace.
                     self.entries.push(Entry::Info(format!(
                         "auto-approved {}",
-                        pretty_tool_name(&detail)
+                        pretty_tool_name(detail)
                     )));
                     req.reply(UserReply::Approved(true));
                     continue;
