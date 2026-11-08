@@ -9,7 +9,17 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### From the OFR agent's build 2: honest Tasks rows for the agent's own commands, session facts in the note - commit: pending
+### ACP agents' model and thinking choices in the chat header - commit: pending
+- On the API backend the header has model and effort pickers; over ACP it
+  had only Mode. ACP agents expose their own options as "session config
+  options" (a model select, a thinking level, booleans); Kognit now reads
+  them at session start, shows each as a dropdown named after the option,
+  sends a change between turns, and takes the agent's confirmed list
+  back. The fake agent offers a model and a thinking toggle for the test.
+  Brad's question on seeing the two headers side by side.
+- Files: `crates/kognit-app/src/{acp,chat}.rs`, `tools/fake-acp-agent.py`.
+
+### From the OFR agent's build 2: honest Tasks rows for the agent's own commands, session facts in the note - commit: abdc2b5
 - The agent's own shell commands (Claude Code's Bash tool) showed as
   "agent command", 0.0s, exit 0: the row started and ended with the one
   output message that carried both. Each `execute` tool call now becomes

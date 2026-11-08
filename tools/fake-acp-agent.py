@@ -179,6 +179,21 @@ def handle_prompt(req_id, params):
     respond(req_id, {"stopReason": "end_turn"})
 
 
+# Session options, in the shape agents send: `type` picks select/boolean.
+CONFIG = {"model": "sonnet", "thinking": True}
+
+
+def config_options():
+    return [
+        {"id": "model", "name": "Model", "category": "model", "type": "select",
+         "currentValue": CONFIG["model"],
+         "options": [{"value": "sonnet", "name": "Sonnet", "description": "fast"},
+                     {"value": "opus", "name": "Opus", "description": "thorough"}]},
+        {"id": "thinking", "name": "Thinking", "category": "thought_level", "type": "boolean",
+         "currentValue": bool(CONFIG["thinking"])},
+    ]
+
+
 NATIVE_WRITES = "--native" in sys.argv[1:]
 # --auth: advertise a sign-in method and refuse session/new until the
 # client calls authenticate, as agents from the ACP Registry do.
@@ -229,13 +244,21 @@ def main():
         elif method == "session/new":
             sid = f"sess_{int(time.time())}"
             SESSION_CWD[sid] = params.get("cwd", ".")
-            # Two modes, like Claude Code's "ask" and "accept edits".
+            # Two modes, like Claude Code's "ask" and "accept edits", and two
+            # session options (a model select and a boolean), like the
+            # model / thinking choices real agents expose.
             respond(req_id, {"sessionId": sid, "modes": {
                 "currentModeId": "ask",
                 "availableModes": [
                     {"id": "ask", "name": "Ask first", "description": "Ask before each edit"},
                     {"id": "accept", "name": "Accept edits", "description": "Edit without asking"},
-                ]}})
+                ]}, "configOptions": config_options()})
+        elif method == "session/set_config_option":
+            value = params.get("value")
+            if isinstance(value, dict):
+                value = value.get("value")
+            CONFIG[params["configId"]] = value
+            respond(req_id, {"configOptions": config_options()})
         elif method == "session/set_mode":
             respond(req_id, {})
             notify("session/update", {"sessionId": params["sessionId"], "update": {

@@ -233,6 +233,8 @@ pub struct ChatPanel {
     /// Modes the agent offers, `(id, name, description)`, and the current id.
     acp_modes: Vec<(String, String, String)>,
     acp_mode: Option<String>,
+    /// The agent's session options (model, thinking level...), if it has any.
+    acp_configs: Vec<acp::ConfigOption>,
     /// Stored Claude Code sessions for this folder, from the agent
     /// (`session/list`) when it is connected, else read from disk.
     acp_sessions: Vec<(String, String, String)>,
@@ -317,6 +319,7 @@ impl ChatPanel {
             acp_ready: false,
             acp_modes: Vec::new(),
             acp_mode: None,
+            acp_configs: Vec::new(),
             acp_sessions: Vec::new(),
             acp_resume: None,
             pending_resume: None,
@@ -388,6 +391,7 @@ impl ChatPanel {
         self.acp_rx = None;
         self.acp_ready = false;
         self.acp_modes.clear();
+        self.acp_configs.clear();
         self.acp_mode = None;
         self.acp_agent_name = None;
         self.acp_queued_prompt = None;
@@ -446,6 +450,16 @@ impl ChatPanel {
                     self.acp_mode = Some(current);
                 }
                 AcpEvent::Sessions(list) => self.acp_sessions = list,
+                AcpEvent::ConfigOptions(list) => {
+                    if self.acp_configs.is_empty() && !list.is_empty() {
+                        let names: Vec<&str> = list.iter().map(|o| o.name.as_str()).collect();
+                        self.entries.push(Entry::Info(format!(
+                            "Agent options in the header: {}.",
+                            names.join(", ")
+                        )));
+                    }
+                    self.acp_configs = list;
+                }
                 AcpEvent::UserText(t) => {
                     // A replayed turn from a loaded session.
                     self.flush_streaming();
@@ -926,6 +940,7 @@ impl ChatPanel {
             self.acp_rx = None;
             self.acp_ready = false;
             self.acp_modes.clear();
+            self.acp_configs.clear();
             self.acp_mode = None;
             self.acp_agent_name = None;
             self.acp_queued_prompt = None;
@@ -1682,6 +1697,39 @@ impl ChatPanel {
                             h.set_mode(picked);
                         }
                     }
+                }
+                // The agent's own options: model, thinking level, toggles.
+                // Each is a dropdown named after the option; a change is
+                // sent between turns and the agent confirms the new list.
+                let mut change: Option<(String, String, bool)> = None;
+                for opt in &self.acp_configs {
+                    let label = opt
+                        .choices
+                        .iter()
+                        .find(|(v, _, _)| *v == opt.current)
+                        .map(|(_, n, _)| n.as_str())
+                        .unwrap_or(opt.name.as_str());
+                    let mut picked = opt.current.clone();
+                    egui::ComboBox::from_id_salt(("acp_cfg", &opt.id))
+                        .selected_text(label)
+                        .width(130.0)
+                        .show_ui(ui, |ui| {
+                            ui.label(egui::RichText::new(&opt.name).weak().small());
+                            for (value, name, desc) in &opt.choices {
+                                let r = ui.selectable_value(&mut picked, value.clone(), name);
+                                if !desc.is_empty() {
+                                    r.on_hover_text(desc);
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text(&opt.name);
+                    if picked != opt.current {
+                        change = Some((opt.id.clone(), picked, opt.boolean));
+                    }
+                }
+                if let (Some((id, value, boolean)), Some(h)) = (change, &self.acp) {
+                    h.set_config(id, value, boolean);
                 }
                 // Backend picker.
                 let mut backend = header.backend;

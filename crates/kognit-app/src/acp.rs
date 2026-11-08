@@ -31,10 +31,12 @@ use agent_client_protocol::v1::schema::{
     LoadSessionRequest, NewSessionRequest, PermissionOptionKind, PromptRequest,
     ReadTextFileRequest, ReadTextFileResponse, ReleaseTerminalRequest, ReleaseTerminalResponse,
     RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome, SessionId, SessionModeId, SessionNotification, SessionUpdate,
-    SetSessionModeRequest, TerminalExitStatus, TerminalOutputRequest, TerminalOutputResponse,
-    TextContent, ToolCallContent, WaitForTerminalExitRequest, WaitForTerminalExitResponse,
-    WriteTextFileRequest, WriteTextFileResponse,
+    SelectedPermissionOutcome, SessionConfigId, SessionConfigKind, SessionConfigOption,
+    SessionConfigOptionValue, SessionConfigSelectOptions, SessionId, SessionModeId,
+    SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest,
+    TerminalExitStatus, TerminalOutputRequest, TerminalOutputResponse, TextContent,
+    ToolCallContent, WaitForTerminalExitRequest, WaitForTerminalExitResponse, WriteTextFileRequest,
+    WriteTextFileResponse,
 };
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::{AcpAgent, Agent, Client, ErrorCode};
@@ -64,6 +66,10 @@ pub enum AcpEvent {
     /// The agent switched mode (after our request, or on its own, e.g. when
     /// the user typed a `/mode` command it understands).
     ModeChanged(String),
+    /// The agent's session configuration options (model, thinking level,
+    /// toggles) with their current values. Sent after the session starts
+    /// and again after each change; the chat shows them as dropdowns.
+    ConfigOptions(Vec<ConfigOption>),
     Text(String),
     Thought(String),
     ToolCall {
@@ -178,6 +184,79 @@ fn exit_status(e: &ExitInfo) -> TerminalExitStatus {
         .signal(e.signal.clone())
 }
 
+/// One of an agent's session options, as the chat header shows it. A
+/// boolean option is a two-entry select ("On"/"Off") with `boolean` set,
+/// so one dropdown widget covers both kinds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigOption {
+    pub id: String,
+    pub name: String,
+    /// The current value id (for a boolean, "true" or "false").
+    pub current: String,
+    /// `(value id, name, description)`, groups flattened.
+    pub choices: Vec<(String, String, String)>,
+    pub boolean: bool,
+}
+
+fn config_options_of(opts: &[SessionConfigOption]) -> Vec<ConfigOption> {
+    opts.iter()
+        .map(|o| match &o.kind {
+            SessionConfigKind::Select(sel) => {
+                let flat: Vec<(String, String, String)> = match &sel.options {
+                    SessionConfigSelectOptions::Ungrouped(list) => list
+                        .iter()
+                        .map(|c| {
+                            (
+                                c.value.0.to_string(),
+                                c.name.clone(),
+                                c.description.clone().unwrap_or_default(),
+                            )
+                        })
+                        .collect(),
+                    SessionConfigSelectOptions::Grouped(groups) => groups
+                        .iter()
+                        .flat_map(|g| {
+                            g.options.iter().map(move |c| {
+                                (
+                                    c.value.0.to_string(),
+                                    format!("{}: {}", g.name, c.name),
+                                    c.description.clone().unwrap_or_default(),
+                                )
+                            })
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                ConfigOption {
+                    id: o.id.0.to_string(),
+                    name: o.name.clone(),
+                    current: sel.current_value.0.to_string(),
+                    choices: flat,
+                    boolean: false,
+                }
+            }
+            SessionConfigKind::Boolean(b) => ConfigOption {
+                id: o.id.0.to_string(),
+                name: o.name.clone(),
+                current: b.current_value.to_string(),
+                choices: vec![
+                    ("true".into(), "On".into(), String::new()),
+                    ("false".into(), "Off".into(), String::new()),
+                ],
+                boolean: true,
+            },
+            _ => ConfigOption {
+                id: o.id.0.to_string(),
+                name: o.name.clone(),
+                current: String::new(),
+                choices: Vec::new(),
+                boolean: false,
+            },
+        })
+        .filter(|c| !c.choices.is_empty())
+        .collect()
+}
+
 /// One user turn for the agent: text plus any screenshots the user
 /// attached, as `(path on disk, PNG bytes)`.
 #[derive(Debug, Default)]
@@ -203,6 +282,8 @@ pub struct AcpHandle {
     prompts: mpsc::UnboundedSender<Prompt>,
     cancels: mpsc::UnboundedSender<()>,
     modes: mpsc::UnboundedSender<String>,
+    /// `(option id, value id, is boolean)`.
+    configs: mpsc::UnboundedSender<(String, String, bool)>,
 }
 
 impl AcpHandle {
@@ -220,6 +301,12 @@ impl AcpHandle {
     /// Takes effect between turns.
     pub fn set_mode(&self, id: String) {
         let _ = self.modes.send(id);
+    }
+
+    /// Change one of the options announced in `AcpEvent::ConfigOptions`.
+    /// Takes effect between turns; the agent answers with the full list.
+    pub fn set_config(&self, id: String, value: String, boolean: bool) {
+        let _ = self.configs.send((id, value, boolean));
     }
 }
 
@@ -299,6 +386,7 @@ pub fn start(
     let (prompt_tx, prompt_rx) = mpsc::unbounded_channel();
     let (cancel_tx, cancel_rx) = mpsc::unbounded_channel();
     let (mode_tx, mode_rx) = mpsc::unbounded_channel();
+    let (config_tx, config_rx) = mpsc::unbounded_channel();
     let command_owned = command.to_owned();
     let events_for_err = events.clone();
     std::thread::Builder::new()
@@ -314,15 +402,13 @@ pub fn start(
                     return;
                 }
             };
-            if let Err(e) = rt.block_on(run(
-                command_owned,
-                cwd,
-                events.clone(),
-                prompt_rx,
-                cancel_rx,
-                mode_rx,
-                resume,
-            )) {
+            let inbox = Inbox {
+                prompts: prompt_rx,
+                cancels: cancel_rx,
+                modes: mode_rx,
+                configs: config_rx,
+            };
+            if let Err(e) = rt.block_on(run(command_owned, cwd, events.clone(), inbox, resume)) {
                 let _ = events.send(AcpEvent::Error(e.to_string()));
             }
             let _ = events.send(AcpEvent::Closed);
@@ -332,6 +418,7 @@ pub fn start(
         prompts: prompt_tx,
         cancels: cancel_tx,
         modes: mode_tx,
+        configs: config_tx,
     }
 }
 
@@ -496,15 +583,27 @@ fn terminal_meta_events(
     }
 }
 
+/// The GUI's requests to the agent thread, one channel per kind.
+struct Inbox {
+    prompts: mpsc::UnboundedReceiver<Prompt>,
+    cancels: mpsc::UnboundedReceiver<()>,
+    modes: mpsc::UnboundedReceiver<String>,
+    configs: mpsc::UnboundedReceiver<(String, String, bool)>,
+}
+
 async fn run(
     command: String,
     cwd: PathBuf,
     events: mpsc::UnboundedSender<AcpEvent>,
-    mut prompts: mpsc::UnboundedReceiver<Prompt>,
-    mut cancels: mpsc::UnboundedReceiver<()>,
-    mut modes: mpsc::UnboundedReceiver<String>,
+    inbox: Inbox,
     resume: Option<String>,
 ) -> agent_client_protocol::Result<()> {
+    let Inbox {
+        mut prompts,
+        mut cancels,
+        mut modes,
+        mut configs,
+    } = inbox;
     let agent = AcpAgent::from_str(&command)?;
     // Each handler closure owns its own sender (closures are `move`).
     let ev_notify = events.clone();
@@ -830,27 +929,37 @@ async fn run(
             // Resume a stored session when asked (and the agent can), else
             // start fresh. A load replays the history as notifications
             // before it answers, so the transcript fills in first.
-            let (sid, session_modes) = match resume {
+            let (sid, session_modes, config_options) = match resume {
                 Some(id) if can_load => {
                     let loaded = cx
                         .send_request(LoadSessionRequest::new(SessionId::new(id.as_str()), cwd))
                         .block_task()
                         .await?;
-                    (SessionId::new(id.as_str()), loaded.modes)
+                    (
+                        SessionId::new(id.as_str()),
+                        loaded.modes,
+                        loaded.config_options,
+                    )
                 }
                 Some(_) => {
                     let _ = ev_main.send(AcpEvent::Error(
                         "This agent cannot load stored sessions; starting a new one.".into(),
                     ));
                     let session = new_session(&cx, cwd, &auth_methods, &name, &ev_main).await?;
-                    (session.session_id, session.modes)
+                    (session.session_id, session.modes, session.config_options)
                 }
                 None => {
                     let session = new_session(&cx, cwd, &auth_methods, &name, &ev_main).await?;
-                    (session.session_id, session.modes)
+                    (session.session_id, session.modes, session.config_options)
                 }
             };
             let _ = ev_main.send(AcpEvent::Ready { agent: name });
+            if let Some(opts) = &config_options {
+                let list = config_options_of(opts);
+                if !list.is_empty() {
+                    let _ = ev_main.send(AcpEvent::ConfigOptions(list));
+                }
+            }
             if let Some(m) = session_modes {
                 let _ = ev_main.send(AcpEvent::Modes {
                     current: m.current_mode_id.0.to_string(),
@@ -890,7 +999,32 @@ async fn run(
                         }
                         continue;
                     }
-                    // Both channels closed: the GUI dropped the handle.
+                    Some((id, value, boolean)) = configs.recv() => {
+                        let v: SessionConfigOptionValue = if boolean {
+                            SessionConfigOptionValue::from(value == "true")
+                        } else {
+                            SessionConfigOptionValue::from(value.as_str())
+                        };
+                        let req = SetSessionConfigOptionRequest::new(
+                            sid.clone(),
+                            SessionConfigId::new(id.as_str()),
+                            v,
+                        );
+                        match cx.send_request(req).block_task().await {
+                            Ok(resp) => {
+                                let _ = ev_main.send(AcpEvent::ConfigOptions(
+                                    config_options_of(&resp.config_options),
+                                ));
+                            }
+                            Err(e) => {
+                                let _ = ev_main.send(AcpEvent::Error(format!(
+                                    "could not change {id}: {e}"
+                                )));
+                            }
+                        }
+                        continue;
+                    }
+                    // All channels closed: the GUI dropped the handle.
                     else => break,
                 };
                 let fut = cx
@@ -1037,6 +1171,7 @@ mod tests {
         let mut saw_permission = false;
         let mut saw_terminal = false;
         let mut modes: Option<(String, usize)> = None;
+        let mut config_rounds = 0;
         let mut mode_changed: Option<String> = None;
         let mut stop = None;
         let mut terms: std::collections::HashMap<String, crate::terminal::TermSession> =
@@ -1128,6 +1263,19 @@ mod tests {
                     handle.set_mode("accept".into());
                 }
                 AcpEvent::ModeChanged(id) => mode_changed = Some(id),
+                AcpEvent::ConfigOptions(list) => {
+                    // First sighting: model + thinking; ask for the other
+                    // model and expect the list back with it current.
+                    if config_rounds == 0 {
+                        assert_eq!(list.len(), 2, "{list:?}");
+                        assert_eq!(list[0].current, "sonnet");
+                        assert!(list[1].boolean);
+                        handle.set_config("model".into(), "opus".into(), false);
+                    } else {
+                        assert_eq!(list[0].current, "opus", "{list:?}");
+                    }
+                    config_rounds += 1;
+                }
                 AcpEvent::ReadFile { path, reply, .. } => {
                     let _ = reply.send(std::fs::read_to_string(path).map_err(|e| e.to_string()));
                 }

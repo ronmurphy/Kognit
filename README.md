@@ -279,6 +279,10 @@ nothing configured) is the one place to pick what Kognit talks to:
   Windows; the first message downloads the agent, which can take a
   minute. Agents shipped only as downloads get a link to their site.
 
+An agent's own options (its model, a thinking level, toggles) appear as
+dropdowns in the chat header next to the Mode picker, when it offers any;
+Claude Code and most registry agents do.
+
 Each agent signs you in its own way the first time; when it asks, Kognit
 tells it to and says so in the chat, and a browser window or terminal
 prompt appears. The list is refreshed from the registry when the window
