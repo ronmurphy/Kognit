@@ -9,7 +9,13 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### The transcript names the agent that is speaking - commit: pending
+### Opening another folder clears finished Tasks rows and the Changes list - commit: pending
+- Seen in Copilot's first run: the Tasks pane still listed Claude Code's
+  commands from the previous folder. Finished rows and the Changes list
+  now go with the folder; running commands stay until they end.
+- Files: `crates/kognit-app/src/app.rs`.
+
+### The transcript names the agent that is speaking - commit: bb9f7dc
 - Replies were headed "Claude" whatever the agent; with Copilot connected
   through Connect an assistant (the first non-Claude agent in Kognit),
   that read wrong. The speaker label, the input hint and the "changed n

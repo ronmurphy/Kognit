@@ -347,6 +347,10 @@ impl KognitApp {
             Ok(false) => {}
             Err(e) => tracing::warn!("could not prepare .kognit/: {e}"),
         }
+        // Finished commands belong to the folder they ran in; running
+        // ones stay listed so they can still be stopped.
+        self.tasks.clear_finished();
+        self.changes.clear();
         self.files.set_root(path.clone());
         self.settings.last_workspace = Some(path);
         if let Err(e) = self.settings.save() {
