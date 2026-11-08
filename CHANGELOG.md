@@ -9,7 +9,16 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### Opening another folder clears finished Tasks rows and the Changes list - commit: pending
+### The review says what you decided - commit: pending
+- Each change's header now carries its decision in a glyph and a word:
+  "● undecided", "✓ keep" / "✓ apply", "✗ revert" / "✗ skip", and a
+  decided change dims a little. The finishing button is filled in the
+  accent and named for what it does ("Finish: keep 1, revert 0"), since
+  Accept and Reject only mark changes and that was easy to miss. Brad's
+  note after Copilot's second edit.
+- Files: `crates/kognit-app/src/review.rs`.
+
+### Opening another folder clears finished Tasks rows and the Changes list - commit: 10b435a
 - Seen in Copilot's first run: the Tasks pane still listed Claude Code's
   commands from the previous folder. Finished rows and the Changes list
   now go with the folder; running commands stay until they end.

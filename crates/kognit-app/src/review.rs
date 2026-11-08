@@ -33,17 +33,25 @@ pub fn review_ui(ui: &mut egui::Ui, review: &mut DiffReview, applied: bool) -> R
                 action = ReviewAction::Discard;
             }
             let accepted = review.count(Decision::Accepted);
+            let rest = total - accepted;
+            // The one button that ends the review: filled in the accent so
+            // it reads as the next step; Accept/Reject only mark changes.
             let apply_label = if applied {
-                format!("Keep {accepted}, revert the rest")
+                format!("Finish: keep {accepted}, revert {rest}")
             } else {
-                format!("Apply {accepted} accepted")
+                format!("Finish: apply {accepted}, skip {rest}")
             };
+            let palette = crate::theme::palette(ui.ctx());
             if ui
-                .add_enabled(accepted > 0 || applied, egui::Button::new(apply_label))
+                .add_enabled(
+                    accepted > 0 || applied,
+                    egui::Button::new(egui::RichText::new(apply_label).color(palette.base))
+                        .fill(palette.accent),
+                )
                 .on_hover_text(if applied {
-                    "Rejected and undecided changes are reverted"
+                    "Rejected and undecided changes are reverted; the review closes"
                 } else {
-                    "Undecided changes are left out"
+                    "Undecided changes are left out; the review closes"
                 })
                 .clicked()
             {
@@ -59,12 +67,12 @@ pub fn review_ui(ui: &mut egui::Ui, review: &mut DiffReview, applied: bool) -> R
         });
     });
     ui.weak(format!(
-        "{} accepted, {} rejected, {} undecided. {}",
+        "{} accepted, {} rejected, {} undecided. Mark each change, then Finish. {}",
         review.count(Decision::Accepted),
         review.count(Decision::Rejected),
         review.count(Decision::Pending),
         if applied {
-            "Changes are already in the file; reject to revert."
+            "Changes are already in the file; rejected ones are reverted."
         } else {
             "Undecided changes are not applied."
         }
@@ -102,6 +110,21 @@ pub fn review_ui(ui: &mut egui::Ui, review: &mut DiffReview, applied: bool) -> R
                                 .small()
                                 .weak(),
                             );
+                            // The decision, in words and a glyph, so a
+                            // marked change is unmistakable at a glance.
+                            let (glyph, word, colour) = match (hunk.decision, applied) {
+                                (Decision::Pending, _) => ("●", "undecided", palette.muted),
+                                (Decision::Accepted, true) => ("✓", "keep", palette.ok),
+                                (Decision::Accepted, false) => ("✓", "apply", palette.ok),
+                                (Decision::Rejected, true) => ("✗", "revert", palette.err),
+                                (Decision::Rejected, false) => ("✗", "skip", palette.err),
+                            };
+                            ui.label(
+                                egui::RichText::new(format!("{glyph} {word}"))
+                                    .small()
+                                    .strong()
+                                    .color(colour),
+                            );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -129,6 +152,11 @@ pub fn review_ui(ui: &mut egui::Ui, review: &mut DiffReview, applied: bool) -> R
                         });
                         ui.add_space(2.0);
 
+                        // A decided change steps back a little; the undecided
+                        // ones are the ones still asking for a look.
+                        if hunk.decision != Decision::Pending {
+                            ui.set_opacity(0.6);
+                        }
                         // The diff lines themselves. Spacing is tightened so
                         // the block reads like a terminal diff.
                         ui.spacing_mut().item_spacing.y = 0.0;
