@@ -9,7 +9,13 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### A project's own checker: kognit.toml, Run check, Godot and generic parsing - commit: pending
+### The jumped-to line flashes - commit: pending
+- After a link, a Problems row or a Changes row jumps the editor to a
+  line, that line carries a translucent accent band that fades over a
+  second and a half, so the eye lands where the caret did.
+- Files: `crates/kognit-app/src/editor.rs`.
+
+### A project's own checker: kognit.toml, Run check, Godot and generic parsing - commit: 3cc0d81
 - `kognit.toml` at the workspace root (committed) or `.kognit/kognit.toml`
   (personal, overrides) can name `[check] command = "..."`. It backs a
   **Run check** button in the Problems pane (a Tasks row, output in the

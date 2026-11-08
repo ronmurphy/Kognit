@@ -73,6 +73,9 @@ pub struct EditorPane {
     /// scrolls to a caret the widget moved itself, so `goto_line` (a link,
     /// a Problems row) asks for it here and the draw does it.
     pending_scroll: Option<usize>,
+    /// A line to tint for a moment after a jump: `(char index, when)`.
+    /// The eye finds the caret in a long file that way.
+    flash: Option<(usize, Instant)>,
     pub status: String,
     /// Cursor and selection as of the last frame.
     pub caret: Caret,
@@ -99,6 +102,7 @@ impl EditorPane {
             md_theme_key: u64::MAX,
             hl_cache: None,
             pending_scroll: None,
+            flash: None,
             status: String::new(),
             caret: Caret::default(),
             find: FindState::default(),
@@ -564,6 +568,10 @@ impl EditorPane {
         let gutter = (digits as f32 + 1.5) * char_w;
         let muted = palette.muted;
         let pending_scroll = self.pending_scroll.take();
+        if let Some(idx) = pending_scroll {
+            self.flash = Some((idx, Instant::now()));
+        }
+        let flash = self.flash;
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -620,6 +628,30 @@ impl EditorPane {
                         .translate(output.galley_pos.to_vec2());
                     ui.scroll_to_rect(rect, Some(egui::Align::Center));
                     ui.ctx().request_repaint();
+                }
+                // The tint: a translucent band over the jumped-to row that
+                // fades out over a second and a half.
+                if let Some((idx, since)) = flash {
+                    const FLASH_SECS: f32 = 1.5;
+                    let t = since.elapsed().as_secs_f32();
+                    if t < FLASH_SECS {
+                        let row = output
+                            .galley
+                            .pos_from_cursor(egui::text::CCursor::new(idx))
+                            .translate(output.galley_pos.to_vec2());
+                        let band = egui::Rect::from_min_max(
+                            egui::pos2(ui.clip_rect().left(), row.top() - 1.0),
+                            egui::pos2(ui.clip_rect().right(), row.bottom() + 1.0),
+                        );
+                        let alpha = (70.0 * (1.0 - t / FLASH_SECS)) as u8;
+                        ui.painter().rect_filled(
+                            band,
+                            2.0,
+                            palette.accent.gamma_multiply(alpha as f32 / 255.0),
+                        );
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(40));
+                    }
                 }
 
                 if response.changed() {
@@ -714,6 +746,12 @@ impl EditorPane {
                 }
             });
         self.hl_cache = cache;
+        if self
+            .flash
+            .is_some_and(|(_, since)| since.elapsed().as_secs_f32() >= 1.5)
+        {
+            self.flash = None;
+        }
     }
 
     fn preview(&mut self, ui: &mut egui::Ui) {
