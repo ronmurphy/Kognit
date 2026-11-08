@@ -9,7 +9,17 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-07
 
-### Header options: no duplicate Mode, toggles carry their name - commit: pending
+### Header hints from the agent's own look at the window - commit: pending
+- The Mode picker shows a small "auto" tag when Settings' auto-approve is
+  on, since Kognit then answers every question the mode asks with Allow.
+- MCP tool rows read "egui: attach" instead of `mcp__egui__attach`, and
+  the auto-approved line is quieter and uses the same name.
+- The Mode and backend dropdowns have accessible names (hover text), so
+  screen readers and the inspector can tell them apart. All from the
+  Claude Code agent's first look at Kognit through the egui MCP server.
+- Files: `crates/kognit-app/src/chat.rs`.
+
+### Header options: no duplicate Mode, toggles carry their name - commit: a1d3324
 - Claude Code lists its session mode among the config options too, so
   the header showed two Mode pickers; the option tagged "mode" is
   skipped. On/off options read "Fast mode: Off" instead of a bare "Off".

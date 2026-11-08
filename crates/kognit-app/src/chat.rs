@@ -499,7 +499,7 @@ impl ChatPanel {
                     self.entries.push(Entry::Tool {
                         // One line per tool row: a long command would
                         // otherwise widen the whole panel.
-                        name: truncate(&title, 90),
+                        name: truncate(&pretty_tool_name(&title), 90),
                         summary: format!("[{kind}]"),
                         result,
                         image: None,
@@ -545,7 +545,7 @@ impl ChatPanel {
                         }) = self.entries.get_mut(idx)
                         {
                             if let Some(t) = title {
-                                *name = truncate(&t, 90);
+                                *name = truncate(&pretty_tool_name(&t), 90);
                             }
                             let done = match status.as_deref() {
                                 Some("completed") => {
@@ -797,8 +797,10 @@ impl ChatPanel {
                 }
                 if self.auto_approve {
                     // The user opted in via Settings. Still leave a trace.
-                    self.entries
-                        .push(Entry::Info(format!("Auto-approved: {detail}")));
+                    self.entries.push(Entry::Info(format!(
+                        "auto-approved {}",
+                        pretty_tool_name(&detail)
+                    )));
                     req.reply(UserReply::Approved(true));
                     continue;
                 }
@@ -1691,11 +1693,27 @@ impl ChatPanel {
                                     r.on_hover_text(desc);
                                 }
                             }
-                        });
+                        })
+                        .response
+                        .on_hover_text("Mode: how much the agent asks before acting");
                     if picked != current {
                         if let Some(h) = &self.acp {
                             h.set_mode(picked);
                         }
+                    }
+                    if self.auto_approve {
+                        // The mode decides what the agent asks; Kognit's
+                        // auto-approve then answers every question with
+                        // yes, so an asking mode is not really asking.
+                        ui.label(
+                            egui::RichText::new("auto")
+                                .small()
+                                .color(ui.visuals().warn_fg_color),
+                        )
+                        .on_hover_text(
+                            "Auto-approve is on (Settings): whatever this mode asks, \
+                                 Kognit answers Allow. Turn it off for the mode to matter.",
+                        );
                     }
                 }
                 // The agent's own options: model, thinking level, toggles.
@@ -1747,7 +1765,9 @@ impl ChatPanel {
                         for b in [Backend::Api, Backend::Acp] {
                             ui.selectable_value(&mut backend, b, b.label());
                         }
-                    });
+                    })
+                    .response
+                    .on_hover_text("Backend: the Claude API, or an agent over ACP");
                 if backend != header.backend {
                     action.backend = Some(backend);
                 }
@@ -2567,6 +2587,18 @@ fn summarize_tool_input(name: &str, input: &serde_json::Value) -> String {
     }
 }
 
+/// MCP tools reach the agent as `mcp__<server>__<tool>`; the row reads
+/// better as `server: tool`. Anything else is left as it is.
+fn pretty_tool_name(title: &str) -> String {
+    match title.strip_prefix("mcp__") {
+        Some(rest) => match rest.split_once("__") {
+            Some((server, tool)) => format!("{server}: {tool}"),
+            None => rest.to_owned(),
+        },
+        None => title.to_owned(),
+    }
+}
+
 fn truncate(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         s.to_owned()
@@ -2864,6 +2896,17 @@ mod tests {
         // No workspace: relative paths cannot be checked, nothing is linked.
         assert!(linkify_paths(text, 0, None).targets.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_tool_names_read_as_server_and_tool() {
+        assert_eq!(pretty_tool_name("mcp__egui__attach"), "egui: attach");
+        assert_eq!(
+            pretty_tool_name("mcp__egui__widget_tree"),
+            "egui: widget_tree"
+        );
+        assert_eq!(pretty_tool_name("Read notes.md"), "Read notes.md");
+        assert_eq!(pretty_tool_name("mcp__odd"), "odd");
     }
 
     #[test]
