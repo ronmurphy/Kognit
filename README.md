@@ -132,6 +132,17 @@ layer can be understood on its own.
   slow push never stalls the window, and it never prompts: a push that
   needs a password reports git's message instead. While an agent works,
   the pane only reads, as the To do pane does.
+- The **Web** pane, a tab beside the Editor (View ▸ Web), reads the web
+  as text without a browser engine: pages are fetched and turned into
+  Markdown, and links open in the pane (Ctrl+click or middle click sends
+  one to your browser). Type an address, or words to search the web
+  (DuckDuckGo) or crates.io (the menu beside the address). A crate's page
+  is built from crates.io's API: description, the `Cargo.toml` line,
+  docs.rs and repository links, downloads, versions and the README.
+  docs.rs and other documentation read well; pages built by JavaScript do
+  not, and **Browser** opens those in your own. **Copy** puts the page on
+  the clipboard as Markdown, ready to paste into the chat. Pictures are
+  left out.
 - Review Claude's changes as a diff before they land: accept or reject each
   hunk, then apply. Applied changes are one undo step. When several files
   changed, they are reviewed one at a time. (Reviews can be turned off in

@@ -39,6 +39,8 @@ mod timefmt;
 mod todo;
 mod usage;
 mod usage_pane;
+mod web;
+mod web_pane;
 mod window_state;
 mod workspace;
 

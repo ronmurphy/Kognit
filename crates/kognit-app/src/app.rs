@@ -90,6 +90,8 @@ pub struct KognitApp {
     todo: crate::todo::TodoPane,
     /// The Git pane (beside Files): status, staging, commit, push.
     git: crate::git_pane::GitPane,
+    /// The Web pane (beside the Editor): pages read as Markdown.
+    web: crate::web_pane::WebPane,
     /// The MCP pane: what the agent does with Kognit's tools.
     mcp_pane: crate::mcp_pane::McpPane,
     usage_pane: crate::usage_pane::UsagePane,
@@ -190,6 +192,7 @@ impl KognitApp {
             memory: crate::memory::MemoryPane::default(),
             todo: crate::todo::TodoPane::default(),
             git: crate::git_pane::GitPane::default(),
+            web: crate::web_pane::WebPane::default(),
             mcp_pane: crate::mcp_pane::McpPane::default(),
             usage_pane: crate::usage_pane::UsagePane::default(),
             connect: crate::connect::ConnectDialog::default(),
@@ -1236,6 +1239,22 @@ impl KognitApp {
                 }
                 ui.add_enabled(false, egui::Button::new(format!("{} Editor", tick(true))))
                     .on_disabled_hover_text("The editor is always shown.");
+                let web_showing = crate::layout::is_showing(&self.layout, crate::layout::Pane::Web);
+                if ui
+                    .button(format!("{} Web", tick(web_showing)))
+                    .on_hover_text(
+                        "Documentation, crates and web searches, read as text. A tab \
+                         beside the Editor.",
+                    )
+                    .clicked()
+                {
+                    if web_showing {
+                        crate::layout::activate(&mut self.layout, crate::layout::Pane::Editor);
+                    } else {
+                        self.show_web();
+                    }
+                    ui.close();
+                }
                 if files != self.settings.show_files || chat != self.settings.show_chat {
                     self.settings.show_files = files;
                     self.settings.show_chat = chat;
@@ -1607,6 +1626,7 @@ impl KognitApp {
                             }
                         }
                     }
+                    Pane::Web => self.web.ui(ui, p, &self.rt),
                     Pane::Mcp => self.mcp_pane.ui(ui, p, &self.chat.mcp_activity()),
                     Pane::Usage => self.usage_pane.ui(ui, p, self.chat.usage()),
                 }
@@ -2256,6 +2276,11 @@ impl KognitApp {
         }
     }
 
+    /// Bring the Web pane forward.
+    fn show_web(&mut self) {
+        crate::layout::activate(&mut self.layout, crate::layout::Pane::Web);
+    }
+
     /// Show the sidebar on its Git tab.
     fn show_git(&mut self) {
         self.settings.show_files = true;
@@ -2773,6 +2798,7 @@ impl KognitApp {
             C::ToggleChat => self.toggle_setting(|s| &mut s.show_chat),
             C::ShowTasks => self.show_tasks(),
             C::ShowGit => self.show_git(),
+            C::ShowWeb => self.show_web(),
             C::ResetLayout => self.reset_layout(ctx),
             C::LayoutCodeFirst => self.apply_preset(crate::layout::Preset::CodeFirst),
             C::LayoutAgentFirst => self.apply_preset(crate::layout::Preset::AgentFirst),

@@ -263,12 +263,16 @@ the same rules:
   due date or priority; items that link to a file and line.
 - `fetch_url` - read a web page or docs, with a domain allowlist in Settings.
   Or use the API's server-side web search and fetch tools, which need no
-  client code.
+  client code. `web.rs` (the Web pane's fetcher, 2026-11-09) already turns
+  a page into Markdown, crates.io included; the tool needs a check that
+  refuses loopback and private addresses (Kognit's own MCP server and
+  inspector listen there), and an approval card.
 - `web_search` (Brad, 2026-11-09): a search of DuckDuckGo, Bing or Google
   by its plain HTML results page, parsed into titles, links and snippets,
-  for the API backend and over Kognit's MCP server. It would feed the web
-  browser panel on the to-do list (results there, a click opens the page).
-  Mind each engine's terms; DuckDuckGo's HTML page is the friendliest.
+  for the API backend and over Kognit's MCP server. ~~It would feed the
+  web browser panel~~: the Web pane does this for the user (DuckDuckGo's
+  HTML page, and crates.io's API); the agent tool can call the same
+  `web::fetch`. Mind each engine's terms.
 - **MCP client.** Connect external Model Context Protocol servers from
   Settings and expose their tools to the model. One feature, unbounded tools:
   databases, issue trackers, browsers. Big multiplier.

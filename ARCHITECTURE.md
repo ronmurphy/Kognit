@@ -473,6 +473,45 @@ The pane lives beside Files: the presets build the sidebar as a tab group
 of the two, an older saved layout gets Git added to Files' group, and it
 shows and hides with the sidebar (`show_files`).
 
+## The Web pane
+
+A browser engine (WebKitGTK through `wry`, or CEF) is larger than all of
+Kognit, needs system libraries, and is awkward to embed in a winit
+window on Linux (wry expects a GTK one). What a Rust developer mostly reads (docs.rs, the
+standard library, READMEs, search results) is text, so the Web pane is a
+reader: `web.rs` fetches a page with reqwest, already in the build, and
+`htmd` turns its HTML into Markdown, which `egui_commonmark` shows as it
+shows the chat. htmd parses with html5ever (pure Rust, about fifteen small
+crates); `markup5ever_rcdom` is its DOM, depended on directly at the same
+version so `web.rs` can walk the tree.
+
+From the tree, the page's `<main>` (else `<article>`, else everything) is
+converted, with navigation, headers, footers, forms, scripts and pictures
+skipped. Two sites read badly as HTML and are special-cased:
+DuckDuckGo's plain-HTML results page (`html.duckduckgo.com/html/`), whose
+result blocks are picked out by class into a numbered list, with its
+redirect links unwrapped to the real address; and crates.io, a JavaScript
+app whose HTML is empty, whose crate and search pages are rebuilt from its
+public API (`/api/v1/crates/<name>`, `/readme`, `?q=`). The User-Agent
+names the project and its repository, as crates.io asks of API clients,
+and nothing about the user. Other content types: JSON is pretty-printed,
+Markdown shown as is, text in a code block, an image as an image; bodies
+are capped at 4 MiB.
+
+Links: egui's `Hyperlink` asks for a URL to be opened by pushing an
+`OutputCommand::OpenUrl` for eframe to act on at the end of the frame. The
+pane notes how many commands there were before it drew the page and takes
+back the `OpenUrl`s the page added, so a plain click navigates in the
+pane; one marked `new_tab` (Ctrl+click, middle click) is left for the
+system browser. Relative links resolve against the page's final URL.
+
+Fetches run on the app's tokio runtime and report over a channel. Each
+navigation bumps a counter, and a reply for an older one is dropped, so a
+slow page cannot replace the one the user moved on to. `web.rs` has no
+egui in it, so an agent's `fetch_url` tool can reuse it (with a check
+against loopback and private addresses, which the user's own browsing does
+not need).
+
 ## The ACP backend
 
 `kognit-app/src/acp.rs` makes Kognit a client for the Agent Client Protocol.

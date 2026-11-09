@@ -200,7 +200,9 @@ is the client. What it does around you:
   tab, a Logs tab, a Memory pane with the notes in `.kognit/memory.md`,
   a To do pane with the checklist in `TASKLIST.md`, a Git pane beside the
   file tree (status, staging, commit, history, pull and push, which the
-  user drives; it only reads during your turn), and an MCP pane
+  user drives; it only reads during your turn), a Web pane beside the
+  editor (pages read as Markdown: docs.rs, crates.io, web searches; the
+  user may paste a page into the chat from there), and an MCP pane
   listing each call you make to Kognit's tools with its arguments and
   result.
   A picture file you name in a reply (`scratch/preview.png`) is drawn

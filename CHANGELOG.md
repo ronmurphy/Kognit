@@ -9,7 +9,31 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### A Git pane, beside Files - commit: pending
+### A Web pane that reads pages as text - commit: pending
+- Brad's to-do item "a web browser panel for online searching", without
+  a browser engine: pages are fetched with reqwest and turned into
+  Markdown with `htmd` (html5ever, pure Rust), shown with the chat's
+  Markdown renderer. New crates: `htmd` and `markup5ever_rcdom`.
+- A tab beside the Editor (both presets; an older layout gets it there).
+  Back, Forward, Reload; an address box that takes an address or search
+  words (Web: DuckDuckGo's HTML page; Crates: crates.io), selected whole
+  when clicked; Browser (open in the system browser), Copy (the page as
+  Markdown); four starting links (std, egui, the Book, Rust by Example).
+- Links open in the pane (the page's `OpenUrl` commands are taken back);
+  Ctrl+click and middle click still go to the system browser.
+- crates.io pages come from its API (facts, the Cargo.toml line, links,
+  versions, the README); DuckDuckGo results are picked out into a list
+  with the redirect links unwrapped. A page's `<main>` or `<article>` is
+  shown without navigation, headers, footers, forms or pictures.
+- `web.rs` has no egui in it, ready for an agent `fetch_url` tool.
+- Tested: unit tests (addresses, link resolving, main-part extraction,
+  search results, content types); live in the test copy: a crate page,
+  a docs.rs link followed in the pane, a web search, Back, a crate search.
+- Files: `web.rs`, `web_pane.rs` (new), `layout.rs`, `app.rs`,
+  `palette.rs`, `main.rs`, `Cargo.toml`, README, ARCHITECTURE, ROADMAP,
+  AGENT-GUIDE.
+
+### A Git pane, beside Files - commit: cb3a89f
 - Brad's to-do item "use git2 or native git". It uses the system `git`
   (his suggestion), so no new crates, and his own config, hooks and
   credentials apply as in a terminal.

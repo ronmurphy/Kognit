@@ -1,7 +1,7 @@
 //! Rearrangeable panes (UI overhaul phase 5).
 //!
-//! The window's parts (Files, Git, Editor, Chat, Terminal, Tasks, Changes, Problems,
-//! Logs, Memory, To do, MCP, Usage) are
+//! The window's parts (Files, Git, Editor, Web, Chat, Terminal, Tasks, Changes,
+//! Problems, Logs, Memory, To do, MCP, Usage) are
 //! *panes* in an `egui_tiles` tree. Containers in the tree split the space
 //! horizontally or vertically or stack panes as tabs; the user drags a
 //! pane's tab to move it, drops it beside another pane to split, or onto
@@ -29,6 +29,8 @@ pub enum Pane {
     /// with it.
     Git,
     Editor,
+    /// A tab beside the Editor: pages read as text (`web_pane.rs`).
+    Web,
     Chat,
     Terminal,
     Tasks,
@@ -42,10 +44,11 @@ pub enum Pane {
 }
 
 impl Pane {
-    pub const ALL: [Pane; 13] = [
+    pub const ALL: [Pane; 14] = [
         Pane::Files,
         Pane::Git,
         Pane::Editor,
+        Pane::Web,
         Pane::Chat,
         Pane::Terminal,
         Pane::Tasks,
@@ -78,6 +81,7 @@ impl Pane {
             Pane::Files => "Files",
             Pane::Git => "Git",
             Pane::Editor => "Editor",
+            Pane::Web => "Web",
             Pane::Chat => "Chat",
             Pane::Terminal => "Terminal",
             Pane::Tasks => "Tasks",
@@ -124,7 +128,12 @@ pub fn preset(which: Preset) -> Tree<Pane> {
         let git = tiles.insert_pane(Pane::Git);
         tiles.insert_tab_tile(vec![files, git])
     };
-    let editor = tiles.insert_pane(Pane::Editor);
+    // The Editor with the Web pane as a second tab.
+    let editor = {
+        let editor = tiles.insert_pane(Pane::Editor);
+        let web = tiles.insert_pane(Pane::Web);
+        tiles.insert_tab_tile(vec![editor, web])
+    };
     let chat = tiles.insert_pane(Pane::Chat);
     let bottom = {
         let kids = Pane::BOTTOM
@@ -189,19 +198,25 @@ fn add_missing_panes(tree: &mut Tree<Pane>) {
         if tree.tiles.find_pane(&pane).is_some() {
             continue;
         }
-        // Git belongs beside Files, when Files is in a tab group (every
-        // pane is, once the tree has been shown).
-        if pane == Pane::Git {
-            let files_group = tree
+        // Git belongs beside Files and Web beside the Editor, when that
+        // pane is in a tab group (every pane is, once the tree has been
+        // shown).
+        let sibling = match pane {
+            Pane::Git => Some(Pane::Files),
+            Pane::Web => Some(Pane::Editor),
+            _ => None,
+        };
+        if let Some(sibling) = sibling {
+            let group = tree
                 .tiles
-                .find_pane(&Pane::Files)
+                .find_pane(&sibling)
                 .and_then(|f| tree.tiles.parent_of(f))
                 .filter(|&g| {
                     tree.tiles
                         .get_container(g)
                         .is_some_and(|c| c.kind() == egui_tiles::ContainerKind::Tabs)
                 });
-            if let Some(group) = files_group {
+            if let Some(group) = group {
                 let new = tree.tiles.insert_pane(pane);
                 if let Some(Tile::Container(c)) = tree.tiles.get_mut(group) {
                     c.add_child(new);
