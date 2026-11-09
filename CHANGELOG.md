@@ -9,7 +9,31 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### A branch menu in the Git pane - commit: pending
+### Conflict help in the Git pane - commit: pending
+- When a merge, rebase, cherry-pick or revert stops on conflicts, the Git
+  pane shows a banner: how many files are in conflict and what to do next,
+  Abort (two clicks; `git <op> --abort`) and, for all but a merge,
+  Continue once no conflict is left (`--continue`). A merge finishes with
+  Commit: the message box is filled with git's "Merge branch 'x'" once,
+  and emptied again if the merge is aborted. Commit stays grey while any
+  conflict is left, and a merge may be committed with nothing staged.
+- Clicking a conflicted file shows Keep mine, Take theirs (`git checkout
+  --ours`/`--theirs`, then `git add`; swapped during a rebase, where your
+  commit is "theirs" to git) and Ask the agent, which puts a request in
+  the chat box and shows the chat; the user sends it.
+- The agent guide tells agents what that request expects: no markers
+  left, say what was kept, no staging or committing.
+- Tested: a unit test makes a real merge conflict and checks the
+  operation, the conflict, the merge message, Take theirs and abort. In
+  the test copy: a merge conflict showed the banner, the message, the
+  combined diff and the resolve row; Ask the agent filled the chat box;
+  Take theirs staged the file and the merge committed. A second merge was
+  aborted with two clicks and its message went. A rebase conflict was
+  settled with Keep mine (your commit's version, checked on disk) and
+  Continue.
+- Files: `git_pane.rs`, `chat.rs`, `app.rs`.
+
+### A branch menu in the Git pane - commit: 09e3c1a
 - Clicking the branch name opens a menu: local branches (the current one
   ticked) to switch to, remote branches with no local one yet (choosing
   `origin/x` runs `git switch --track` and makes your `x`), and a box to

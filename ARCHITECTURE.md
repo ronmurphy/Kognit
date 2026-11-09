@@ -479,6 +479,21 @@ outside, so clicking into the name box does not close it. The editor's
 header shows the branch from the pane's status read when there is one,
 since the file tree reads `.git/HEAD` only when the tree is re-read.
 
+A command that stopped for the user (a merge, rebase, cherry-pick or
+revert with conflicts) is found from the files git keeps in its folder
+meanwhile (`MERGE_HEAD`, `rebase-merge/`, `CHERRY_PICK_HEAD`,
+`REVERT_HEAD`, under `rev-parse --absolute-git-dir`, which also finds a
+worktree's). The pane then shows Abort (`git <op> --abort`) and Continue
+(`--continue`; `GIT_EDITOR=true` accepts git's prepared message). A merge
+has no Continue: it ends with a commit, so the message box gets
+`MERGE_MSG` once, and loses it again if the merge is aborted and the user
+had not changed it. Keep mine and Take theirs are `git checkout --ours` or
+`--theirs` and then `git add`, run as two steps that stop at the first
+failure (`run_steps`). A rebase swaps the sides, because it replays your
+commits onto the other branch: there "mine" is `--theirs`. Ask the agent
+only drafts a message in the chat box (`Action::AskAgent`); sending it is
+left to the user.
+
 Git is run with `GIT_TERMINAL_PROMPT=0` (there is no terminal, so a push
 that needs a password fails with git's message instead of hanging) and
 `GIT_EDITOR=true` (the message comes from the box). Paths follow `--`, and

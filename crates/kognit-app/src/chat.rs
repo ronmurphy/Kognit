@@ -500,6 +500,13 @@ impl ChatPanel {
         self.focus_input = true;
     }
 
+    /// Put text in the input box and focus it, for the user to read and
+    /// send (e.g. the Git pane's "Ask the agent" about a conflict).
+    pub fn draft(&mut self, text: &str) {
+        self.input = text.to_owned();
+        self.focus_input = true;
+    }
+
     /// Called by the app each frame so the panel knows the current setting.
     pub fn set_auto_approve(&mut self, on: bool) {
         self.auto_approve = on;

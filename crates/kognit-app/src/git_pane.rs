@@ -240,6 +240,90 @@ fn plausible_branch_name(name: &str) -> bool {
             .any(|c| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c))
 }
 
+/// A git command stopped part-way, waiting for the user: conflicts to
+/// resolve, then to carry on or give up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Operation {
+    Merge,
+    Rebase,
+    CherryPick,
+    Revert,
+}
+
+impl Operation {
+    /// Its git command, which also takes `--abort` and `--continue`.
+    fn name(self) -> &'static str {
+        match self {
+            Operation::Merge => "merge",
+            Operation::Rebase => "rebase",
+            Operation::CherryPick => "cherry-pick",
+            Operation::Revert => "revert",
+        }
+    }
+
+    /// The `git checkout` flag for "my branch's version" of a conflicted
+    /// file. A rebase swaps the sides: it replays your commits on top of
+    /// the other branch, so there `--ours` is the other branch and
+    /// `--theirs` is your commit.
+    fn mine_flag(self) -> &'static str {
+        match self {
+            Operation::Rebase => "--theirs",
+            _ => "--ours",
+        }
+    }
+
+    fn their_flag(self) -> &'static str {
+        match self {
+            Operation::Rebase => "--ours",
+            _ => "--theirs",
+        }
+    }
+
+    /// A merge is finished with a commit (the Commit button); the others
+    /// with `--continue`.
+    fn continues(self) -> bool {
+        self != Operation::Merge
+    }
+}
+
+/// Which operation is under way, from the files git keeps in its folder
+/// (`.git`) while one is.
+fn read_operation(git_dir: &Path) -> Option<Operation> {
+    if git_dir.join("rebase-merge").is_dir() || git_dir.join("rebase-apply").is_dir() {
+        Some(Operation::Rebase)
+    } else if git_dir.join("MERGE_HEAD").is_file() {
+        Some(Operation::Merge)
+    } else if git_dir.join("CHERRY_PICK_HEAD").is_file() {
+        Some(Operation::CherryPick)
+    } else if git_dir.join("REVERT_HEAD").is_file() {
+        Some(Operation::Revert)
+    } else {
+        None
+    }
+}
+
+/// The message git wrote for a merge's commit (`MERGE_MSG`), without its
+/// `#` comment lines.
+fn merge_message(git_dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(git_dir.join("MERGE_MSG")).ok()?;
+    let kept: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+    let msg = kept.join("\n").trim().to_owned();
+    (!msg.is_empty()).then_some(msg)
+}
+
+/// What "Ask the agent" puts in the chat box for a conflicted file.
+fn conflict_prompt(path: &str, op: Option<Operation>) -> String {
+    let during = op
+        .map(|o| format!(" (during a {})", o.name()))
+        .unwrap_or_default();
+    format!(
+        "`{path}` has a git conflict{during}. Please resolve it: read both sides \
+         between the <<<<<<< and >>>>>>> markers, keep what each side meant, \
+         remove the markers, and tell me what you chose. Don't stage or commit \
+         it; I will check it first."
+    )
+}
+
 /// One line of History.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Commit {
@@ -316,6 +400,9 @@ struct Snapshot {
     status: Status,
     commits: Vec<Commit>,
     branches: Branches,
+    operation: Option<Operation>,
+    /// A merge's prepared commit message.
+    merge_msg: Option<String>,
 }
 
 /// What a worker thread sends back.
@@ -341,6 +428,8 @@ pub enum Action {
     /// Files changed on disk (a discard or a pull): reload clean tabs and
     /// the file tree.
     FilesChanged,
+    /// Put this text in the chat box (not sent: the user sends it).
+    AskAgent(String),
 }
 
 /// A change the user asked for, gathered while the lists are drawn (they
@@ -360,6 +449,16 @@ enum Request {
     Switch(String),
     /// Make a new branch here and switch to it.
     NewBranch(String),
+    /// Give up the operation under way (asks twice).
+    Abort,
+    /// Carry on with a rebase, cherry-pick or revert once resolved.
+    Continue,
+    /// Resolve a conflicted file by keeping one side whole, and stage it.
+    TakeSide {
+        path: String,
+        mine: bool,
+    },
+    AskAgent(String),
 }
 
 pub struct GitPane {
@@ -373,6 +472,14 @@ pub struct GitPane {
     branches: Branches,
     /// The branch menu's "new branch" box.
     new_branch: String,
+    /// A merge, rebase, cherry-pick or revert stopped for the user.
+    operation: Option<Operation>,
+    /// What was put in the message box for a merge (`Some` once offered,
+    /// so clearing the box does not bring it back). If the merge is
+    /// aborted, the box is emptied again unless the user changed it.
+    merge_msg_offered: Option<String>,
+    /// Abort waiting for its second click.
+    confirm_abort: bool,
     checked_at: Option<Instant>,
     /// A status read is out; another is not started meanwhile.
     loading: bool,
@@ -407,6 +514,9 @@ impl Default for GitPane {
             commits: Vec::new(),
             branches: Branches::default(),
             new_branch: String::new(),
+            operation: None,
+            merge_msg_offered: None,
+            confirm_abort: false,
             checked_at: None,
             loading: false,
             running: None,
@@ -474,6 +584,18 @@ impl GitPane {
 
     /// Run a command that changes something, then read the state again.
     fn run(&mut self, ctx: &egui::Context, what: &str, args: Vec<String>, touched_files: bool) {
+        self.run_steps(ctx, what, vec![args], touched_files);
+    }
+
+    /// Run git commands one after another, stopping at the first that
+    /// fails; their texts are reported together.
+    fn run_steps(
+        &mut self,
+        ctx: &egui::Context,
+        what: &str,
+        steps: Vec<Vec<String>>,
+        touched_files: bool,
+    ) {
         let Some(top) = self.top.clone().or_else(|| self.root.clone()) else {
             return;
         };
@@ -481,11 +603,22 @@ impl GitPane {
         self.report = None;
         let what = what.to_owned();
         self.spawn(ctx, move || {
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            let result = git(&top, &args).map(|(out, err)| {
-                let text = format!("{}\n{}", out.trim(), err.trim());
-                text.trim().to_owned()
-            });
+            // `try_fold` walks the steps carrying the text so far, and
+            // stops at the first `Err` (the `?`), which becomes the result.
+            let result = steps
+                .iter()
+                .try_fold(String::new(), |mut text, step| {
+                    let args: Vec<&str> = step.iter().map(String::as_str).collect();
+                    let (out, err) = git(&top, &args)?;
+                    for part in [out.trim(), err.trim()] {
+                        if !part.is_empty() {
+                            text.push_str(part);
+                            text.push('\n');
+                        }
+                    }
+                    Ok::<String, String>(text)
+                })
+                .map(|text| text.trim().to_owned());
             Reply::Done {
                 what,
                 result,
@@ -507,6 +640,27 @@ impl GitPane {
                     self.status = Some(snap.status);
                     self.commits = snap.commits;
                     self.branches = snap.branches;
+                    self.operation = snap.operation;
+                    // A merge stopped for conflicts: its commit will want
+                    // git's message ("Merge branch 'x'"), so offer it once.
+                    if self.operation == Some(Operation::Merge) {
+                        if self.merge_msg_offered.is_none() {
+                            let msg = snap.merge_msg.unwrap_or_default();
+                            if self.message.trim().is_empty() {
+                                self.message = msg.clone();
+                            }
+                            self.merge_msg_offered = Some(msg);
+                        }
+                    } else {
+                        // The merge is over: committed (the box was cleared
+                        // then) or aborted, when its message goes too.
+                        if let Some(msg) = self.merge_msg_offered.take() {
+                            if self.message == msg {
+                                self.message.clear();
+                            }
+                        }
+                        self.confirm_abort = false;
+                    }
                     if changed {
                         self.rebuild_marks();
                     }
@@ -775,6 +929,10 @@ impl GitPane {
                     .color(p.muted),
             );
         }
+        let conflicts = status.entries.iter().filter(|e| e.conflict()).count();
+        if let Some(op) = self.operation {
+            operation_banner(ui, p, op, conflicts, idle, self.confirm_abort, &mut request);
+        }
         ui.add_space(4.0);
 
         // The commit box.
@@ -787,14 +945,22 @@ impl GitPane {
                 .desired_width(f32::INFINITY),
         );
         ui.horizontal(|ui| {
-            let can = idle && !staged.is_empty() && !self.message.trim().is_empty();
+            // A merge with its conflicts resolved may have nothing staged
+            // (every file kept as it was) and still needs its commit.
+            let finishing_merge = self.operation == Some(Operation::Merge);
+            let can = idle
+                && conflicts == 0
+                && (!staged.is_empty() || finishing_merge)
+                && !self.message.trim().is_empty();
             let label = match staged.len() {
                 0 => "Commit".to_owned(),
                 n => format!("Commit {n} staged"),
             };
             if ui
                 .add_enabled(can, egui::Button::new(label))
-                .on_disabled_hover_text(if staged.is_empty() {
+                .on_disabled_hover_text(if conflicts > 0 {
+                    "Resolve the conflicts first (files marked !), and stage them"
+                } else if staged.is_empty() && !finishing_merge {
                     "Stage files first (+ beside a change)"
                 } else {
                     "Write a message first"
@@ -915,6 +1081,16 @@ impl GitPane {
                 if self.selected.is_some() {
                     ui.add_space(6.0);
                     ui.separator();
+                    // A conflicted file: ways to settle it, above its diff.
+                    if let Some(Selected::File { path, .. }) = &self.selected {
+                        if status
+                            .entries
+                            .iter()
+                            .any(|e| &e.path == path && e.conflict())
+                        {
+                            resolve_row(ui, p, path, self.operation, idle, &mut request);
+                        }
+                    }
                     diff_view(ui, p, &self.diff);
                 }
 
@@ -956,8 +1132,9 @@ impl GitPane {
         root: &Path,
         actions: &mut Vec<Action>,
     ) {
-        // Any other click cancels a Discard that was waiting for its second.
+        // Any other click cancels a Discard or Abort waiting for its second.
         let confirming = self.confirm_discard.take();
+        let confirming_abort = std::mem::take(&mut self.confirm_abort);
         let no_commits = self.status.as_ref().is_some_and(|s| s.no_commits);
         // `--` ends git's options, so a file named like an option is still
         // a file.
@@ -1031,6 +1208,41 @@ impl GitPane {
                 self.selected = None;
                 self.run(ctx, "Switch", args, true);
             }
+            Request::Abort => {
+                let Some(op) = self.operation else { return };
+                if confirming_abort {
+                    let args = vec![op.name().into(), "--abort".into()];
+                    self.run(ctx, "Abort", args, true);
+                } else {
+                    self.confirm_abort = true;
+                }
+            }
+            Request::Continue => {
+                let Some(op) = self.operation else { return };
+                // GIT_EDITOR=true (see `git`) takes git's prepared commit
+                // message as it is, instead of opening an editor.
+                let args = vec![op.name().into(), "--continue".into()];
+                self.run(ctx, "Continue", args, true);
+            }
+            Request::TakeSide { path, mine } => {
+                // A conflict with no operation recorded (after `git stash
+                // pop`, say) has its sides as in a merge.
+                let op = self.operation.unwrap_or(Operation::Merge);
+                let flag = if mine {
+                    op.mine_flag()
+                } else {
+                    op.their_flag()
+                };
+                let what = if mine { "Keep mine" } else { "Take theirs" };
+                let steps = vec![
+                    with_paths(vec!["checkout".into(), flag.into()], vec![path.clone()]),
+                    with_paths(vec!["add".into()], vec![path]),
+                ];
+                self.run_steps(ctx, what, steps, true);
+            }
+            Request::AskAgent(path) => {
+                actions.push(Action::AskAgent(conflict_prompt(&path, self.operation)));
+            }
             Request::NewBranch(name) => {
                 self.run(
                     ctx,
@@ -1056,6 +1268,144 @@ impl GitPane {
             label.on_hover_text(text.as_str());
         }
     }
+}
+
+/// What to do while a merge, rebase, cherry-pick or revert waits: how
+/// many conflicts are left, and Continue and Abort.
+fn operation_banner(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    op: Operation,
+    conflicts: usize,
+    idle: bool,
+    confirm_abort: bool,
+    request: &mut Option<Request>,
+) {
+    egui::Frame::new()
+        .stroke(egui::Stroke::new(1.0, p.warn))
+        .corner_radius(4.0)
+        .inner_margin(6.0)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            // U+F071 is Font Awesome's warning sign.
+            ui.label(
+                egui::RichText::new(format!("\u{f071} A {} is under way", op.name()))
+                    .color(p.warn)
+                    .strong(),
+            );
+            let next = if conflicts > 0 {
+                let files = if conflicts == 1 {
+                    "file is"
+                } else {
+                    "files are"
+                };
+                format!(
+                    "{conflicts} {files} in conflict (marked !). Click one to keep a \
+                     side or ask the agent, or fix it in the editor; then stage it with +."
+                )
+            } else if op.continues() {
+                format!("No conflicts left: Continue to finish the {}.", op.name())
+            } else {
+                "No conflicts left: Commit to finish the merge.".to_owned()
+            };
+            ui.label(egui::RichText::new(next).color(p.muted).small());
+            ui.horizontal(|ui| {
+                if op.continues()
+                    && ui
+                        .add_enabled(idle && conflicts == 0, egui::Button::new("Continue"))
+                        .on_hover_text(format!("git {} --continue", op.name()))
+                        .on_disabled_hover_text("Resolve and stage the conflicts first")
+                        .clicked()
+                {
+                    *request = Some(Request::Continue);
+                }
+                let abort = if confirm_abort {
+                    egui::RichText::new("Abort?").color(p.err)
+                } else {
+                    egui::RichText::new("Abort")
+                };
+                if ui
+                    .add_enabled(idle, egui::Button::new(abort))
+                    .on_hover_text(format!(
+                        "git {} --abort: put everything back as it was before the {}{}",
+                        op.name(),
+                        op.name(),
+                        if confirm_abort {
+                            ". Click again to do it."
+                        } else {
+                            " (asks again)"
+                        }
+                    ))
+                    .clicked()
+                {
+                    *request = Some(Request::Abort);
+                }
+            });
+        });
+}
+
+/// Ways to settle a conflicted file, shown above its diff.
+fn resolve_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    path: &str,
+    op: Option<Operation>,
+    idle: bool,
+    request: &mut Option<Request>,
+) {
+    let rebase = op == Some(Operation::Rebase);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new("Resolve:").color(p.muted));
+        let take = |mine: bool| {
+            Some(Request::TakeSide {
+                path: path.to_owned(),
+                mine,
+            })
+        };
+        if ui
+            .add_enabled(idle, egui::Button::new("Keep mine").small())
+            .on_hover_text(if rebase {
+                "Use your commit's version of the whole file, dropping the other \
+                 branch's changes to it, and stage it"
+            } else {
+                "Use your branch's version of the whole file, dropping the incoming \
+                 changes to it, and stage it"
+            })
+            .clicked()
+        {
+            *request = take(true);
+        }
+        if ui
+            .add_enabled(idle, egui::Button::new("Take theirs").small())
+            .on_hover_text(if rebase {
+                "Use the other branch's version of the whole file, dropping your \
+                 commit's changes to it, and stage it"
+            } else {
+                "Use the incoming version of the whole file, dropping your branch's \
+                 changes to it, and stage it"
+            })
+            .clicked()
+        {
+            *request = take(false);
+        }
+        if ui
+            .small_button("Ask the agent")
+            .on_hover_text(
+                "Write a request in the chat box to merge both sides by hand. \
+                 You read it and send it.",
+            )
+            .clicked()
+        {
+            *request = Some(Request::AskAgent(path.to_owned()));
+        }
+    });
+    ui.label(
+        egui::RichText::new(
+            "Or double-click the file, fix the <<<<<<< ======= >>>>>>> parts, save, and stage it.",
+        )
+        .color(p.muted)
+        .small(),
+    );
 }
 
 /// The branch menu: local branches (the current one ticked), remote
@@ -1151,6 +1501,15 @@ fn read_state(root: &Path) -> Result<Option<Snapshot>, String> {
     };
     let (out, _) = git(&top, &["status", "--porcelain=v1", "-z", "--branch"])?;
     let status = parse_status(&out);
+    // Where git keeps its state: `.git`, or elsewhere for a worktree.
+    let git_dir = git(&top, &["rev-parse", "--absolute-git-dir"])
+        .map(|(out, _)| PathBuf::from(out.trim()))
+        .ok();
+    let operation = git_dir.as_deref().and_then(read_operation);
+    let merge_msg = match (operation, &git_dir) {
+        (Some(Operation::Merge), Some(dir)) => merge_message(dir),
+        _ => None,
+    };
     let branches = git(
         &top,
         &[
@@ -1175,6 +1534,8 @@ fn read_state(root: &Path) -> Result<Option<Snapshot>, String> {
         status,
         commits,
         branches,
+        operation,
+        merge_msg,
     }))
 }
 
@@ -1459,6 +1820,60 @@ mod tests {
         ] {
             assert!(!plausible_branch_name(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_merge_conflict_is_seen_and_settled() {
+        let dir = std::env::temp_dir().join(format!("kognit-git-merge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| git(&dir, args).map(|(o, _)| o);
+        run(&["init", "-q", "-b", "main"]).unwrap();
+        run(&["config", "user.email", "t@t"]).unwrap();
+        run(&["config", "user.name", "T"]).unwrap();
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        run(&["add", "-A"]).unwrap();
+        run(&["commit", "-qm", "First"]).unwrap();
+        run(&["switch", "-qc", "side"]).unwrap();
+        std::fs::write(dir.join("a.txt"), "side\n").unwrap();
+        run(&["commit", "-qam", "Side"]).unwrap();
+        run(&["switch", "-q", "main"]).unwrap();
+        std::fs::write(dir.join("a.txt"), "main\n").unwrap();
+        run(&["commit", "-qam", "Main"]).unwrap();
+        assert!(run(&["merge", "side"]).is_err(), "the merge should stop");
+
+        let snap = read_state(&dir).unwrap().unwrap();
+        assert_eq!(snap.operation, Some(Operation::Merge));
+        assert!(snap.status.entries[0].conflict());
+        assert_eq!(snap.merge_msg.as_deref(), Some("Merge branch 'side'"));
+
+        // Take theirs, as the pane does it: their side whole, then staged.
+        let flag = Operation::Merge.their_flag();
+        run(&["checkout", flag, "--", "a.txt"]).unwrap();
+        run(&["add", "--", "a.txt"]).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "side\n"
+        );
+        let snap = read_state(&dir).unwrap().unwrap();
+        assert!(!snap.status.entries.iter().any(Entry::conflict));
+        assert_eq!(snap.operation, Some(Operation::Merge), "until committed");
+
+        run(&["merge", "--abort"]).unwrap();
+        let snap = read_state(&dir).unwrap().unwrap();
+        assert_eq!(snap.operation, None);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "main\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_rebase_swaps_the_sides() {
+        assert_eq!(Operation::Rebase.mine_flag(), "--theirs");
+        assert_eq!(Operation::Merge.mine_flag(), "--ours");
+        assert!(conflict_prompt("a.rs", Some(Operation::Rebase)).contains("during a rebase"));
     }
 
     #[test]

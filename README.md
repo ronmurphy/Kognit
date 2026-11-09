@@ -138,7 +138,13 @@ layer can be understood on its own.
   branch, track a remote one (`origin/x` becomes your `x`), or type a name
   to make a new branch here. Git carries uncommitted changes across a
   switch when they don't clash, and refuses (saying which files) when they
-  do. Double-click a file to open it. Git runs in the background, so a
+  do. When a merge, rebase, cherry-pick or revert stops on conflicts, a
+  banner says so, with Abort (click twice) and, once the conflicts are
+  resolved, Continue (a merge finishes with Commit, its message already
+  filled in). Click a conflicted file (marked !) for Keep mine, Take
+  theirs (either one takes that side's whole file and stages it), or Ask
+  the agent, which writes a request in the chat box for you to send.
+  Double-click a file to open it. Git runs in the background, so a
   slow push never stalls the window, and it never prompts: a push that
   needs a password reports git's message instead. While an agent works,
   the pane only reads, as the To do pane does. The file tree marks what

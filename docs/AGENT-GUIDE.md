@@ -155,6 +155,11 @@ Git:
   this break": `git_blame` the lines, then `git_show` the hash.
 - `git_commit(message, paths)`: approval card with the message and files;
   commits only the listed paths; refuses ignored and secret-looking files.
+- Conflicts: the Git pane's "Ask the agent" puts a request in the chat to
+  resolve a file with `<<<<<<<`, `=======` and `>>>>>>>` markers. Edit it
+  to one working version with no markers left, say what you kept from each
+  side, and leave staging and committing to the user: the pane's + and
+  Commit, or Continue during a rebase.
 
 Web:
 

@@ -1632,6 +1632,9 @@ impl KognitApp {
                                     self.request_open_file(path)
                                 }
                                 crate::git_pane::Action::FilesChanged => self.reload_clean_tabs(),
+                                crate::git_pane::Action::AskAgent(text) => {
+                                    self.draft_for_agent(&text)
+                                }
                             }
                         }
                     }
@@ -2294,6 +2297,14 @@ impl KognitApp {
     fn show_git(&mut self) {
         self.settings.show_files = true;
         crate::layout::activate(&mut self.layout, crate::layout::Pane::Git);
+    }
+
+    /// Put `text` in the chat box and show the chat, for the user to read
+    /// and send (the Git pane's "Ask the agent").
+    fn draft_for_agent(&mut self, text: &str) {
+        self.chat.draft(text);
+        self.settings.show_chat = true;
+        crate::layout::activate(&mut self.layout, crate::layout::Pane::Chat);
     }
 
     /// Files changed on disk outside the editor (a discard or a pull in the
@@ -3190,6 +3201,7 @@ impl eframe::App for KognitApp {
             match action {
                 crate::git_pane::Action::OpenFile(path) => self.request_open_file(path),
                 crate::git_pane::Action::FilesChanged => self.reload_clean_tabs(),
+                crate::git_pane::Action::AskAgent(text) => self.draft_for_agent(&text),
             }
         }
         layout::set_visible(&mut self.layout, Pane::Chat, self.settings.show_chat);

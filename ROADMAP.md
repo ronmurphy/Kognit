@@ -51,8 +51,11 @@ history. See `ARCHITECTURE.md` for how things are built.
 - **Git awareness in the UI.** ~~A Git pane~~ done 2026-11-09 (status,
   stage, unstage, discard, diff, commit, history, fetch, pull, push, with
   the system `git`), git marks in the file tree, and a branch menu
-  (switch, track a remote branch, make a new one), all done 2026-11-09.
-  Still to do: merge-conflict help.
+  (switch, track a remote branch, make a new one), and conflict help (a
+  banner for a merge, rebase, cherry-pick or revert under way, with
+  Continue and Abort; Keep mine, Take theirs or Ask the agent per file),
+  all done 2026-11-09. Next, perhaps: conflict blocks highlighted in the
+  editor, with a keep-this-side button on each, as other editors do.
 - **Command palette** (Ctrl+Shift+P) once there are enough commands.
 
 ## Tool backlog for the AI
