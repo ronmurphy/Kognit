@@ -2546,6 +2546,11 @@ impl KognitApp {
             .show_separator_line(false)
             .show(ui, |ui| {
                 let clicked = title(ui, false);
+                // egui's default scroll bar floats over the content, right
+                // where each row's × sits. A solid bar gets a column of its
+                // own when the list overflows, so the × stays clickable.
+                // (Set on this panel's `ui`, so it reaches nothing else.)
+                ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
                 egui::ScrollArea::vertical()
                     .id_salt("open_rows")
                     .auto_shrink([false, false])

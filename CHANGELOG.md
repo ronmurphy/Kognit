@@ -9,7 +9,15 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-08
 
-### A resumed session shows its last reply straight away - commit: pending
+### The Open list's scroll bar no longer covers the close buttons - commit: pending
+- egui's default scroll bar floats over the content, and in the side bar's
+  Open list that is exactly where each row's × sits, so with more tabs
+  than fit the × was hard to hit (Brad's screenshot). That list now uses a
+  solid scroll bar, which takes a column of its own when it is needed.
+  Checked with ten open files: the × sits beside the bar and closes the tab.
+- Files: `crates/kognit-app/src/app.rs`.
+
+### A resumed session shows its last reply straight away - commit: 57d10bf
 - Found by Brad on the first resume of this conversation inside Kognit:
   the last reply was missing until he sent a message. A session load
   replays the history before `Ready`, and the final reply stayed in the
