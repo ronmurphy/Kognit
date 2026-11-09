@@ -113,6 +113,22 @@ pub type AcpWrite = (PathBuf, String, oneshot::Sender<Result<(), String>>);
 
 pub const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
+/// A first guess at how wide History, New chat and Stop are together,
+/// before they have been drawn once and measured.
+const HEADER_BUTTONS_WIDTH: f32 = 230.0;
+
+/// In a wrapping row, start a new line unless `width` more points (plus the
+/// gap before them) fit on this one. For widgets placed inside a scope of
+/// their own, which egui cannot move to the next line as a whole.
+fn wrap_for(ui: &mut egui::Ui, width: f32) {
+    let needed = width + ui.spacing().item_spacing.x;
+    // `cursor().left() > max_rect().left()`: not already at a line's start,
+    // where a new line would only leave this one empty.
+    if ui.available_size_before_wrap().x < needed && ui.cursor().left() > ui.max_rect().left() {
+        ui.end_row();
+    }
+}
+
 /// What the agent needs to know about the editor when a prompt is sent.
 #[derive(Clone, Default)]
 pub struct AgentContext {
@@ -268,6 +284,11 @@ pub struct ChatPanel {
     /// Set when a resume switched the agent to Claude Code; passed to the
     /// app in `HeaderAction` so it lands in the settings.
     switched_command: Option<String>,
+    /// How wide the header's buttons were last frame, to decide whether
+    /// they fit at the end of the pickers' last line.
+    header_buttons_width: f32,
+    /// The Stop button's width when last shown (a guess until then).
+    stop_button_width: f32,
     /// The open workspace, for Claude Code's per-folder session store.
     workspace: Option<PathBuf>,
     /// A prompt sent before the agent finished starting up.
@@ -351,6 +372,8 @@ impl ChatPanel {
             acp_session_id: None,
             own_sessions: Vec::new(),
             switched_command: None,
+            header_buttons_width: HEADER_BUTTONS_WIDTH,
+            stop_button_width: 50.0,
             acp_resume: None,
             pending_resume: None,
             workspace: None,
@@ -1730,14 +1753,15 @@ impl ChatPanel {
         if menu.inner.inner.is_none() {
             self.history_menu_open = false;
         }
-        if self.busy
-            && self.backend == Backend::Acp
-            && ui
+        if self.busy && self.backend == Backend::Acp {
+            let stop = ui
                 .button("Stop")
-                .on_hover_text("Cancel the agent's current turn")
-                .clicked()
-        {
-            self.cancel_acp();
+                .on_hover_text("Cancel the agent's current turn");
+            // Remembered so the header can keep room for it between turns.
+            self.stop_button_width = stop.rect.width();
+            if stop.clicked() {
+                self.cancel_acp();
+            }
         }
         if !reversed {
             new_chat(ui, self);
@@ -1760,15 +1784,21 @@ impl ChatPanel {
             }
         }
         action.acp_command = self.switched_command.take();
-        // The header: the pickers, then History / New chat / Stop. In a wide
-        // pane the buttons sit at the right of the same row; in a narrow one
-        // they get a row of their own, so nothing is pushed past the edge
-        // (the pane's tab bar carries the title).
-        let wide = ui.available_width() >= 620.0;
-        ui.horizontal(|ui| {
+        // The header: the pickers, then History / New chat / Stop. The row
+        // wraps: a dropdown that does not fit goes to the next line, and the
+        // buttons sit at the right of the last line when there is room, else
+        // on a line of their own. Nothing may poke past the pane's edge,
+        // because in egui one over-wide row widens everything under it too
+        // (the transcript would then run off the edge as well).
+        ui.horizontal_wrapped(|ui| {
             // The model picker takes what room there is, within reason.
             let model_width = (ui.available_width() - 40.0).clamp(120.0, 200.0);
-            ui.add_enabled_ui(!self.busy, |ui| {
+            // The pickers are disabled during a turn (changes go between
+            // turns). Each sits in its own enabled/disabled scope, and
+            // `wrap_for` moves to a new line first when it would not fit:
+            // a scope is a box of its own, so it cannot wrap as a unit.
+            let enabled = !self.busy;
+            {
                 if header.backend == Backend::Api {
                     // Model picker: the live list from the API, or just the
                     // configured model while the list is loading/unavailable.
@@ -1779,32 +1809,38 @@ impl ChatPanel {
                         .find(|m| m.id == model)
                         .map(display_label)
                         .unwrap_or_else(|| model.clone());
-                    egui::ComboBox::from_id_salt("model_pick")
-                        .selected_text(label)
-                        .width(model_width)
-                        .show_ui(ui, |ui| {
-                            if header.models.is_empty() {
-                                let current = model.clone();
-                                ui.selectable_value(&mut model, current.clone(), current);
-                                ui.weak("(model list not loaded)");
-                            }
-                            for m in header.models {
-                                ui.selectable_value(&mut model, m.id.clone(), display_label(m));
-                            }
-                        });
+                    wrap_for(ui, model_width);
+                    ui.add_enabled_ui(enabled, |ui| {
+                        egui::ComboBox::from_id_salt("model_pick")
+                            .selected_text(label)
+                            .width(model_width)
+                            .show_ui(ui, |ui| {
+                                if header.models.is_empty() {
+                                    let current = model.clone();
+                                    ui.selectable_value(&mut model, current.clone(), current);
+                                    ui.weak("(model list not loaded)");
+                                }
+                                for m in header.models {
+                                    ui.selectable_value(&mut model, m.id.clone(), display_label(m));
+                                }
+                            });
+                    });
                     if model != header.current_model {
                         action.model = Some(model);
                     }
                     // Effort picker.
                     let mut effort = header.current_effort.to_owned();
-                    egui::ComboBox::from_id_salt("effort_pick")
-                        .selected_text(&effort)
-                        .width(70.0)
-                        .show_ui(ui, |ui| {
-                            for e in EFFORT_LEVELS {
-                                ui.selectable_value(&mut effort, e.to_owned(), e);
-                            }
-                        });
+                    wrap_for(ui, 70.0);
+                    ui.add_enabled_ui(enabled, |ui| {
+                        egui::ComboBox::from_id_salt("effort_pick")
+                            .selected_text(&effort)
+                            .width(70.0)
+                            .show_ui(ui, |ui| {
+                                for e in EFFORT_LEVELS {
+                                    ui.selectable_value(&mut effort, e.to_owned(), e);
+                                }
+                            });
+                    });
                     if effort != header.current_effort {
                         action.effort = Some(effort);
                     }
@@ -1822,19 +1858,22 @@ impl ChatPanel {
                         .find(|(id, _, _)| *id == current)
                         .map(|(_, n, _)| n.as_str())
                         .unwrap_or("mode");
-                    egui::ComboBox::from_id_salt("acp_mode_pick")
-                        .selected_text(label)
-                        .width(120.0)
-                        .show_ui(ui, |ui| {
-                            for (id, name, desc) in &self.acp_modes {
-                                let r = ui.selectable_value(&mut picked, id.clone(), name);
-                                if !desc.is_empty() {
-                                    r.on_hover_text(desc);
+                    wrap_for(ui, 120.0);
+                    ui.add_enabled_ui(enabled, |ui| {
+                        egui::ComboBox::from_id_salt("acp_mode_pick")
+                            .selected_text(label)
+                            .width(120.0)
+                            .show_ui(ui, |ui| {
+                                for (id, name, desc) in &self.acp_modes {
+                                    let r = ui.selectable_value(&mut picked, id.clone(), name);
+                                    if !desc.is_empty() {
+                                        r.on_hover_text(desc);
+                                    }
                                 }
-                            }
-                        })
-                        .response
-                        .on_hover_text("Mode: how much the agent asks before acting");
+                            })
+                            .response
+                            .on_hover_text("Mode: how much the agent asks before acting");
+                    });
                     if picked != current {
                         if let Some(h) = &self.acp {
                             h.set_mode(picked);
@@ -1874,20 +1913,23 @@ impl ChatPanel {
                         value_name.to_owned()
                     };
                     let mut picked = opt.current.clone();
-                    egui::ComboBox::from_id_salt(("acp_cfg", &opt.id))
-                        .selected_text(label)
-                        .width(130.0)
-                        .show_ui(ui, |ui| {
-                            ui.label(egui::RichText::new(&opt.name).weak().small());
-                            for (value, name, desc) in &opt.choices {
-                                let r = ui.selectable_value(&mut picked, value.clone(), name);
-                                if !desc.is_empty() {
-                                    r.on_hover_text(desc);
+                    wrap_for(ui, 130.0);
+                    ui.add_enabled_ui(enabled, |ui| {
+                        egui::ComboBox::from_id_salt(("acp_cfg", &opt.id))
+                            .selected_text(label)
+                            .width(130.0)
+                            .show_ui(ui, |ui| {
+                                ui.label(egui::RichText::new(&opt.name).weak().small());
+                                for (value, name, desc) in &opt.choices {
+                                    let r = ui.selectable_value(&mut picked, value.clone(), name);
+                                    if !desc.is_empty() {
+                                        r.on_hover_text(desc);
+                                    }
                                 }
-                            }
-                        })
-                        .response
-                        .on_hover_text(&opt.name);
+                            })
+                            .response
+                            .on_hover_text(&opt.name);
+                    });
                     if picked != opt.current {
                         change = Some((opt.id.clone(), picked, opt.boolean));
                     }
@@ -1897,20 +1939,23 @@ impl ChatPanel {
                 }
                 // Backend picker.
                 let mut backend = header.backend;
-                egui::ComboBox::from_id_salt("backend_pick")
-                    .selected_text(backend.label())
-                    .width(110.0)
-                    .show_ui(ui, |ui| {
-                        for b in [Backend::Api, Backend::Acp] {
-                            ui.selectable_value(&mut backend, b, b.label());
-                        }
-                    })
-                    .response
-                    .on_hover_text("Backend: the Claude API, or an agent over ACP");
+                wrap_for(ui, 110.0);
+                ui.add_enabled_ui(enabled, |ui| {
+                    egui::ComboBox::from_id_salt("backend_pick")
+                        .selected_text(backend.label())
+                        .width(110.0)
+                        .show_ui(ui, |ui| {
+                            for b in [Backend::Api, Backend::Acp] {
+                                ui.selectable_value(&mut backend, b, b.label());
+                            }
+                        })
+                        .response
+                        .on_hover_text("Backend: the Claude API, or an agent over ACP");
+                });
                 if backend != header.backend {
                     action.backend = Some(backend);
                 }
-            });
+            }
             if provider.is_none()
                 && header.backend == Backend::Api
                 && ui
@@ -1925,15 +1970,30 @@ impl ChatPanel {
             {
                 action.open_connect = true;
             }
-            if wide {
+            // Room left on this line (`before_wrap`: up to the edge, not
+            // counting the lines a wrapping layout could still add), against
+            // the buttons' width as last drawn. Stop shows only during an
+            // agent's turn; room is kept for it between turns too, so the
+            // header does not gain or lose a line each time a turn starts.
+            let gap = ui.spacing().item_spacing.x;
+            let stop_room = if self.backend == Backend::Acp && !self.busy {
+                self.stop_button_width + gap
+            } else {
+                0.0
+            };
+            let needed = self.header_buttons_width + stop_room + gap;
+            let drawn = if ui.available_size_before_wrap().x >= needed {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     self.header_buttons(ui, true);
-                });
-            }
+                })
+            } else {
+                ui.end_row();
+                ui.horizontal(|ui| self.header_buttons(ui, false))
+            };
+            // The child's rect covers just the buttons, so this is their
+            // real width for the next frame's decision.
+            self.header_buttons_width = drawn.response.rect.width().max(1.0);
         });
-        if !wide {
-            ui.horizontal(|ui| self.header_buttons(ui, false));
-        }
         ui.separator();
 
         // Input box at the bottom; transcript fills the rest.

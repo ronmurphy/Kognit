@@ -492,6 +492,23 @@ restored from Settings, which sends `Decorations(true)` live and is read
 in `main.rs` before the window is built. egui 0.37 and winit implement the
 moves on X11 and Wayland.
 
+## Fitting narrow panes
+
+Panes can be narrow (the chat pane in the Code first layout is about 400
+points in a 1400 window), and in egui one row wider than its pane does
+more harm than poking out: placing it grows the parent's `max_rect`, so
+every widget after it, the whole transcript included, is laid out to the
+wider width and runs off the edge too. So rows of controls wrap. The chat
+header is a `horizontal_wrapped` row; each picker is in its own
+`add_enabled_ui` scope (they are disabled during a turn), and because a
+scope cannot move to the next line as a whole, `wrap_for` ends the line
+first when the picker's set width would not fit. History, New chat and
+Stop go at the right of the last line when they fit, measured from the
+previous frame, with room kept for Stop between turns so the header does
+not change height when a turn starts; otherwise they get a line of their
+own. A new control row anywhere should do the same: wrap, or check its
+width.
+
 ## Code colours
 
 `code_theme.rs` turns a `Palette` into a syntect `Theme` in one of two

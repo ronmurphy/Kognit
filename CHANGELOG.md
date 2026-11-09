@@ -9,7 +9,19 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-08
 
-### History you can tell sessions apart in - commit: pending
+### The chat header wraps to fit a narrow pane - commit: pending
+- In the Code first layout the chat pane is about 400 points wide and the
+  ACP header (mode, model, thinking, backend, History, New chat) was
+  wider. egui then laid out everything below at that width too, so
+  transcript lines and the approval card ran off the right edge.
+- The header now wraps: a dropdown that does not fit starts a new line,
+  and History / New chat / Stop sit at the right of the last line when
+  there is room (measured, with room kept for Stop so the header keeps
+  its height when a turn starts), else on a line of their own. Checked
+  live at 800, 1000, 1400, 2400 and 2700 points wide, ACP and API.
+- Files: `crates/kognit-app/src/chat.rs`, `ARCHITECTURE.md`.
+
+### History you can tell sessions apart in - commit: d887092
 - After the teleport, Brad could not tell which History row was this
   conversation: three rows shared one title, times were UTC (01:22 for
   20:22), every session started from Kognit was titled "[Note from
