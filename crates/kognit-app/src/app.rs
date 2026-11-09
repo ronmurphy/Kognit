@@ -110,6 +110,10 @@ pub struct KognitApp {
     /// keyed by resolved path, holding the text *before* it did. Diffed
     /// against the disk when the turn ends so the user still gets a review.
     acp_native_before: std::collections::HashMap<PathBuf, String>,
+    /// Those of `acp_native_before` whose "before" is the user's unsaved
+    /// text in the editor rather than the disk: git's view of the disk must
+    /// not replace it (see `collect_native_edits`).
+    acp_native_unsaved: std::collections::HashSet<PathBuf>,
     /// Git's view of the workspace when the current ACP turn began, so
     /// edits made with tools that name no file are still caught.
     acp_git_before: Option<crate::gitwatch::Snapshot>,
@@ -211,6 +215,7 @@ impl KognitApp {
             shell_jobs: Vec::new(),
             acp_terminal_seq: 0,
             acp_native_before: std::collections::HashMap::new(),
+            acp_native_unsaved: std::collections::HashSet::new(),
             acp_git_before: None,
             acp_turns_held: 0,
             acp_waiters: Vec::new(),
@@ -2022,10 +2027,27 @@ impl KognitApp {
     /// the open document if it was one of them.
     fn collect_native_edits(&mut self) {
         let mut snapshots = std::mem::take(&mut self.acp_native_before);
-        // Git fallback: anything dirty now that was not when the turn
-        // began, unless a tool call already told us about the file.
+        let unsaved = std::mem::take(&mut self.acp_native_unsaved);
         if let (Some(before), Some(root)) = (self.acp_git_before.take(), self.files.root()) {
-            for c in crate::gitwatch::changes_since(std::path::Path::new(root), &before) {
+            let root = std::path::Path::new(root);
+            // A tool call's snapshot is the file as the call was announced.
+            // A shell command earlier in the turn (or in an earlier turn
+            // held with this one while the screen was locked) may already
+            // have changed it, and the review would miss that. Git's view
+            // from the turn's start is older, so where git knows the file,
+            // its text is the "before". (Not for the user's unsaved text:
+            // that is what a revert must bring back.)
+            for (path, text) in snapshots.iter_mut() {
+                if unsaved.contains(path) {
+                    continue;
+                }
+                if let Some(start) = crate::gitwatch::text_at(root, &before, path) {
+                    *text = start;
+                }
+            }
+            // Git fallback: anything dirty now that was not when the turn
+            // began, unless a tool call already told us about the file.
+            for c in crate::gitwatch::changes_since(root, &before) {
                 snapshots.entry(c.path).or_insert(c.before);
             }
         }
@@ -2218,6 +2240,7 @@ impl KognitApp {
                         == Some(resolved.as_path())
                         && self.editor.doc.is_dirty();
                     let before = if open_unsaved {
+                        self.acp_native_unsaved.insert(resolved.clone());
                         self.editor.doc.text().to_owned()
                     } else {
                         text.unwrap_or_default()

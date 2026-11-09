@@ -923,7 +923,11 @@ async fn run(
                     SessionUpdate::ToolCall(t) => {
                         terminal_meta_events(t.meta.as_ref(), Some(&t.title), &mut extra);
                         let paths = touched_paths(&t.locations, &t.content);
-                        if !paths.is_empty() {
+                        // Not before `Ready`: that is a loaded session's
+                        // history being replayed, and a snapshot taken now
+                        // would make the next turn's review show the
+                        // user's own edits since then as the agent's.
+                        if !paths.is_empty() && watch_notify.ready.load(Ordering::Relaxed) {
                             extra.push(AcpEvent::FilesMayChange(with_texts(paths, &cwd_notify)));
                         }
                         AcpEvent::ToolCall {
@@ -944,7 +948,8 @@ async fn run(
                             u.fields.locations.as_deref().unwrap_or(&[]),
                             u.fields.content.as_deref().unwrap_or(&[]),
                         );
-                        if !paths.is_empty() {
+                        // As above: none from a replayed history.
+                        if !paths.is_empty() && watch_notify.ready.load(Ordering::Relaxed) {
                             extra.push(AcpEvent::FilesMayChange(with_texts(paths, &cwd_notify)));
                         }
                         AcpEvent::ToolUpdate {

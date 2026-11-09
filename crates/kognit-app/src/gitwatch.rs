@@ -26,6 +26,17 @@ pub struct Snapshot {
     /// A dirty file we could not read as text (binary, too big) is in the
     /// map with `None`, so it is known to be dirty but never diffed.
     files: HashMap<PathBuf, Option<String>>,
+    /// HEAD's commit when the snapshot was taken (`None`: no commits yet).
+    /// A file that was clean then held that commit's text, even if the
+    /// agent commits during the turn and HEAD moves on.
+    head: Option<String>,
+}
+
+impl Snapshot {
+    /// The revision a clean file's "before" comes from.
+    fn rev(&self) -> &str {
+        self.head.as_deref().unwrap_or("HEAD")
+    }
 }
 
 #[cfg(test)]
@@ -37,6 +48,7 @@ impl Snapshot {
                 .iter()
                 .map(|p| (PathBuf::from(p), Some(String::new())))
                 .collect(),
+            head: None,
         }
     }
 
@@ -90,8 +102,8 @@ fn dirty_paths(root: &Path) -> Option<Vec<PathBuf>> {
 
 /// The file's text in git's HEAD commit, or `None` if git has no copy (a
 /// new file) or it is not text.
-fn head_text(root: &Path, rel: &Path) -> Option<String> {
-    let spec = format!("HEAD:{}", rel.to_string_lossy());
+fn head_text(root: &Path, rev: &str, rel: &Path) -> Option<String> {
+    let spec = format!("{rev}:{}", rel.to_string_lossy());
     let out = Command::new("git")
         .args(["show", &spec])
         .current_dir(root)
@@ -101,6 +113,20 @@ fn head_text(root: &Path, rel: &Path) -> Option<String> {
         return None;
     }
     String::from_utf8(out.stdout).ok()
+}
+
+/// The commit HEAD points at, or `None` in a repository with no commits.
+fn head_commit(root: &Path) -> Option<String> {
+    let out = Command::new("git")
+        .args(["rev-parse", "--verify", "--quiet", "HEAD"])
+        .current_dir(root)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (!id.is_empty()).then_some(id)
 }
 
 /// Read a workspace file as text if it is small enough and is text.
@@ -123,7 +149,22 @@ pub fn take(root: &Path) -> Option<Snapshot> {
             (p, text)
         })
         .collect();
-    Some(Snapshot { files })
+    Some(Snapshot {
+        files,
+        head: head_commit(root),
+    })
+}
+
+/// What `path` (absolute) held when `before` was taken, if git can say:
+/// its text then if it was dirty, else its text in that moment's HEAD.
+/// `None` when git has no answer: outside the workspace, unreadable then,
+/// or in no commit (a file made since, or one git ignores).
+pub fn text_at(root: &Path, before: &Snapshot, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(root).ok()?;
+    match before.files.get(rel) {
+        Some(text) => text.clone(),
+        None => head_text(root, before.rev(), rel),
+    }
 }
 
 /// After the turn: every file whose text differs from the snapshot (or
@@ -142,7 +183,7 @@ pub fn changes_since(root: &Path, before: &Snapshot) -> Vec<Changed> {
             Some(None) => continue,
             // Clean before: git's copy is the "before". A new untracked
             // file has none, so it shows as created from empty.
-            None => head_text(root, &rel).unwrap_or_default(),
+            None => head_text(root, before.rev(), &rel).unwrap_or_default(),
         };
         if before_text != after {
             out.push(Changed {
@@ -225,5 +266,42 @@ mod tests {
         // parent-free check by asking for a path git does not know)
         let _ = std::fs::remove_dir_all(&dir);
         assert!(take(&dir).is_none());
+    }
+
+    /// `text_at` gives the file as the turn found it: the dirty text kept
+    /// then, or the commit HEAD was on then, not one the agent made since.
+    #[test]
+    fn text_at_gives_the_file_as_the_turn_found_it() {
+        let dir = std::env::temp_dir().join(format!("kognit-textat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q"]);
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "bee\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "init"]);
+        std::fs::write(dir.join("b.txt"), "bee\nuser line\n").unwrap();
+        let snap = take(&dir).unwrap();
+
+        // The "agent": a shell edit, a commit, then more edits.
+        std::fs::write(dir.join("a.txt"), "one\nshell\n").unwrap();
+        git(&dir, &["commit", "-qam", "mid-turn"]);
+        std::fs::write(dir.join("a.txt"), "one\nshell\nedit\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "fresh\n").unwrap();
+
+        // Clean then: the first commit's text, not the mid-turn one's.
+        assert_eq!(
+            text_at(&dir, &snap, &dir.join("a.txt")).as_deref(),
+            Some("one\n")
+        );
+        // Dirty then: the text kept in the snapshot.
+        assert_eq!(
+            text_at(&dir, &snap, &dir.join("b.txt")).as_deref(),
+            Some("bee\nuser line\n")
+        );
+        // Made since, or outside the workspace: git can't say.
+        assert_eq!(text_at(&dir, &snap, &dir.join("new.txt")), None);
+        assert_eq!(text_at(&dir, &snap, Path::new("/etc/hostname")), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

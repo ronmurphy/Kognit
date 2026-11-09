@@ -9,7 +9,29 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### The review says which file of how many it is showing - commit: pending
+### Reviews after a restart, or of a file a shell and the Edit tool both changed, show the right "before" - commit: pending
+- The mystery third file in the locked-screen test: after a restart,
+  Kognit reloads the Claude Code session, which replays its history, tool
+  calls included. Those replayed calls took "before" snapshots of the
+  files they named, with the text on disk at the load. The next turn's
+  review then showed docs/UI-DESIGN.md (named in an earlier test) as
+  changed, and rejecting brought back a line removed long before. Worse,
+  an edit the user saved before the agent's first turn after a restart
+  would have shown as the agent's, and rejecting it would have undone it.
+  Now `acp.rs` only sends `FilesMayChange` after `Ready`.
+- The gap noted in the last test: a file written by a shell command and
+  then changed with the Edit tool (in one turn, or in turns held together
+  while the screen was locked) was reviewed from the Edit tool's
+  snapshot, so the shell's part was missing. Now git's turn-start text
+  wins where git knows the file (`gitwatch::text_at`), except for the
+  user's unsaved editor text. A git snapshot also pins HEAD's commit, so
+  a commit the agent makes during the turn does not become the "before".
+- Tested: a unit test for `text_at` (dirty then, clean then with a
+  mid-turn commit, a new file, a path outside the workspace); the fake
+  agent's phone turn in the test copy still reviews both its files.
+- Files: `gitwatch.rs`, `app.rs`, `acp.rs`, `ARCHITECTURE.md`.
+
+### The review says which file of how many it is showing - commit: 9ad5635
 - Brad's suggestion after the locked-screen test: with several changed
   files the review showed one and gave no sign that more were waiting,
   or that Finish was the step that brought up the next.

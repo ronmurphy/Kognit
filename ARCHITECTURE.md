@@ -638,8 +638,26 @@ the first time it is seen in a turn (editor text if open, else disk,
 file back, and every difference becomes an applied `FileChange` for the same
 review; if the file is open, the editor is reloaded from disk first so the
 review's "editor holds `after`" check passes. Files the agent edits without
-announcing them (a shell `sed`, say) are still invisible; a file watcher is
-the eventual answer to that.
+announcing them (a shell `sed`, say) are caught from git's view of the
+workspace instead (`gitwatch.rs`): a snapshot of the dirty files, and the
+commit HEAD is on, when the turn starts, compared with the disk when it
+ends.
+
+Where both know a file, git's turn-start text wins (`gitwatch::text_at`).
+A tool call's snapshot is the file as the call was announced, which can be
+after a shell command in the same turn, or in an earlier turn held with it
+while the screen was locked, already changed it; the review would show
+only the later change, and a revert would keep the earlier one. The pinned
+commit matters when the agent commits during the turn: HEAD then holds its
+own work, not what the file held before. The user's unsaved editor text is
+the exception (`acp_native_unsaved`): that is what a revert must restore.
+
+Snapshots are only taken after `Ready`. Loading a stored session replays
+its history, tool calls included, and those used to be snapshotted as if
+they were happening now: the next turn's review then showed whatever
+changed since the load as the agent's, the user's own saved edits
+included, and rejecting it would have undone them. (Found when a review
+after a restart offered to bring back a line removed long before.)
 
 Kognit advertises the ACP terminal capability. `terminal/create` starts a
 `TermSession::command` in the panel (new tab, scrubbed environment, working
