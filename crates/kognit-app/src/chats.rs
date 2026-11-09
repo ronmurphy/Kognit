@@ -157,6 +157,7 @@ mod tests {
                 Entry::Assistant {
                     text: "hi".into(),
                     thinking: String::new(),
+                    speaker: "Claude".into(),
                 },
             ],
             history: vec![Message::user_text("hello")],
@@ -191,5 +192,21 @@ mod tests {
         assert_eq!(t.chars().count(), TITLE_CHARS);
         assert!(t.ends_with('…'));
         assert!(new_id().len() > 12);
+    }
+
+    #[test]
+    fn replies_saved_before_speaker_names_still_load() {
+        // A chat saved by an older Kognit has no `speaker` on its replies;
+        // it loads with an empty one, and the panel shows the current name.
+        let e: Entry =
+            serde_json::from_str(r#"{"Assistant":{"text":"hi","thinking":""}}"#).unwrap();
+        assert_eq!(
+            e,
+            Entry::Assistant {
+                text: "hi".into(),
+                thinking: String::new(),
+                speaker: String::new(),
+            }
+        );
     }
 }

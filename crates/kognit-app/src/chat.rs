@@ -171,6 +171,12 @@ pub(crate) enum Entry {
     Assistant {
         text: String,
         thinking: String,
+        /// Who wrote it ("Claude", "Copilot"...), fixed when it arrives so
+        /// switching agents or backends later does not relabel old replies.
+        /// Empty in chats saved before this existed; those show the
+        /// current speaker. (`serde(default)` lets them load.)
+        #[serde(default)]
+        speaker: String,
     },
     Tool {
         name: String,
@@ -420,6 +426,10 @@ impl ChatPanel {
     /// Agents often report a package-like name; keep the readable part.
     pub fn speaker(&self) -> String {
         match &self.acp_agent_name {
+            // Claude Code's adapter calls itself "claude-agent-acp"; it is Claude.
+            Some(name) if self.backend == Backend::Acp && acp::is_claude_code(name) => {
+                "Claude".into()
+            }
             Some(name) if self.backend == Backend::Acp => {
                 let short = name.rsplit('/').next().unwrap_or(name);
                 let short = short.strip_suffix("-acp").unwrap_or(short);
@@ -483,6 +493,7 @@ impl ChatPanel {
             self.entries.push(Entry::Assistant {
                 text: std::mem::take(&mut self.streaming_text),
                 thinking: std::mem::take(&mut self.streaming_thinking),
+                speaker: self.speaker(),
             });
         }
         self.streaming_text.clear();
@@ -496,6 +507,7 @@ impl ChatPanel {
         let mut keep = true;
         while let Ok(ev) = rx.try_recv() {
             match ev {
+                AcpEvent::Agent(name) => self.acp_agent_name = Some(name),
                 AcpEvent::Ready { agent, session } => {
                     if !self.own_sessions.contains(&session) {
                         self.own_sessions.push(session.clone());
@@ -760,7 +772,12 @@ impl ChatPanel {
                             self.entries.push(match item {
                                 crate::claude_sessions::Item::User(t) => Entry::User(t),
                                 crate::claude_sessions::Item::Assistant { text, thinking } => {
-                                    Entry::Assistant { text, thinking }
+                                    // A Claude Code session: Claude wrote it.
+                                    Entry::Assistant {
+                                        text,
+                                        thinking,
+                                        speaker: "Claude".into(),
+                                    }
                                 }
                                 crate::claude_sessions::Item::Tool { name, summary } => {
                                     Entry::Tool {
@@ -1526,6 +1543,7 @@ impl ChatPanel {
                     self.entries.push(Entry::Assistant {
                         text,
                         thinking: std::mem::take(&mut self.streaming_thinking),
+                        speaker: "Claude".into(),
                     });
                 }
                 self.streaming_text.clear();
@@ -2261,13 +2279,22 @@ impl ChatPanel {
                         .response;
                     Self::copy_menu(&r, text, &whole, &mut copied);
                 }
-                Entry::Assistant { text, thinking } => {
+                Entry::Assistant {
+                    text,
+                    thinking,
+                    speaker: who,
+                } => {
+                    let who = if who.is_empty() {
+                        speaker
+                    } else {
+                        who.as_str()
+                    };
                     let r = ui
                         .scope(|ui| {
                             // Tool-call turns often carry no prose, just reasoning;
                             // don't print an empty "Claude" heading for those.
                             if !text.trim().is_empty() {
-                                ui.label(egui::RichText::new(speaker).strong().small());
+                                ui.label(egui::RichText::new(who).strong().small());
                             }
                             if show_thinking && !thinking.trim().is_empty() {
                                 egui::CollapsingHeader::new(

@@ -46,6 +46,8 @@ use tokio::sync::{mpsc, oneshot};
 /// What the agent thread tells the GUI.
 #[derive(Debug)]
 pub enum AcpEvent {
+    /// The agent's name, sent right after `initialize`, before any replay.
+    Agent(String),
     /// Connected, initialised, session created (or loaded). `session` is
     /// its id, so the History menu can mark the one open here.
     Ready {
@@ -919,6 +921,10 @@ async fn run(
                 .agent_info
                 .map(|i| i.name)
                 .unwrap_or_else(|| "agent".into());
+            // Say who it is straight away: loading a session replays its old
+            // replies before `Ready`, and the transcript labels them with
+            // this name.
+            let _ = ev_main.send(AcpEvent::Agent(name.clone()));
             let can_load = init.agent_capabilities.load_session;
             let auth_methods = init.auth_methods.clone();
             // Whether `session/prompt` may carry image blocks. Claude Code

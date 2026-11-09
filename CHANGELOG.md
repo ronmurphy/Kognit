@@ -9,7 +9,17 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-08
 
-### The chat header wraps to fit a narrow pane - commit: pending
+### Each reply keeps the name of the agent that wrote it - commit: pending
+- The speaker label above a reply came from whichever agent was current,
+  so switching from an ACP agent to the API backend relabelled the
+  agent's earlier replies "Claude". Replies now carry their speaker,
+  set when they arrive (saved chats from before load with none and show
+  the current name). The agent's name is sent right after `initialize`
+  (`AcpEvent::Agent`), so replies replayed by a session load are labelled
+  too, and Claude Code's adapter is labelled "Claude", not "Claude-agent".
+- Files: `crates/kognit-app/src/chat.rs`, `acp.rs`, `chats.rs`.
+
+### The chat header wraps to fit a narrow pane - commit: 8b4966d
 - In the Code first layout the chat pane is about 400 points wide and the
   ACP header (mode, model, thinking, backend, History, New chat) was
   wider. egui then laid out everything below at that width too, so
