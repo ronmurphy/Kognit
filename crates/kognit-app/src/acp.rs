@@ -35,7 +35,7 @@ use agent_client_protocol::v1::schema::{
     RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
     SessionConfigId, SessionConfigKind, SessionConfigOption, SessionConfigOptionValue,
     SessionConfigSelectOptions, SessionId, SessionModeId, SessionNotification, SessionUpdate,
-    SetSessionConfigOptionRequest, SetSessionModeRequest, TerminalExitStatus,
+    SetSessionConfigOptionRequest, SetSessionModeRequest, SystemPrompt, TerminalExitStatus,
     TerminalOutputRequest, TerminalOutputResponse, TextContent, ToolCallContent,
     WaitForTerminalExitRequest, WaitForTerminalExitResponse, WriteTextFileRequest,
     WriteTextFileResponse,
@@ -55,6 +55,8 @@ pub enum AcpEvent {
     Ready {
         agent: String,
         session: String,
+        /// Where Kognit's guide reached the agent.
+        guide: GuidePlace,
     },
     /// The agent's stored sessions for this folder, newest first:
     /// `(id, title, updated)`, `updated` as the agent sent it (RFC 3339,
@@ -191,6 +193,12 @@ pub enum AcpEvent {
     RemoteControlSent(String),
     /// The answer to `RemoteControlSent` is complete, or why it failed.
     RemoteControlDone(Result<(), String>),
+    /// A loaded session's system prompt lacks Kognit's guide, so Kognit is
+    /// sending it as a message of its own, before `Ready` (and before
+    /// Remote Control). The agent's short answer streams as `Text`.
+    GuideSent,
+    /// That message's turn ended (or failed, with why).
+    GuideDone(Result<(), String>),
     /// The connection ended (agent exited or we closed it).
     Closed,
 }
@@ -436,19 +444,61 @@ pub fn resolve_command(command: &str) -> Result<String, String> {
 /// with `cwd` as the session's working directory. Events arrive on `events`.
 /// Dropping the handle closes the prompt channel, which ends the connection
 /// and shuts the child down.
-/// Spawn the agent. With `resume`, load that stored session instead of
-/// creating a new one; the agent replays its history as notifications and
-/// then continues with full context. `tools` is Kognit's MCP server
-/// (`mcp.rs`), offered to the agent in the session's MCP server list.
-/// With `remote_control` (a session name), Claude Code's Remote Control is
-/// turned on before the session is reported ready.
+/// What a new agent is set up with, besides its command and folder.
+/// `..Default::default()` leaves the rest unset (each is an `Option`).
+#[derive(Default)]
+pub struct Setup {
+    /// A stored session to load instead of creating a new one; the agent
+    /// replays its history as notifications and then continues with full
+    /// context.
+    pub resume: Option<String>,
+    /// Kognit's MCP server (`mcp.rs`), offered to the agent in the
+    /// session's MCP server list.
+    pub tools: Option<crate::mcp::Endpoint>,
+    /// A session name: Claude Code's Remote Control is turned on with it
+    /// before the session is reported ready.
+    pub remote_control: Option<String>,
+    /// What the agent should know about Kognit (`chat::acp_preamble`). It
+    /// goes into the session's system prompt when the agent takes one
+    /// (Claude Code's adapter does), so it is there before any message,
+    /// one typed on the phone included, and the user's messages stay their
+    /// own. Otherwise it goes ahead of the first prompt Kognit sends.
+    pub guide: Option<String>,
+    /// The session to resume has the guide in its system prompt already:
+    /// Kognit started it that way. Claude Code keeps a session's first
+    /// system prompt when it is loaded again and ignores a new one, so a
+    /// session that began without the guide is sent it as a message of its
+    /// own instead (`send_guide`). `claude_sessions::guide_in_system_prompt`
+    /// tells.
+    pub guide_in_session: bool,
+}
+
+/// Where Kognit's guide reached the agent, for the chat to say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuidePlace {
+    /// In the session's system prompt.
+    SystemPrompt,
+    /// Sent as a message of its own after the session loaded.
+    OwnMessage,
+    /// Kept to go ahead of the first prompt Kognit sends.
+    FirstPrompt,
+    /// There was no guide to give.
+    Nowhere,
+}
+
+/// What follows the guide when it is sent as a message of its own. It goes
+/// before the guide's closing `---` line, so a replay or History title
+/// shows nothing for this message (`claude_sessions::without_kognit_note`).
+const GUIDE_ALONE: &str = "(Kognit sent this note as a message of its own as the \
+session resumed, because the session's system prompt does not have it. Answer \
+in one short line; the user writes next.)";
+
+/// Spawn the agent, set up as `setup` says.
 pub fn start(
     command: &str,
     cwd: PathBuf,
     events: mpsc::UnboundedSender<AcpEvent>,
-    resume: Option<String>,
-    tools: Option<crate::mcp::Endpoint>,
-    remote_control: Option<String>,
+    setup: Setup,
 ) -> AcpHandle {
     let (prompt_tx, prompt_rx) = mpsc::unbounded_channel();
     let (cancel_tx, cancel_rx) = mpsc::unbounded_channel();
@@ -475,15 +525,7 @@ pub fn start(
                 modes: mode_rx,
                 configs: config_rx,
             };
-            if let Err(e) = rt.block_on(run(
-                command_owned,
-                cwd,
-                events.clone(),
-                inbox,
-                resume,
-                tools,
-                remote_control,
-            )) {
+            if let Err(e) = rt.block_on(run(command_owned, cwd, events.clone(), inbox, setup)) {
                 let _ = events.send(AcpEvent::Error(e.to_string()));
             }
             let _ = events.send(AcpEvent::Closed);
@@ -509,12 +551,14 @@ async fn new_session(
     agent_name: &str,
     events: &mpsc::UnboundedSender<AcpEvent>,
     mcp_servers: Vec<McpServer>,
+    system_prompt: Option<SystemPrompt>,
 ) -> agent_client_protocol::Result<agent_client_protocol::v1::schema::NewSessionResponse> {
-    match cx
-        .send_request(NewSessionRequest::new(cwd.clone()).mcp_servers(mcp_servers.clone()))
-        .block_task()
-        .await
-    {
+    let request = NewSessionRequest::new(cwd)
+        .mcp_servers(mcp_servers)
+        .system_prompt(system_prompt);
+    // Kept for a second try after signing in (`send_request` takes it).
+    let retry = request.clone();
+    match cx.send_request(request).block_task().await {
         Ok(s) => Ok(s),
         Err(e) if e.code == ErrorCode::AUTH_REQUIRED => {
             let Some(method) = auth_methods.first() else {
@@ -528,9 +572,7 @@ async fn new_session(
             cx.send_request(AuthenticateRequest::new(method.id().clone()))
                 .block_task()
                 .await?;
-            cx.send_request(NewSessionRequest::new(cwd).mcp_servers(mcp_servers))
-                .block_task()
-                .await
+            cx.send_request(retry).block_task().await
         }
         Err(e) => Err(e),
     }
@@ -589,6 +631,57 @@ async fn turn_on_remote_control(
     let _ = events.send(AcpEvent::RemoteControlDone(
         result.map(|_| ()).map_err(|e| e.to_string()),
     ));
+}
+
+/// Send Kognit's guide as a message of its own, to a loaded session whose
+/// system prompt lacks it (see `Setup::guide_in_session`). Like Remote
+/// Control's command, from the agent's thread, so it works while the
+/// window is paused.
+async fn send_guide(
+    cx: &ConnectionTo<Agent>,
+    sid: &SessionId,
+    guide: &str,
+    events: &mpsc::UnboundedSender<AcpEvent>,
+) {
+    let _ = events.send(AcpEvent::GuideSent);
+    let text = format!("{guide}\n\n{GUIDE_ALONE}\n\n---\n");
+    let blocks = vec![ContentBlock::Text(TextContent::new(text))];
+    let result = cx
+        .send_request(PromptRequest::new(sid.clone(), blocks))
+        .block_task()
+        .await;
+    let _ = events.send(AcpEvent::GuideDone(
+        result.map(|_| ()).map_err(|e| e.to_string()),
+    ));
+}
+
+/// A prompt with Kognit's guide in front, for an agent that takes no
+/// system prompt. The `---` line ends the guide; `claude_sessions.rs`
+/// looks for it to show the user's own words in session titles.
+fn with_guide(guide: &str, text: &str) -> String {
+    format!("{guide}\n\n---\n{text}")
+}
+
+/// A message that is one slash command for the agent, like `/remote-control`
+/// or `/compact 20`: a single line whose first word is `/` and a name.
+pub fn is_slash_command(prompt: &str) -> bool {
+    let p = prompt.trim();
+    if p.contains('\n') {
+        return false;
+    }
+    let Some(name) = p
+        .split_whitespace()
+        .next()
+        .and_then(|w| w.strip_prefix('/'))
+    else {
+        return false;
+    };
+    // `/home/brad/notes.md` is a path, not a command: a command's name is
+    // letters, digits and `-`, `_` or `:` (plugin commands), no more slashes.
+    name.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'))
 }
 
 /// The content blocks for one user turn. Pictures go first (the model
@@ -727,9 +820,7 @@ async fn run(
     cwd: PathBuf,
     events: mpsc::UnboundedSender<AcpEvent>,
     inbox: Inbox,
-    resume: Option<String>,
-    tools: Option<crate::mcp::Endpoint>,
-    remote_control: Option<String>,
+    setup: Setup,
 ) -> agent_client_protocol::Result<()> {
     let Inbox {
         mut prompts,
@@ -737,6 +828,13 @@ async fn run(
         mut modes,
         mut configs,
     } = inbox;
+    let Setup {
+        resume,
+        tools,
+        remote_control,
+        guide,
+        guide_in_session,
+    } = setup;
     let agent = AcpAgent::from_str(&command)?;
     // Each handler closure owns its own sender (closures are `move`).
     let ev_notify = events.clone();
@@ -1087,6 +1185,39 @@ async fn run(
             // Whether `session/prompt` may carry image blocks. Claude Code
             // says yes; an agent that says no gets the file path instead.
             let takes_images = init.agent_capabilities.prompt_capabilities.image;
+            // Where Kognit's guide goes. A new session gets it as its system
+            // prompt when the agent advertises `sessionCapabilities.
+            // systemPrompt` (an unstable part of ACP that Claude Code's
+            // adapter has), else ahead of the first prompt. A loaded session
+            // keeps the system prompt it began with, so it is sent the guide
+            // as a message of its own unless it began with it.
+            let loading = resume.is_some() && can_load;
+            let takes_system_prompt = init
+                .agent_capabilities
+                .session_capabilities
+                .system_prompt
+                .is_some();
+            let mut system_prompt = None;
+            let mut guide_alone = None;
+            let mut first_prompt_guide = None;
+            let place = match guide {
+                None => GuidePlace::Nowhere,
+                Some(_) if loading && guide_in_session => GuidePlace::SystemPrompt,
+                Some(text) if loading => {
+                    guide_alone = Some(text);
+                    GuidePlace::OwnMessage
+                }
+                Some(text) if takes_system_prompt => {
+                    system_prompt = Some(SystemPrompt::new(vec![ContentBlock::Text(
+                        TextContent::new(text),
+                    )]));
+                    GuidePlace::SystemPrompt
+                }
+                Some(text) => {
+                    first_prompt_guide = Some(text);
+                    GuidePlace::FirstPrompt
+                }
+            };
             // Kognit's own tools, if the agent can reach an MCP server over
             // HTTP. (Every agent must take a server it starts itself over
             // stdin, but Kognit's runs inside Kognit, so HTTP it is.)
@@ -1155,24 +1286,44 @@ async fn run(
                     let _ = ev_main.send(AcpEvent::Error(
                         "This agent cannot load stored sessions; starting a new one.".into(),
                     ));
-                    let session =
-                        new_session(&cx, cwd, &auth_methods, &name, &ev_main, mcp_servers).await?;
+                    let session = new_session(
+                        &cx,
+                        cwd,
+                        &auth_methods,
+                        &name,
+                        &ev_main,
+                        mcp_servers,
+                        system_prompt,
+                    )
+                    .await?;
                     (session.session_id, session.modes, session.config_options)
                 }
                 None => {
-                    let session =
-                        new_session(&cx, cwd, &auth_methods, &name, &ev_main, mcp_servers).await?;
+                    let session = new_session(
+                        &cx,
+                        cwd,
+                        &auth_methods,
+                        &name,
+                        &ev_main,
+                        mcp_servers,
+                        system_prompt,
+                    )
+                    .await?;
                     (session.session_id, session.modes, session.config_options)
                 }
             };
-            // Remote Control goes first, before the session counts as ready,
-            // so no prompt of the user's can get in ahead of it.
+            // The guide, then Remote Control, before the session counts as
+            // ready, so no prompt of the user's can get in ahead of them.
+            if let Some(text) = guide_alone {
+                send_guide(&cx, &sid, &text, &ev_main).await;
+            }
             if let Some(rc_name) = &remote_control {
                 turn_on_remote_control(&cx, &sid, &name, rc_name, &mut commands_rx, &ev_main).await;
             }
             let _ = ev_main.send(AcpEvent::Ready {
                 agent: name,
                 session: sid.0.to_string(),
+                guide: place,
             });
             if let Some(opts) = &config_options {
                 let list = config_options_of(opts);
@@ -1247,6 +1398,16 @@ async fn run(
                     // All channels closed: the GUI dropped the handle.
                     else => break,
                 };
+                // An agent without a system prompt gets the guide ahead of
+                // the first prompt. Not ahead of a slash command, which the
+                // agent only recognises as the whole message; the guide
+                // waits for the next prompt then.
+                let mut prompt = prompt;
+                if !is_slash_command(&prompt.text) {
+                    if let Some(guide) = first_prompt_guide.take() {
+                        prompt.text = with_guide(&guide, &prompt.text);
+                    }
+                }
                 let fut = cx
                     .send_request(PromptRequest::new(
                         sid.clone(),
@@ -1396,9 +1557,7 @@ mod tests {
             &format!("python3 {}", script.display()),
             ws.clone(),
             tx,
-            None,
-            None,
-            None,
+            Setup::default(),
         );
         assert!(handle.prompt(Prompt::text("/remote-control")));
 
@@ -1475,9 +1634,11 @@ mod tests {
                 &format!("python3 {} {flags}", script.display()),
                 ws.clone(),
                 tx,
-                Some("sess_old".into()),
-                None,
-                Some("Test laptop".into()),
+                Setup {
+                    resume: Some("sess_old".into()),
+                    remote_control: Some("Test laptop".into()),
+                    ..Default::default()
+                },
             );
             let mut seen = Vec::new();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -1516,6 +1677,143 @@ mod tests {
         assert_eq!(
             run("--no-commands"),
             ["replay: earlier question", "note", "ready"]
+        );
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// Kognit's guide goes into a new session's system prompt when the agent
+    /// takes one, so the user's prompts go as they are. An agent that does
+    /// not gets it ahead of the first prompt, once, and not ahead of a
+    /// slash command (which must be the whole message). A loaded session
+    /// that began without it is sent it as a message of its own.
+    #[test]
+    fn the_guide_goes_in_the_system_prompt_when_the_agent_takes_one() {
+        if std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("python3 not found; skipping");
+            return;
+        }
+        let ws = std::env::temp_dir().join(format!("kognit-acp-guide-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&ws);
+        std::fs::create_dir_all(&ws).unwrap();
+        let script =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/fake-acp-agent.py");
+        // Start the fake agent with `flags` and `setup` (plus a guide), send
+        // `prompts` one turn at a time, and return where `Ready` said the
+        // guide went and the agent's replies. The answer to a guide sent
+        // alone is a reply too, marked "alone: ".
+        let run = |flags: &str, setup: Setup, prompts: &[&str]| -> (GuidePlace, Vec<String>) {
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let handle = start(
+                &format!("python3 {} {flags}", script.display()),
+                ws.clone(),
+                tx,
+                Setup {
+                    guide: Some("[Note from Kognit, the editor you are running in.]".into()),
+                    ..setup
+                },
+            );
+            let mut place = None;
+            let mut replies = Vec::new();
+            let mut reply = String::new();
+            let mut next = prompts.iter();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while std::time::Instant::now() < deadline {
+                let Ok(ev) = rx.try_recv() else {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    continue;
+                };
+                // `Ready`, then each turn's end, sends the next prompt.
+                let send_next = match ev {
+                    AcpEvent::Ready { guide, .. } => {
+                        place = Some(guide);
+                        reply.clear(); // the end of a loaded session's replay
+                        true
+                    }
+                    // A loaded session's replay comes before; not a reply.
+                    AcpEvent::GuideSent => {
+                        reply.clear();
+                        false
+                    }
+                    AcpEvent::GuideDone(_) => {
+                        replies.push(format!("alone: {}", std::mem::take(&mut reply)));
+                        false
+                    }
+                    AcpEvent::Text(t) => {
+                        reply.push_str(&t);
+                        false
+                    }
+                    AcpEvent::PromptDone { .. } => {
+                        replies.push(std::mem::take(&mut reply));
+                        true
+                    }
+                    _ => false,
+                };
+                if send_next {
+                    match next.next() {
+                        Some(p) => assert!(handle.prompt(Prompt::text(*p))),
+                        None => break,
+                    }
+                }
+            }
+            (place.expect("the agent got ready"), replies)
+        };
+        // A new session, with an agent that takes a system prompt.
+        assert_eq!(
+            run("", Setup::default(), &["guide"]),
+            (
+                GuidePlace::SystemPrompt,
+                vec![
+                    "guide in system prompt: True; guide in prompt: False; sent alone: False"
+                        .to_owned()
+                ]
+            )
+        );
+        // With one that does not: the first prompt that is not a command.
+        let (place, replies) = run(
+            "--no-system-prompt",
+            Setup::default(),
+            &["/remote-control off", "guide", "guide"],
+        );
+        assert_eq!(place, GuidePlace::FirstPrompt);
+        assert!(replies[0].contains("Remote Control is off"), "{replies:?}");
+        assert_eq!(
+            replies[1..],
+            [
+                "guide in system prompt: False; guide in prompt: True; sent alone: False",
+                "guide in system prompt: False; guide in prompt: False; sent alone: False"
+            ]
+        );
+        // A loaded session that began without the guide: sent alone, first.
+        let loaded = |guide_in_session| Setup {
+            resume: Some("sess_old".into()),
+            guide_in_session,
+            ..Default::default()
+        };
+        assert_eq!(
+            run("", loaded(false), &["guide"]),
+            (
+                GuidePlace::OwnMessage,
+                vec![
+                    "alone: Noted.".to_owned(),
+                    "guide in system prompt: False; guide in prompt: False; sent alone: True"
+                        .to_owned()
+                ]
+            )
+        );
+        // One that began with it keeps it: nothing to send.
+        assert_eq!(
+            run("", loaded(true), &["guide"]),
+            (
+                GuidePlace::SystemPrompt,
+                vec![
+                    "guide in system prompt: False; guide in prompt: False; sent alone: False"
+                        .to_owned()
+                ]
+            )
         );
         let _ = std::fs::remove_dir_all(&ws);
     }
@@ -1563,9 +1861,10 @@ mod tests {
             &format!("python3 {}", script.display()),
             ws.clone(),
             tx,
-            None,
-            Some(server.endpoint().clone()),
-            None,
+            Setup {
+                tools: Some(server.endpoint().clone()),
+                ..Default::default()
+            },
         );
         assert!(handle.prompt(Prompt::text("mcp recall")));
         let mut text = String::new();
@@ -1611,9 +1910,7 @@ mod tests {
             &format!("python3 {}", script.display()),
             ws.clone(),
             tx,
-            None,
-            None,
-            None,
+            Setup::default(),
         );
         assert!(handle.prompt(Prompt::text("add a line")));
 
@@ -1774,9 +2071,10 @@ mod tests {
             &format!("python3 {}", script.display()),
             ws.clone(),
             tx2,
-            Some("sess_old".into()),
-            None,
-            None,
+            Setup {
+                resume: Some("sess_old".into()),
+                ..Default::default()
+            },
         );
         let mut listed = None;
         let mut replayed_user = None;

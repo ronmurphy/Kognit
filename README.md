@@ -454,7 +454,8 @@ set, and binds to loopback only.
 
 What the assistant knows about Kognit comes from
 [docs/AGENT-GUIDE.md](docs/AGENT-GUIDE.md): the API model gets it in its
-system prompt, an ACP agent at the top of its first prompt. Edit that file
+system prompt, and so does an ACP agent that takes one (Claude Code does);
+any other agent gets it at the top of its first prompt. Edit that file
 to change how the assistant behaves; it is compiled into the binary.
 
 ```bash

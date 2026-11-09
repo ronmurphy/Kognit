@@ -1,8 +1,9 @@
 # Working inside Kognit: a guide for the assistant
 
 This file is what the AI reads when it starts working in Kognit. The API
-backend gets it in the system prompt; an ACP agent (Claude Code) gets it at
-the top of its first prompt. Edit it to change how the assistant behaves.
+backend gets it in the system prompt, and so does an ACP agent that takes
+one (Claude Code does); any other agent gets it at the top of its first
+prompt. Edit it to change how the assistant behaves.
 The `<!-- section -->` markers split it: `common` goes to both backends,
 `api` only to the API model, `acp` only to external agents.
 

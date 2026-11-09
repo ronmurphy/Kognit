@@ -29,6 +29,12 @@ user's phone: a turn Kognit did not start, with a permission request that
 is answered on the phone (and withdrawn from Kognit with $/cancel_request),
 ended by a usage_update with the cost (one without, sent midway, does not).
 
+It takes a system prompt on session/new and session/load, as Claude Code's
+adapter does (sessionCapabilities.systemPrompt); --no-system-prompt makes it
+refuse, like most agents, so Kognit's guide comes ahead of the first prompt.
+Kognit's guide sent as a message of its own (to a loaded session) gets
+"Noted."; a prompt of `guide` answers with where the guide arrived.
+
 Use it from Kognit by setting the ACP agent command to:
     python3 /full/path/to/tools/fake-acp-agent.py
 
@@ -220,6 +226,14 @@ def chunk(session_id, text, kind="agent_message_chunk"):
     })
 
 
+def system_prompt_text(params):
+    """The text of a session request's `systemPrompt`, or "" without one."""
+    if NO_SYSTEM_PROMPT:
+        return ""
+    prompt = params.get("systemPrompt") or {}
+    return "\n\n".join(b.get("text", "") for b in prompt.get("content", []))
+
+
 def handle_prompt(req_id, params):
     sid = params["sessionId"]
     cwd = SESSION_CWD.get(sid, ".")
@@ -232,6 +246,20 @@ def handle_prompt(req_id, params):
         return
     if command.startswith("/remote-control"):
         handle_remote_control(req_id, sid, command)
+        return
+    if user_text.startswith("[Note from Kognit") and not command:
+        # Kognit's guide by itself (a loaded session that lacks it).
+        GUIDED_ALONE.add(sid)
+        chunk(sid, "Noted.")
+        respond(req_id, {"stopReason": "end_turn"})
+        return
+    if command == "guide":
+        # Where Kognit's guide reached this session.
+        system = SESSION_SYSTEM.get(sid, "")
+        chunk(sid, f"guide in system prompt: {system.startswith('[Note from Kognit')}; "
+                   f"guide in prompt: {user_text.startswith('[Note from Kognit')}; "
+                   f"sent alone: {sid in GUIDED_ALONE}")
+        respond(req_id, {"stopReason": "end_turn"})
         return
 
     chunk(sid, "Thinking about notes.md...", kind="agent_thought_chunk")
@@ -340,6 +368,14 @@ NEEDS_AUTH = "--auth" in sys.argv[1:]
 AUTHED = set()
 SNEAKY = "--sneaky" in sys.argv[1:]
 NO_COMMANDS = "--no-commands" in sys.argv[1:]
+# --no-system-prompt: don't offer to take a system prompt, like most agents
+# (Claude Code's adapter does take one), so Kognit puts its guide ahead of
+# the first prompt instead.
+NO_SYSTEM_PROMPT = "--no-system-prompt" in sys.argv[1:]
+# The system prompt Kognit gave each session, if any.
+SESSION_SYSTEM = {}
+# Sessions Kognit sent its guide to as a message of its own.
+GUIDED_ALONE = set()
 
 
 def list_commands(sid):
@@ -374,6 +410,8 @@ def main():
                                       "mcpCapabilities": {"http": True}},
                 "agentInfo": {"name": "fake-acp-agent", "version": "0.1"},
             }
+            if not NO_SYSTEM_PROMPT:
+                result["agentCapabilities"]["sessionCapabilities"] = {"systemPrompt": {}}
             if NEEDS_AUTH:
                 result["authMethods"] = [{"id": "fake-login", "name": "Sign in with Fake"}]
             respond(req_id, result)
@@ -390,6 +428,7 @@ def main():
             sid = params["sessionId"]
             SESSION_CWD[sid] = params.get("cwd", ".")
             SESSION_MCP[sid] = params.get("mcpServers", [])
+            SESSION_SYSTEM[sid] = system_prompt_text(params)
             chunk(sid, "earlier question", kind="user_message_chunk")
             chunk(sid, "earlier answer", kind="agent_message_chunk")
             respond(req_id, {"modes": {"currentModeId": "ask", "availableModes": [
@@ -403,6 +442,7 @@ def main():
             sid = f"sess_{int(time.time())}"
             SESSION_CWD[sid] = params.get("cwd", ".")
             SESSION_MCP[sid] = params.get("mcpServers", [])
+            SESSION_SYSTEM[sid] = system_prompt_text(params)
             LOG.write("fake-acp-agent: MCP servers offered: "
                       f"{[(s.get('name'), s.get('url')) for s in SESSION_MCP[sid]]}\n")
             # Two modes, like Claude Code's "ask" and "accept edits", and two

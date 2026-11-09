@@ -284,6 +284,50 @@ fn read_tail(path: &Path) -> Tail {
 /// this every such session would be titled "[Note from Kognit…".
 const KOGNIT_NOTE: &str = "[Note from Kognit";
 
+/// Whether session `id` (in folder `cwd`) has Kognit's guide in its
+/// system prompt, because Kognit started it that way (`acp::Setup::guide`).
+/// Claude Code keeps a session's first system prompt when the session is
+/// loaded again, ignoring a new one, so a session that began without the
+/// guide never gets it there. `false` when the transcript is missing or
+/// does not say.
+pub fn guide_in_system_prompt(cwd: &Path, id: &str) -> bool {
+    project_dir(cwd).is_some_and(|dir| guide_in_snapshot(&dir.join(format!("{id}.jsonl"))))
+}
+
+/// Claude Code records the system prompt near the top of a transcript, as
+/// an attachment line `{"attachment": {"type": "prompt_snapshot",
+/// "systemPrompt": ["...", ...]}}`. The first one is the one that stays.
+fn guide_in_snapshot(path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    for line in BufReader::new(file)
+        .lines()
+        .take(4000)
+        .map_while(Result::ok)
+    {
+        // A cheap text check first; only the snapshot line is parsed.
+        if !line.contains("\"prompt_snapshot\"") {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if v["attachment"]["type"] != "prompt_snapshot" {
+            continue;
+        }
+        return v["attachment"]["systemPrompt"]
+            .as_array()
+            .is_some_and(|parts| {
+                parts
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|p| p.contains(KOGNIT_NOTE))
+            });
+    }
+    false
+}
+
 /// `text` with Kognit's note taken off the front, if it starts with one
 /// (a replayed first prompt does). Empty if there is nothing after it.
 pub fn without_kognit_note(text: &str) -> &str {
@@ -496,6 +540,47 @@ mod tests {
             vec![Item::User("Fix the bug please".into())],
             "tool results and meta skipped"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_first_prompt_snapshot_tells_whether_the_guide_is_in_the_system_prompt() {
+        let dir = std::env::temp_dir().join(format!("kognit-cc-snap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let snapshot = |text: &str| {
+            serde_json::json!({"attachment": {"type": "prompt_snapshot",
+                "systemPrompt": ["You are Claude Code.", text]}})
+            .to_string()
+        };
+        let write = |name: &str, lines: &[String]| {
+            let path = dir.join(name);
+            std::fs::write(&path, lines.join("\n")).unwrap();
+            path
+        };
+        let user = r#"{"type":"user","message":{"content":"hi"}}"#.to_owned();
+        // Started by Kognit with the guide: a later snapshot cannot undo it.
+        let with = write(
+            "with.jsonl",
+            &[
+                user.clone(),
+                snapshot("[Note from Kognit, the editor you are running in.]"),
+                snapshot("other"),
+            ],
+        );
+        assert!(guide_in_snapshot(&with));
+        // Started elsewhere: the first snapshot is the one that counts.
+        let without = write(
+            "without.jsonl",
+            &[
+                snapshot("other"),
+                snapshot("[Note from Kognit, the editor you are running in.]"),
+            ],
+        );
+        assert!(!guide_in_snapshot(&without));
+        // No snapshot (an older Claude Code), or no file at all.
+        assert!(!guide_in_snapshot(&write("none.jsonl", &[user])));
+        assert!(!guide_in_snapshot(&dir.join("missing.jsonl")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

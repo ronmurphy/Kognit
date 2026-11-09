@@ -146,11 +146,28 @@ The system prompt is built per send from `docs/AGENT-GUIDE.md` (compiled in
 with `include_str!`; its `common` and `api` sections, which describe the
 workflow and every tool), the workspace and document names, the project
 instruction file (`KOGNIT.md`, else `CLAUDE.md`, else `AGENTS.md`, capped),
-and the memory file (capped). An ACP agent cannot be given a system prompt,
-so the guide's `common` and `acp` sections are prepended to the first prompt
-of each agent session instead. It is sent as a single text block with
-`cache_control: ephemeral`, which caches the tool definitions and the prompt
-across turns of one conversation. Anything that changes per message (the
+and the memory file (capped). An ACP agent gets the guide's `common` and
+`acp` sections and a "This session" block (`chat::acp_preamble`) as each
+agent starts (`acp::Setup::guide`). An agent that advertises
+`sessionCapabilities.systemPrompt` (an unstable part of ACP, behind the
+crate's `unstable_session_system_prompt` feature; Claude Code's adapter has
+it) gets it as the session's system prompt, appended to its own, on
+session/new. The agent then knows Kognit before any message, including
+one typed on the phone with Remote Control, it survives compaction, and
+the user's messages reach claude.ai as they were typed. Claude Code keeps a
+session's first system prompt when the session is loaded again and ignores
+a new one (tested: a code word given at load was unknown, the one given at
+creation was still known), so a loaded session that began without the guide
+(started before this, or outside Kognit) is sent it as a message of its own
+right after the load, before Remote Control (`acp::send_guide`); its text
+ends with the `---` line, so replays and History titles show nothing for
+it. `claude_sessions::guide_in_system_prompt` reads the first
+`prompt_snapshot` line of the transcript to tell. Any other agent gets it
+ahead of the first prompt Kognit sends, ended by a `---` line, and not
+ahead of a slash command, which must be the whole message. The chat's
+"Connected to" line says which. The API backend's system prompt is sent
+as a single text block with `cache_control: ephemeral`, which caches the
+tool definitions and the prompt across turns of one conversation. Anything that changes per message (the
 selection, review notes) goes into the user message instead, so the cached
 prefix stays byte-identical.
 

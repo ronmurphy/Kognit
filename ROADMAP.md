@@ -260,6 +260,11 @@ the same rules:
 - `fetch_url` - read a web page or docs, with a domain allowlist in Settings.
   Or use the API's server-side web search and fetch tools, which need no
   client code.
+- `web_search` (Brad, 2026-11-09): a search of DuckDuckGo, Bing or Google
+  by its plain HTML results page, parsed into titles, links and snippets,
+  for the API backend and over Kognit's MCP server. It would feed the web
+  browser panel on the to-do list (results there, a click opens the page).
+  Mind each engine's terms; DuckDuckGo's HTML page is the friendliest.
 - **MCP client.** Connect external Model Context Protocol servers from
   Settings and expose their tools to the model. One feature, unbounded tools:
   databases, issue trackers, browsers. Big multiplier.

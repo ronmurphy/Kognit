@@ -9,7 +9,34 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### Usage pane - commit: pending
+### Kognit's guide in Claude Code's system prompt - commit: pending
+- Brad saw on claude.ai that Kognit's long note to the agent was stuck to
+  the front of his first message in every resumed chat with Remote
+  Control. claude-agent-acp 0.101 takes a system prompt from the client
+  (`sessionCapabilities.systemPrompt`, unstable in ACP), so the note now
+  goes there when a session is created: the user's messages stay their
+  own, it survives compaction, and a first message from the phone finds
+  the agent already knowing Kognit (before, it never got the note).
+- Claude Code keeps a session's first system prompt on load and ignores a
+  new one, so a resumed session that began without the note (this one, or
+  one started in the CLI) is sent it as a message of its own right after
+  loading, before Remote Control and before the user types: Brad's
+  suggestion. Kognit tells which from the transcript's first
+  `prompt_snapshot`. Sessions started from now on never need it.
+- Agents without system prompts get the note ahead of the first prompt as
+  before; that choice moved from `chat.rs` into `acp.rs` (`acp::Setup`,
+  `GuidePlace`), with `is_slash_command`. The "Connected to" line says
+  where it went.
+- Roadmap: `web_search` (Brad's idea), feeding the web browser panel.
+- Tested: an `acp.rs` test with the fake agent for all four cases (new,
+  new without system prompts, loaded without the note, loaded with it); a
+  `claude_sessions.rs` test of the snapshot check; and against the real
+  adapter, where the model named a code word given only in the system
+  prompt, and after a load still knew the first one and not the new one.
+- Files: `acp.rs`, `chat.rs`, `claude_sessions.rs`, `Cargo.toml` (crate
+  feature), `tools/fake-acp-agent.py`, docs.
+
+### Usage pane - commit: 734ac0c
 - Brad asked for a Claude usage monitor today. A new bottom-panel tab,
   **Usage**: this session's context, cost and plan limits (from the
   meter), then Claude Code's tokens on this computer for the last 5 hours,

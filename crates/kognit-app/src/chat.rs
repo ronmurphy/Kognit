@@ -339,9 +339,6 @@ pub struct ChatPanel {
     /// The window, so events from the agent can wake it. A message from the
     /// phone arrives while Kognit is idle, when nothing else redraws.
     wake: Option<egui::Context>,
-    /// The next ACP prompt must carry the Kognit guide: the agent was
-    /// started without one (a resumed session).
-    acp_needs_preamble: bool,
     /// The user's words in the last prompt Kognit sent, to tell an agent
     /// that echoes the prompt back from a message typed on the phone.
     acp_last_shown: String,
@@ -454,7 +451,6 @@ impl ChatPanel {
             phone_turn: false,
             phone_turn_stopped: false,
             wake: None,
-            acp_needs_preamble: false,
             acp_last_shown: String::new(),
             remote_control: None,
             acp_usage: None,
@@ -610,8 +606,7 @@ impl ChatPanel {
             return Err("Remote Control can be switched when the current turn ends.".into());
         }
         if on && self.acp.is_none() && self.remote_control.is_some() {
-            // A new session; the guide goes with the user's first prompt.
-            self.acp_needs_preamble = true;
+            // A new session, which turns Remote Control on as it starts.
             self.ensure_acp_started(agent);
             self.set_tool_context(ctx, agent);
             return Ok(());
@@ -632,7 +627,6 @@ impl ChatPanel {
         if self.backend != Backend::Acp || self.acp.is_some() {
             return;
         }
-        self.acp_needs_preamble = true;
         if self.ensure_acp_started(agent) {
             self.set_tool_context(ctx, agent);
         }
@@ -761,7 +755,11 @@ impl ChatPanel {
         while let Ok(ev) = rx.try_recv() {
             match ev {
                 AcpEvent::Agent(name) => self.acp_agent_name = Some(name),
-                AcpEvent::Ready { agent, session } => {
+                AcpEvent::Ready {
+                    agent,
+                    session,
+                    guide,
+                } => {
                     // A loaded session's history is replayed before `Ready`,
                     // and its last reply is still in the streaming buffer,
                     // which is only drawn during a turn. Fold it into the
@@ -773,10 +771,21 @@ impl ChatPanel {
                     }
                     self.chat_acp_session = Some(session.clone());
                     self.acp_session_id = Some(session);
+                    let guide = match guide {
+                        acp::GuidePlace::SystemPrompt => {
+                            "Kognit's guide for it is in its system prompt."
+                        }
+                        acp::GuidePlace::OwnMessage => "Kognit's guide went to it above.",
+                        acp::GuidePlace::FirstPrompt => {
+                            "Kognit's guide for it goes ahead of your first message."
+                        }
+                        acp::GuidePlace::Nowhere => "",
+                    };
                     self.entries.push(Entry::Info(format!(
                         "Connected to {agent}. Offered: file access, terminal, command \
                          output mirroring. Whether the agent uses them is up to it; edits \
-                         it makes with its own tools are still reviewed after each turn."
+                         it makes with its own tools are still reviewed after each turn. \
+                         {guide}"
                     )));
                     self.acp_agent_name = Some(agent);
                     self.acp_ready = true;
@@ -1011,6 +1020,24 @@ impl ChatPanel {
                     self.flush_streaming();
                     self.entries.push(Entry::Info(text));
                 }
+                AcpEvent::GuideSent => {
+                    // Before `Ready`, like Remote Control's command: the
+                    // replay ends here. An info line, not the whole guide.
+                    self.flush_streaming();
+                    self.entries.push(Entry::Info(
+                        "This session began without Kognit's guide in its system \
+                         prompt, so Kognit sent the guide as a message of its own."
+                            .into(),
+                    ));
+                }
+                AcpEvent::GuideDone(result) => {
+                    self.flush_streaming();
+                    if let Err(e) = result {
+                        self.entries.push(Entry::Error(format!(
+                            "Kognit's guide did not reach the agent: {e}"
+                        )));
+                    }
+                }
                 AcpEvent::RemoteControlSent(command) => {
                     // This comes before `Ready`: what streamed so far was a
                     // loaded session's replay, which ends here.
@@ -1090,10 +1117,8 @@ impl ChatPanel {
                     short_id(&id)
                 )));
                 // Start the agent now, with no prompt; the replay fills the
-                // transcript and the user carries on from there. The guide
-                // goes with the first prompt, as for a new session.
+                // transcript and the user carries on from there.
                 self.ensure_acp_started(agent);
-                self.acp_needs_preamble = true;
             }
             Backend::Api => {
                 let Some(root) = agent.workspace_root.as_deref() else {
@@ -1187,17 +1212,24 @@ impl ChatPanel {
             }
             None => rx,
         };
-        let resume = self.acp_resume.take();
+        // Started before the guide is written, so it can say whether
+        // Kognit's tools are offered to the agent.
         self.ensure_mcp_started();
-        let tools = self.mcp.as_ref().map(|m| m.endpoint().clone());
-        self.acp = Some(acp::start(
-            &command,
-            cwd,
-            tx,
+        let resume = self.acp_resume.take();
+        // A Claude Code session Kognit started has the guide in its system
+        // prompt for good; any other is sent it again as it loads.
+        let guide_in_session = resume.as_deref().is_some_and(|id| {
+            acp::is_claude_code(&self.acp_command)
+                && crate::claude_sessions::guide_in_system_prompt(&cwd, id)
+        });
+        let setup = acp::Setup {
             resume,
-            tools,
-            self.remote_control.clone(),
-        ));
+            tools: self.mcp.as_ref().map(|m| m.endpoint().clone()),
+            remote_control: self.remote_control.clone(),
+            guide: Some(acp_preamble(agent, self.mcp.is_some())),
+            guide_in_session,
+        };
+        self.acp = Some(acp::start(&command, cwd, tx, setup));
         self.acp_rx = Some(rx);
         self.acp_ready = false;
         let (itx, irx) = interact::channel();
@@ -1220,25 +1252,8 @@ impl ChatPanel {
         self.flush_streaming();
         self.acp_last_shown = shown.trim().to_owned();
         self.entries.push(Entry::User(shown));
-        // Started before the guide is written, so it can say whether
-        // Kognit's tools will be offered to the agent about to start.
-        if self.acp.is_none() {
-            self.ensure_mcp_started();
-        }
-        // A new agent session knows nothing about Kognit: its first prompt
-        // carries the guide (the transcript shows only the user's words).
-        // A slash command must reach the agent bare, so the guide waits for
-        // the next prompt.
-        let new_session = self.acp.is_none() || self.acp_needs_preamble;
-        let prompt = if new_session && is_slash_command(&prompt) {
-            self.acp_needs_preamble = true;
-            prompt
-        } else if new_session {
-            self.acp_needs_preamble = false;
-            format!("{}{prompt}", acp_preamble(agent, self.mcp.is_some()))
-        } else {
-            prompt
-        };
+        // Kognit's guide reached the agent as it started (`ensure_acp_started`
+        // and `acp::Setup::guide`), so the prompt is the user's words alone.
         let prompt = acp::Prompt {
             text: prompt,
             images: self.take_shots(),
@@ -2300,7 +2315,7 @@ impl ChatPanel {
             // A slash command (`/remote-control`, `/compact`...) is for the
             // agent itself, which only recognises it when it is the whole
             // message: send it bare, with nothing in front.
-            if is_slash_command(&prompt) {
+            if acp::is_slash_command(&prompt) {
                 self.submit_acp(ctx, agent, prompt.clone(), prompt);
                 return;
             }
@@ -3169,9 +3184,10 @@ fn guide_section(name: &str) -> String {
     body[..end].trim().to_owned()
 }
 
-/// What an ACP agent is told at the top of its first prompt, since Kognit
-/// cannot give it a system prompt. `tools` says whether Kognit's MCP
-/// server is running to be offered to it.
+/// What an ACP agent is told about Kognit: in its session's system prompt
+/// when it takes one, else at the top of its first prompt (see
+/// `acp::Setup::guide`). `tools` says whether Kognit's MCP server is
+/// running to be offered to it.
 fn acp_preamble(agent: &AgentContext, tools: bool) -> String {
     // Facts about this session, so the agent need not guess: an agent
     // reading "memory is shown to you" wonders whether it was dropped when
@@ -3216,13 +3232,13 @@ fn acp_preamble(agent: &AgentContext, tools: bool) -> String {
         None => ("nothing open".to_owned(), String::new()),
     };
     format!(
-        "[Note from Kognit, the editor you are running in. Read once; the user's \
-         message follows.]\n\n{}\n\n{}\n\n## This session\n\n- Workspace: `{workspace}`\n\
+        "[Note from Kognit, the editor you are running in.]\n\n{}\n\n{}\n\n\
+         ## This session\n\n- Workspace: `{workspace}`\n\
          - Project memory: {memory}\n- To do ({todo_file}): {todo}\n\
          - Kognit's tools: {tools}\n\
          - Kognit's inspector port: {inspector}\n\
          - Build and test with the commands this project's own CLAUDE.md or KOGNIT.md \
-         names; `cargo` is right only for a Rust project.{memory_text}{todo_text}\n\n---\n",
+         names; `cargo` is right only for a Rust project.{memory_text}{todo_text}",
         guide_section("common"),
         guide_section("acp"),
         todo_file = crate::todo::TODO_FILE,
@@ -3611,28 +3627,6 @@ fn read_remote_control_answer(text: &str) -> Option<RemoteControl> {
     }
 }
 
-/// A message that is one slash command for the agent, like `/remote-control`
-/// or `/compact 20`: a single line whose first word is `/` and a name.
-fn is_slash_command(prompt: &str) -> bool {
-    let p = prompt.trim();
-    if p.contains('\n') {
-        return false;
-    }
-    let Some(name) = p
-        .split_whitespace()
-        .next()
-        .and_then(|w| w.strip_prefix('/'))
-    else {
-        return false;
-    };
-    // `/home/brad/notes.md` is a path, not a command: a command's name is
-    // letters, digits and `-`, `_` or `:` (plugin commands), no more slashes.
-    name.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'))
-}
-
 /// The transcript line left when a card closes because its question was
 /// withdrawn rather than answered here.
 fn withdrawn_note(prompt: &UserPrompt) -> String {
@@ -3816,7 +3810,7 @@ mod tests {
         assert_eq!(guide_section("nope"), "");
         let pre = acp_preamble(&AgentContext::default(), false);
         assert!(
-            pre.starts_with("[Note from Kognit") && pre.ends_with("---\n"),
+            pre.starts_with("[Note from Kognit") && !pre.contains("\n---\n"),
             "{pre}"
         );
         // The session block says what is and is not there.
@@ -4185,6 +4179,7 @@ mod tests {
             AcpEvent::Ready {
                 agent: "claude-agent-acp".into(),
                 session: "s1".into(),
+                guide: acp::GuidePlace::SystemPrompt,
             },
         ] {
             tx.send(ev).unwrap();
@@ -4238,6 +4233,7 @@ mod tests {
             AcpEvent::Ready {
                 agent: "claude-agent-acp".into(),
                 session: "s1".into(),
+                guide: acp::GuidePlace::SystemPrompt,
             },
         ] {
             tx.send(ev).unwrap();
@@ -4397,14 +4393,14 @@ mod tests {
 
     #[test]
     fn slash_commands_are_told_from_paths_and_prose() {
-        assert!(is_slash_command("/remote-control"));
-        assert!(is_slash_command("  /remote-control Kognit  "));
-        assert!(is_slash_command("/compact keep the plan"));
-        assert!(is_slash_command("/plugin:command"));
-        assert!(!is_slash_command("/home/brad/notes.md"));
-        assert!(!is_slash_command("/remote-control\nand more"));
-        assert!(!is_slash_command("please run /remote-control"));
-        assert!(!is_slash_command("/"));
-        assert!(!is_slash_command("/2fast"));
+        assert!(acp::is_slash_command("/remote-control"));
+        assert!(acp::is_slash_command("  /remote-control Kognit  "));
+        assert!(acp::is_slash_command("/compact keep the plan"));
+        assert!(acp::is_slash_command("/plugin:command"));
+        assert!(!acp::is_slash_command("/home/brad/notes.md"));
+        assert!(!acp::is_slash_command("/remote-control\nand more"));
+        assert!(!acp::is_slash_command("please run /remote-control"));
+        assert!(!acp::is_slash_command("/"));
+        assert!(!acp::is_slash_command("/2fast"));
     }
 }
