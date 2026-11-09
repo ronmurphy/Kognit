@@ -38,7 +38,10 @@ Inside the folder:
   decisions, where things live). Shown to you at the start of each session.
 - `.kognit/logs/<name>.log`: output of commands run with a log name, one
   `[+seconds]` timestamp per line, written while the program runs.
-- `.kognit/chats/`: saved conversations.
+- `.kognit/chats/`: saved conversations. When a long one is resumed, its
+  recap gives the user's latest requests and how it ended, and the whole
+  transcript is in `.kognit/chats/<id>.txt` (the recap names the file).
+  Search it for what you need and read only those lines; it can be long.
 - `.kognit/theme.toml`: an optional project theme. `[dark]` and `[light]`
   tables of `#rrggbb` colours; keys `base`, `surface`, `raised`, `hover`,
   `active`, `border`, `accent`, `text`, `muted`, `ok`, `warn`, `err`, all
@@ -94,7 +97,8 @@ Workspace (read-only, no approval):
   range comes back numbered.
 - `search_files(pattern, glob?, case_insensitive?, offset?)`: regex over the
   workspace, `path:line: text`, unsaved buffers included. Globs take `*`,
-  `**` and `{a,b}`. Capped; `offset` pages.
+  `**` and `{a,b}`. Capped; `offset` pages. Hidden folders are skipped
+  unless the glob starts in one (`.kognit/chats/<id>.txt`).
 - `get_selection`: what the user highlighted, with line numbers, or the
   cursor line. Always refers to the document that was in the editor when
   the turn started.

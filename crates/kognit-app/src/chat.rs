@@ -130,6 +130,15 @@ pub const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// before they have been drawn once and measured.
 const HEADER_BUTTONS_WIDTH: f32 = 230.0;
 
+/// A resumed conversation up to this long goes to the fresh agent whole.
+const RECAP_CHARS: usize = 8000;
+/// A longer one sends this much of its end, plus the user's last few
+/// requests, and leaves the rest in a file the agent can search.
+const RECAP_TAIL_CHARS: usize = 6000;
+const RECAP_REQUESTS: usize = 5;
+/// Each of those requests is cut to this many characters.
+const RECAP_REQUEST_CHARS: usize = 300;
+
 /// In a wrapping row, start a new line unless `width` more points (plus the
 /// gap before them) fit on this one. For widgets placed inside a scope of
 /// their own, which egui cannot move to the next line as a whole.
@@ -809,12 +818,8 @@ impl ChatPanel {
                                 }
                             });
                         }
-                        let recap = tail_chars(&self.transcript_text(), 8000);
-                        self.pending_note = Some(format!(
-                            "This conversation continues a Claude Code session; you do not \
-                             have its turns in memory. Here they are (most recent at the \
-                             end):\n-----\n{recap}\n-----\nContinue from here."
-                        ));
+                        self.pending_note =
+                            Some(self.recap("This conversation continues a Claude Code session"));
                         self.entries.push(Entry::Info(
                             "Claude Code session shown. The API backend cannot resume the \
                              agent itself; your next message carries a recap. Switch to the \
@@ -1258,11 +1263,13 @@ impl ChatPanel {
         let now = crate::workspace::now_utc();
         let id = self.chat_id.get_or_insert_with(chats::new_id).clone();
         let created = self.chat_created.get_or_insert_with(|| now.clone()).clone();
-        // The title is the first thing the user typed, skipping replayed
-        // turns they did not type (a compaction summary).
+        // The title is the last thing the user typed (History lists chats by
+        // where they left off), skipping replayed turns they did not type
+        // (a compaction summary).
         let title = self
             .entries
             .iter()
+            .rev()
             .find_map(|e| match e {
                 Entry::User(t) => crate::claude_sessions::typed_text(t),
                 _ => None,
@@ -1321,17 +1328,13 @@ impl ChatPanel {
         // chat resumed under ACP, has to be re-told to the model.
         let needs_recap = self.backend == Backend::Acp || self.history.is_empty();
         if needs_recap {
-            let transcript = self.transcript_text();
-            let recap = tail_chars(&transcript, 8000);
-            self.pending_note = Some(format!(
-                "This conversation was resumed from a saved transcript; you do not have \
-                 the earlier turns in memory. Here they are (most recent at the end):\n\
-                 -----\n{recap}\n-----\nContinue from here."
-            ));
+            self.pending_note =
+                Some(self.recap("This conversation was resumed from a saved transcript"));
             self.history.clear();
             self.entries.push(Entry::Info(
                 "Resumed. The agent starts fresh, so your next message carries a recap \
-                 of this transcript."
+                 of this chat. A long chat's recap is your latest requests and how it \
+                 ended, with the whole transcript saved for the agent to search."
                     .into(),
             ));
         } else {
@@ -1340,6 +1343,82 @@ impl ChatPanel {
             ));
         }
         self.focus_input = true;
+    }
+
+    /// The note that goes with the next message when a conversation is
+    /// picked up by an agent that does not remember it. `opening` says
+    /// where the conversation came from.
+    ///
+    /// Everything in the note is sent again with every later message, so a
+    /// long conversation is not sent whole: the agent gets the user's last
+    /// few requests (what they were after), the end of the conversation
+    /// (where it stands), and a plain-text copy of the rest to search when
+    /// it needs something older. That costs a few thousand tokens however
+    /// long the chat was. Full memory is the other choice: the Claude Code
+    /// row in History loads the agent's own session, which re-sends all of
+    /// it but leaves nothing out.
+    fn recap(&mut self, opening: &str) -> String {
+        let transcript = self.transcript_text();
+        if transcript.chars().count() <= RECAP_CHARS {
+            return format!(
+                "{opening}; you do not have its earlier turns in memory. Here they are \
+                 (most recent at the end):\n-----\n{transcript}\n-----\nContinue from here."
+            );
+        }
+        let mut out = format!("{opening}; you do not have its earlier turns in memory.\n\n");
+
+        // The user's last few requests, newest found first, then put back
+        // in order. `split_whitespace` + `join` folds each onto one line.
+        let mut requests: Vec<String> = self
+            .entries
+            .iter()
+            .rev()
+            .filter_map(|e| match e {
+                Entry::User(t) => crate::claude_sessions::typed_text(t),
+                _ => None,
+            })
+            .take(RECAP_REQUESTS)
+            .map(|t| {
+                let flat = t.split_whitespace().collect::<Vec<_>>().join(" ");
+                truncate(&flat, RECAP_REQUEST_CHARS)
+            })
+            .collect();
+        requests.reverse();
+        if !requests.is_empty() {
+            out.push_str("The user's latest requests, oldest first:\n");
+            for r in &requests {
+                out.push_str(&format!("- {r}\n"));
+            }
+            out.push('\n');
+        }
+
+        out.push_str(&format!(
+            "How the conversation ended (most recent at the end):\n-----\n{}\n-----\n",
+            tail_chars(&transcript, RECAP_TAIL_CHARS)
+        ));
+
+        // The whole thing as a file. A chat resumed from Claude Code has no
+        // id yet; giving it one now means the chat is saved under it too.
+        let saved = match self.store_dir.clone() {
+            Some(dir) => {
+                let id = self.chat_id.get_or_insert_with(chats::new_id).clone();
+                chats::save_transcript(&dir, &id, &transcript)
+                    .map_err(|e| tracing::warn!("could not save the transcript: {e}"))
+                    .ok()
+            }
+            None => None,
+        };
+        if let Some(path) = saved {
+            let lines = transcript.lines().count();
+            out.push_str(&format!(
+                "The whole conversation is saved as plain text in `{path}` ({lines} lines). \
+                 If you need something from earlier that is not above, search that file \
+                 for it first, then read only the lines around what you find; do not \
+                 read it whole.\n"
+            ));
+        }
+        out.push_str("Continue from here.");
+        out
     }
 
     /// The History menu: what this folder can go back to, most recently used
@@ -1603,8 +1682,8 @@ impl ChatPanel {
             if current {
                 meta.push_str(" · open here");
             }
-            if !m.last_prompt.is_empty() && m.last_prompt != m.title {
-                meta.push_str(&format!("\nLast: {}", m.last_prompt));
+            if !m.began.is_empty() && m.began != m.title {
+                meta.push_str(&format!("\nBegan: {}", m.began));
             }
             // What clicking does, which depends on the chat and the backend.
             let full = self.backend == Backend::Api && m.via == "Claude API";
@@ -1615,7 +1694,9 @@ impl ChatPanel {
                     "Reloads the conversation with its full history."
                 } else {
                     "Reloads the transcript. The agent starts fresh, and your next \
-                     message carries a recap."
+                     message carries a recap: the whole chat if it is short, else your \
+                     latest requests and how it ended, with the rest saved for the \
+                     agent to search. Quick and cheap, however long the chat was."
                 }
             );
             // The same conversation is also a Claude Code session: say which
@@ -1624,7 +1705,9 @@ impl ChatPanel {
             if let Some(sid) = sid.filter(|sid| self.cc_sessions.iter().any(|s| s.id == *sid)) {
                 tip.push_str(&format!(
                     "\n\nThis chat ran in Claude Code session {}. The Claude Code row \
-                     with that id resumes it with the agent's full memory.",
+                     with that id resumes it with the agent's full memory, which sends \
+                     the whole conversation again: slower, and more tokens, when it \
+                     is long.",
                     short_id(sid)
                 ));
             }
@@ -2541,31 +2624,53 @@ impl ChatPanel {
                         Some((r, _)) => format!("[{name} {summary}]\n{r}"),
                         None => format!("[{name} {summary}]"),
                     };
-                    let header = egui::CollapsingHeader::new(
+                    // One line, cut with "…" to fit the pane. A header is
+                    // laid out at any width it likes (egui uses
+                    // `TextWrapMode::Extend` for it), and one long command
+                    // made the whole transcript that wide, so text ran off
+                    // the pane's right edge. A galley laid out here is used
+                    // as it is. The full text is on hover and in the copy menu.
+                    let width = ui.available_width()
+                        - ui.spacing().indent
+                        - ui.spacing().button_padding.x * 2.0;
+                    let galley = egui::WidgetText::from(
                         egui::RichText::new(format!("{icon} {name} {summary}{duration}"))
                             .color(color)
                             .small(),
                     )
-                    .id_salt(("tool", i))
-                    .show(ui, |ui| {
-                        if let Some((out, _)) = result {
-                            let max = if matches!(
-                                name.as_str(),
-                                "run_command" | "get_diagnostics" | "run_tests"
-                            ) {
-                                8000
-                            } else {
-                                2000
-                            };
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(truncate(out, max)).monospace().small(),
-                                )
-                                .wrap(),
-                            );
-                        }
-                    });
+                    .into_galley(
+                        ui,
+                        Some(egui::TextWrapMode::Truncate),
+                        width,
+                        egui::TextStyle::Button,
+                    );
+                    let cut = galley.elided;
+                    let header = egui::CollapsingHeader::new(galley)
+                        .id_salt(("tool", i))
+                        .show(ui, |ui| {
+                            if let Some((out, _)) = result {
+                                let max = if matches!(
+                                    name.as_str(),
+                                    "run_command" | "get_diagnostics" | "run_tests"
+                                ) {
+                                    8000
+                                } else {
+                                    2000
+                                };
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(truncate(out, max)).monospace().small(),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                        });
                     Self::copy_menu(&header.header_response, &tool_text, &whole, &mut copied);
+                    if cut {
+                        header
+                            .header_response
+                            .on_hover_text(format!("{name} {summary}"));
+                    }
                     if let Some(path) = image {
                         if picture(ui, path).clicked() {
                             self.viewing = Some(path.clone());
@@ -2898,9 +3003,20 @@ pub(crate) fn transcript_text_of(entries: &[Entry]) -> String {
     let mut out = String::new();
     for e in entries {
         match e {
-            Entry::User(t) => out.push_str(&format!("You: {t}\n\n")),
-            Entry::Assistant { text, .. } if !text.trim().is_empty() => {
-                out.push_str(&format!("Claude: {text}\n\n"))
+            Entry::User(t) => {
+                // Older Kognits saved Kognit's note with a session's first
+                // prompt; it is not part of the conversation.
+                let t = crate::claude_sessions::without_kognit_note(t).trim();
+                out.push_str(&format!("You: {t}\n\n"))
+            }
+            Entry::Assistant { text, speaker, .. } if !text.trim().is_empty() => {
+                // Replies saved before speakers were recorded have none.
+                let who = if speaker.is_empty() {
+                    "Claude"
+                } else {
+                    speaker
+                };
+                out.push_str(&format!("{who}: {text}\n\n"))
             }
             Entry::Assistant { .. } => {}
             Entry::Screenshot(p) => out.push_str(&format!("[screenshot {}]\n\n", p.display())),
@@ -3410,6 +3526,54 @@ mod tests {
             "absolute path still found"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_long_resumed_chat_is_recapped_with_its_requests_and_a_file_to_search() {
+        let root = std::env::temp_dir().join(format!("kognit-recap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut panel = ChatPanel::new();
+        panel.store_dir = chats::store_dir(Some(&root));
+
+        // A short chat goes over whole, with no file.
+        panel.entries = vec![Entry::User("hello".into())];
+        let note = panel.recap("Resumed");
+        assert!(note.contains("You: hello"), "{note}");
+        assert!(!note.contains(".kognit/chats"), "{note}");
+
+        // A long one: the last five requests, the end, and the file.
+        panel.entries = (0..40)
+            .flat_map(|i| {
+                [
+                    Entry::User(format!("request {i}")),
+                    Entry::Assistant {
+                        text: "x".repeat(500),
+                        thinking: String::new(),
+                        speaker: "Copilot".into(),
+                    },
+                ]
+            })
+            .collect();
+        let note = panel.recap("Resumed");
+        assert!(
+            note.contains("- request 35\n- request 36\n- request 37\n- request 38\n- request 39\n"),
+            "{note}"
+        );
+        assert!(!note.contains("- request 34\n"), "only the last five");
+        assert!(note.contains("Copilot: xxx"), "replies under their speaker");
+        assert!(
+            note.chars().count() < RECAP_CHARS,
+            "{} chars",
+            note.chars().count()
+        );
+        let path = format!(".kognit/chats/{}.txt", panel.chat_id.clone().unwrap());
+        assert!(note.contains(&format!("`{path}`")), "{note}");
+        let saved = std::fs::read_to_string(root.join(&path)).unwrap();
+        assert!(
+            saved.starts_with("You: request 0\n"),
+            "the whole chat is in the file"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -399,6 +399,18 @@ fn walk_paths(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The hidden folder a glob starts in, if it names one plainly:
+/// `.kognit/chats/*.txt` gives `.kognit`. Not `.git` (or another folder
+/// that is always skipped), and not a pattern like `.*/x`.
+fn hidden_glob_dir(glob: &str) -> Option<&str> {
+    // `split_once` splits at the first '/': (".kognit", "chats/*.txt").
+    let (first, _) = glob.split_once('/')?;
+    let plain = !first.contains(['*', '?', '{', '[']);
+    (first.starts_with('.') && first.len() > 1 && first != ".." && plain)
+        .then_some(first)
+        .filter(|f| !SKIP_DIRS.contains(f))
+}
+
 /// One line that matched a search.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchHit {
@@ -436,7 +448,13 @@ pub fn search_files(
     let mut truncated = false;
     let mut files_searched = 0;
     let mut skip = offset;
-    'files: for path in walk_files(root) {
+    // Hidden folders are skipped, unless the glob starts in one:
+    // `.kognit/chats/<id>.txt` searches a resumed chat's transcript.
+    let mut files = walk_files(root);
+    if let Some(dir) = glob.and_then(hidden_glob_dir) {
+        walk_paths(&root.join(dir), &mut files);
+    }
+    'files: for path in files {
         let rel = display_rel(root, &path);
         if let Some(g) = &glob_re {
             if !g.is_match(&rel) {
@@ -753,6 +771,23 @@ mod tests {
             search_files(&dir, "(", None, false, 0, &none, &[]).is_err(),
             "bad regex is an error"
         );
+
+        // Hidden folders: skipped, unless the glob starts in one.
+        std::fs::create_dir_all(dir.join(".kognit/chats")).unwrap();
+        std::fs::write(dir.join(".kognit/chats/c1.txt"), "You: fn main?\n").unwrap();
+        let hits = search_files(&dir, "fn main", None, false, 0, &none, &[])
+            .unwrap()
+            .hits;
+        assert_eq!(hits.len(), 1, "not searched without a glob");
+        let glob = Some(".kognit/chats/c1.txt");
+        let hits = search_files(&dir, "fn main", glob, false, 0, &none, &[])
+            .unwrap()
+            .hits;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].path, ".kognit/chats/c1.txt");
+        assert_eq!(hidden_glob_dir(".git/**"), None, ".git stays skipped");
+        assert_eq!(hidden_glob_dir(".*/x"), None);
+        assert_eq!(hidden_glob_dir("src/*.rs"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

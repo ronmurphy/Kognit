@@ -237,14 +237,28 @@ full memory). The write goes to a `.tmp` file and is renamed into place, so
 a crash cannot leave a half-written chat. Ids start with the UTC time, so
 sorting ids sorts by age, and the History menu reads the folder only when
 it opens. An ACP agent's memory lives in the agent process, so a resumed
-ACP chat (or an ACP chat resumed under the API backend) gets the last 8000
-characters of its transcript as the next prompt's pending note instead.
+ACP chat (or an ACP chat resumed under the API backend, or a Claude Code
+session opened under it) gets a recap as the next prompt's pending note
+instead (`ChatPanel::recap`). A transcript up to 8000 characters goes
+whole. A longer one gets the user's last five typed requests (300
+characters each), the last 6000 characters, and the path of a plain-text
+copy, `.kognit/chats/<id>.txt` (`chats::save_transcript`), with the advice
+to search it before reading. The note is re-sent with every later prompt
+as part of the history, so it stays near 2,000 tokens however long the
+chat was; loading the agent's own session (a Claude Code row) is the
+full-memory choice and costs the whole conversation. The text copy exists
+because the JSON keeps each message on one line with escaped newlines,
+which makes poor `path:line` search hits. `search_files` skips hidden
+folders, so a glob that starts in one (`.kognit/chats/<id>.txt`) walks it;
+`.git` and the other always-skipped folders stay skipped.
 
 A saved chat also records `acp_session`, the agent session it ran in (set
 from `AcpEvent::Ready`, kept in `chat_acp_session` so it outlives the agent
 process), so History can name the Claude Code session that is the same
-conversation. The list details (`ChatMeta`: who it was with, message count,
-last prompt) are worked out from the whole chat when the menu opens, which
+conversation. The list details (`ChatMeta`: a title from the last thing the
+user typed, so chats that began alike are told apart, plus who it was with,
+message count and the first prompt) are worked out from the whole chat when
+the menu opens, which
 gives older chats the same details: their title and prompts skip turns the
 user did not type (`claude_sessions::typed_text`), and `fill_speakers`
 names their replies from the transcript's "Connected to X." line, since
@@ -522,7 +536,10 @@ Stop go at the right of the last line when they fit, measured from the
 previous frame, with room kept for Stop between turns so the header does
 not change height when a turn starts; otherwise they get a line of their
 own. A new control row anywhere should do the same: wrap, or check its
-width.
+width. The same goes for text that egui lays out unwrapped: a
+`CollapsingHeader` uses `TextWrapMode::Extend` for its header, so a tool
+row's header is laid out by Kognit as a one-line, `…`-truncated galley
+(which egui then uses as it is), with the full text on hover.
 
 ## Code colours
 

@@ -37,7 +37,11 @@ layer can be understood on its own.
   rule already covers it. **History** in the chat header lists them; pick
   one to continue it. API chats come back with their full history, so
   Claude remembers everything. An ACP agent starts fresh, so the next
-  message carries a recap of the transcript.
+  message carries a recap: a short chat whole, a long one as your last
+  five requests and how it ended, with the full transcript saved as
+  `.kognit/chats/<id>.txt` for the agent to search when it needs
+  something older. That keeps a resume quick and cheap however long the
+  chat was.
 - Pick up where Claude Code left off. Sessions you had with the `claude`
   CLI or the VS Code extension in this folder appear in **History** too
   (they live under `~/.claude/projects/`). With the ACP backend, picking
@@ -57,8 +61,10 @@ layer can be understood on its own.
 - Bookmark the conversations worth going back to. Every History row has a
   ☆; a starred row moves to **★ Bookmarked** at the top of the menu, for
   Claude Code sessions and Kognit chats alike. Bookmarks are kept per
-  folder in `.kognit/bookmarks.json`. Kognit chat rows show who the chat
-  was with, how many messages, and the last thing you said; a chat that
+  folder in `.kognit/bookmarks.json`. A Kognit chat row is titled by the
+  last thing you said in it, so several resumes of one conversation read
+  differently, and shows who the chat was with, how many messages, and
+  how it began; a chat that
   ran in a Claude Code session shows that session's short id, and its
   tooltip says that the Claude Code row with that id resumes it with the
   agent's full memory (the Kognit row reloads the transcript and gives a

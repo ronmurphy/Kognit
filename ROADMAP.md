@@ -30,9 +30,13 @@ history. See `ARCHITECTURE.md` for how things are built.
   elsewhere?" marks, other agents' own lists, and Claude Code rows always
   resumed with Claude Code. ~~Bookmarks~~ done: a star on every row, a
   Bookmarked section first, and Kognit chat rows with agent, message
-  count, last prompt and the Claude Code session they ran in. Next: open a
-  Kognit chat that ran in Claude Code by loading that session (full
-  memory) instead of a recap; a note or name on a bookmark; archive or
+  count, last prompt and the Claude Code session they ran in. ~~Recap or
+  full memory~~ decided: a Kognit chat row keeps the recap (last five
+  requests, the end, and a `.txt` copy the agent searches), since full
+  memory re-sends the whole conversation on every prompt; the Claude Code
+  row with the same session id is there for full memory. Kognit chat rows
+  are titled by their last prompt. Next: a note or name on a bookmark;
+  show the token cost of a resume on the row; archive or
   delete a Claude Code session
   from the menu (moved to `~/.claude/session-archive/`), and a "Resume a
   cloud session…" entry that wraps `claude --teleport`. Also: a `recall_chat` tool so the model can
@@ -98,6 +102,14 @@ the same rules:
   with a preview. Needs tabs or a review list first.
 - **Scratch copy / git worktree** for risky refactors, so the user's tree
   stays untouched until the result is accepted.
+- **Diff history** (Brad's idea, 2026-11-08): a pane listing the diffs that
+  were applied, newest first and across runs and sessions (file, when, by
+  the agent or by hand), each opening as a unified diff; and a
+  `diff_history` tool so an agent can ask what changed lately, including
+  uncommitted work and changes from before a resume, without git. Builds
+  on the Changes pane, which keeps per-run counts and the review but only
+  for this session; the accepted diffs would need storing (for example in
+  `.kognit/diffs/`, capped by count).
 - `screenshot_app` - launch the GUI (or any command) and return a PNG the
   model can look at, for UI changes unit tests cannot check.
 

@@ -52,14 +52,18 @@ pub struct SavedChat {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatMeta {
     pub id: String,
+    /// The last thing the user typed, shortened: where the chat left off,
+    /// which tells apart chats that began the same way (several resumes of
+    /// one conversation).
     pub title: String,
     pub updated: String,
     /// Who it was with: "Claude API", "Claude Code", "Copilot"...
     pub via: String,
     /// How many messages the user sent.
     pub messages: usize,
-    /// The last thing the user said, shortened like the title.
-    pub last_prompt: String,
+    /// The first thing the user typed, shortened like the title: what the
+    /// chat was started for.
+    pub began: String,
     pub acp_session: Option<String>,
 }
 
@@ -95,13 +99,13 @@ impl ChatMeta {
             // Worked out again rather than trusting the saved title, which
             // older Kognits took from the first user turn of any kind.
             title: prompts
-                .first()
+                .last()
                 .map(|t| title_from(t))
                 .unwrap_or_else(|| chat.title.clone()),
             updated: chat.updated.clone(),
             via,
             messages: prompts.len(),
-            last_prompt: prompts.last().map(|t| title_from(t)).unwrap_or_default(),
+            began: prompts.first().map(|t| title_from(t)).unwrap_or_default(),
             acp_session: chat.acp_session.clone(),
         }
     }
@@ -123,12 +127,9 @@ pub fn new_id() -> String {
     format!("{stamp}-{}", std::process::id() % 10_000)
 }
 
-/// A title for the list: the first line of `first_prompt`, shortened.
-pub fn title_from(first_prompt: &str) -> String {
-    let line = first_prompt
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("");
+/// A title for the list: the first line of `prompt`, shortened.
+pub fn title_from(prompt: &str) -> String {
+    let line = prompt.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
     let line = line.trim();
     if line.chars().count() <= TITLE_CHARS {
         return line.to_owned();
@@ -139,6 +140,37 @@ pub fn title_from(first_prompt: &str) -> String {
 
 fn path_of(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!("{id}.json"))
+}
+
+/// Where a chat's plain-text copy goes: `<id>.txt` beside `<id>.json`.
+fn transcript_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{id}.txt"))
+}
+
+/// Write a resumed chat's transcript as plain text, for the agent to search
+/// when its recap leaves something out. The JSON keeps each message on one
+/// line (newlines escaped); real lines give useful `path:line` search hits
+/// and line ranges to read. Returns the path the agent should use: relative
+/// to the workspace (`.kognit/chats/<id>.txt`) when there is one.
+pub fn save_transcript(dir: &Path, id: &str, text: &str) -> Result<String, String> {
+    // `dir` is `<root>/.kognit/chats` in a workspace: keep `.kognit/` out
+    // of git, as `save` does, and give the path from `<root>`, which is
+    // what the agent's tools take.
+    let root = dir
+        .parent()
+        .filter(|p| p.file_name().is_some_and(|n| n == KOGNIT_DIR))
+        .and_then(Path::parent);
+    if let Some(root) = root {
+        ensure_kognit_dir(root)?;
+    }
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let path = transcript_path(dir, id);
+    std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    Ok(match root.and_then(|r| path.strip_prefix(r).ok()) {
+        // Forward slashes on every system, like the agent's other paths.
+        Some(rel) => rel.to_string_lossy().replace('\\', "/"),
+        None => path.display().to_string(),
+    })
 }
 
 pub fn save(dir: &Path, chat: &SavedChat) -> Result<(), String> {
@@ -196,6 +228,8 @@ fn fill_speakers(chat: &mut SavedChat) {
 }
 
 pub fn delete(dir: &Path, id: &str) -> Result<(), String> {
+    // The plain-text copy exists only for chats that were resumed.
+    let _ = std::fs::remove_file(transcript_path(dir, id));
     std::fs::remove_file(path_of(dir, id)).map_err(|e| e.to_string())
 }
 
@@ -264,14 +298,32 @@ mod tests {
         assert_eq!(listed[0].title, "second", "newest first");
         assert_eq!(listed[1].via, "Claude API");
         assert_eq!(listed[1].messages, 1);
-        assert_eq!(listed[1].last_prompt, "hello");
+        assert_eq!(listed[1].began, "hello");
         let back = load(&dir, &chat.id).unwrap();
         assert_eq!(back.entries, chat.entries);
         assert_eq!(back.history, chat.history);
 
+        // A plain-text copy for the agent; outside a `.kognit` folder its
+        // path is given whole. It is not a chat, and goes with its chat.
+        let shown = save_transcript(&dir, &chat.id, "You: hello\n").unwrap();
+        assert_eq!(shown, transcript_path(&dir, &chat.id).display().to_string());
+        assert_eq!(list(&dir).len(), 2, "the .txt is not listed");
         delete(&dir, &chat.id).unwrap();
         assert_eq!(list(&dir).len(), 1);
+        assert!(!transcript_path(&dir, &chat.id).exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_transcript_in_a_workspace_is_named_from_its_root() {
+        let root = std::env::temp_dir().join(format!("kognit-transcript-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = store_dir(Some(&root)).unwrap();
+        let shown = save_transcript(&dir, "c1", "You: hi\n").unwrap();
+        assert_eq!(shown, ".kognit/chats/c1.txt");
+        let text = std::fs::read_to_string(root.join(&shown)).unwrap();
+        assert_eq!(text, "You: hi\n");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -301,7 +353,7 @@ mod tests {
     }
 
     #[test]
-    fn list_details_name_the_agent_and_the_last_prompt() {
+    fn list_details_title_by_the_last_prompt_and_name_the_agent() {
         let reply = |speaker: &str| Entry::Assistant {
             text: "ok".into(),
             thinking: String::new(),
@@ -326,7 +378,9 @@ mod tests {
         let meta = ChatMeta::of(&chat);
         assert_eq!(meta.via, "Claude Code");
         assert_eq!(meta.messages, 2);
-        assert_eq!(meta.last_prompt, "now add a test");
+        // Titled by where it left off; what it began with is kept too.
+        assert_eq!(meta.title, "now add a test");
+        assert_eq!(meta.began, "Fix the parser");
         assert_eq!(meta.acp_session.as_deref(), Some("2c51a067-f155"));
 
         // Another agent by name; an old chat with no speakers says ACP agent.

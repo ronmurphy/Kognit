@@ -9,7 +9,38 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-08
 
-### Bookmarks in History, and Kognit chat rows that say what they are - commit: pending
+### Long tool rows no longer push the chat text past the pane's edge - commit: pending
+- Seen while testing the change below: in a narrow chat pane, replies and
+  notes ran off the right edge. A tool row's header (a whole shell
+  command, say) was laid out on one line at full length, since egui lays
+  out a `CollapsingHeader`'s text with `TextWrapMode::Extend`, and one row
+  that wide widens everything else in the transcript. The header is now
+  laid out by Kognit, cut to one line with "…", and the full command shows
+  on hover (and in the copy menu, as before).
+- Files: `crates/kognit-app/src/chat.rs`; ARCHITECTURE.
+
+### Kognit chats are titled by where they left off, and a long chat's recap names its full transcript - commit: pending
+- Brad's ask: History showed three Kognit chats with the same title, all
+  resumes of one conversation, titled by its first message. A Kognit chat
+  row's title is now the last thing typed in it, and its second line says
+  how it began ("Began: …"). The saved title follows.
+- Recap or full memory: Brad asked to weigh tokens and response time.
+  A recap stays the choice for Kognit chat rows; a long chat's recap is now
+  the user's last five requests, the last 6000 characters, and the path of
+  a plain-text copy, `.kognit/chats/<id>.txt`, which the agent is told to
+  search before reading. For the 16-message chat in testing that was about
+  7,000 characters instead of 105,000. A short chat still goes whole, and
+  the Claude Code row with the same session id is the full-memory choice
+  (its tooltip now says it costs more on a long chat).
+- `search_files` (API backend) searches a hidden folder when the glob
+  starts in one, so `.kognit/chats/<id>.txt` can be searched; `.git` stays
+  skipped. Transcripts name each reply's speaker, and drop Kognit's note
+  from a first prompt saved by an older Kognit. Deleting a chat deletes its
+  text copy.
+- Files: `crates/kognit-app/src/chat.rs`, `chats.rs`, `workspace.rs`,
+  `doc_tools.rs`; `docs/AGENT-GUIDE.md`, README, ARCHITECTURE, ROADMAP.
+
+### Bookmarks in History, and Kognit chat rows that say what they are - commit: 666ed7e
 - Brad's ask: a way to mark the right chat to resume, for Claude Code
   sessions and Kognit chats alike, and Kognit chat rows as informative as
   the Claude Code ones.

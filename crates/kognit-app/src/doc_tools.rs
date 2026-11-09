@@ -1678,7 +1678,8 @@ impl ToolExecutor for WorkspaceTools {
                  Returns `path:line: text` lines. Use this to find where something is \
                  defined or used before reading whole files. Open documents are searched \
                  with their unsaved edits, including new files and the untitled document \
-                 that are not on disk yet.",
+                 that are not on disk yet. Hidden folders (.kognit/) are skipped unless the \
+                 glob starts in one, e.g. .kognit/chats/<id>.txt.",
                 json!({
                     "type": "object",
                     "properties": {
