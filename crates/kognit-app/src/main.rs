@@ -18,6 +18,7 @@ mod doc_tools;
 mod editor;
 mod file_tree;
 mod fonts;
+mod git_pane;
 mod gitwatch;
 mod keep_awake;
 mod layout;

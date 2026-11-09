@@ -122,6 +122,16 @@ layer can be understood on its own.
   working the list is read-only, so your changes are not mistaken for the
   agent's in its review. Memory is what is true about the project; To do
   is what is still to be done.
+- The **Git** pane, a tab beside Files (View ▸ Git, or Show Git in the
+  palette), runs your system `git`: the branch with how far it is ahead of
+  or behind its upstream, the staged files and the other changes (+ to
+  stage, − to unstage, the undo icon twice to discard a file's unstaged
+  changes), the diff of whichever file or commit you click, a message box
+  and Commit, the last 30 commits, and Fetch, Pull (fast-forward only) and
+  Push. Double-click a file to open it. Git runs in the background, so a
+  slow push never stalls the window, and it never prompts: a push that
+  needs a password reports git's message instead. While an agent works,
+  the pane only reads, as the To do pane does.
 - Review Claude's changes as a diff before they land: accept or reject each
   hunk, then apply. Applied changes are one undo step. When several files
   changed, they are reviewed one at a time. (Reviews can be turned off in

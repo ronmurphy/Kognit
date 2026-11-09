@@ -198,7 +198,9 @@ is the client. What it does around you:
   and exit code, a Changes pane listing the files you touched each turn
   with their line counts and what the user kept or reverted, a Problems
   tab, a Logs tab, a Memory pane with the notes in `.kognit/memory.md`,
-  a To do pane with the checklist in `TASKLIST.md`, and an MCP pane
+  a To do pane with the checklist in `TASKLIST.md`, a Git pane beside the
+  file tree (status, staging, commit, history, pull and push, which the
+  user drives; it only reads during your turn), and an MCP pane
   listing each call you make to Kognit's tools with its arguments and
   result.
   A picture file you name in a reply (`scratch/preview.png`) is drawn

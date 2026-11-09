@@ -429,6 +429,50 @@ foreground process group (`tcgetpgrp`) and, when that is not the shell
 itself, reads `/proc/<pid>/cmdline`; the pane shows it with a Ctrl+C button
 that writes `0x03` to the tab.
 
+## The Git pane
+
+`kognit-app/src/git_pane.rs` drives the system `git` program rather than a
+git library: `git2` would add libgit2 (C) to the build for what a handful of
+commands do, and the user's own git config, hooks, credential helpers and
+SSH keys then apply exactly as they do in a terminal.
+
+Each command runs on a `std::thread` of its own and sends a `Reply` over an
+`mpsc` channel; the pane drains the channel each frame and the thread asks
+for a repaint when it finishes, so a slow `status` in a large repository or
+a push waiting on the network never blocks a frame. The pane owns the
+channel, and a new folder replaces the pane, so a late reply about the old
+folder is dropped with it. Status is read every three seconds while the pane
+is on screen (egui calls a pane's `ui` only when it is showing), never while
+a read is already out.
+
+Status comes from `git status --porcelain=v1 -z --branch`: NUL-separated, so
+no path is quoted, and the format is stable across git versions. Paths in it
+are relative to the repository's top, which may be above the workspace
+folder, so every command runs in the top folder (`rev-parse
+--show-toplevel`). The index letter decides Staged, the work-tree letter
+Changes; a file in both shows in both, each with its own diff. Conflicts
+(`UU`, `AA`, `DD`, ...) collapse to one marker, and staging one marks it
+resolved.
+
+Git is run with `GIT_TERMINAL_PROMPT=0` (there is no terminal, so a push
+that needs a password fails with git's message instead of hanging) and
+`GIT_EDITOR=true` (the message comes from the box). Paths follow `--`, and
+a commit message is a separate argument to `-m`; no shell is involved, so
+nothing needs quoting. Pull is `--ff-only`: when the branches have split,
+git says so and nothing changes, rather than a merge commit appearing
+unasked. Discard (`git restore`) takes two clicks and is not offered for an
+untracked file, where it would mean deleting it. After a discard or a pull
+the app reloads every open tab without unsaved edits and re-reads the file
+tree.
+
+During an agent turn the pane only reads. A discard or pull then would
+change files that the end-of-turn review compares against its baseline, and
+the user's change would be offered for review as the agent's.
+
+The pane lives beside Files: the presets build the sidebar as a tab group
+of the two, an older saved layout gets Git added to Files' group, and it
+shows and hides with the sidebar (`show_files`).
+
 ## The ACP backend
 
 `kognit-app/src/acp.rs` makes Kognit a client for the Agent Client Protocol.

@@ -88,6 +88,8 @@ pub struct KognitApp {
     memory: crate::memory::MemoryPane,
     /// The To do pane: `TASKLIST.md`'s checklist.
     todo: crate::todo::TodoPane,
+    /// The Git pane (beside Files): status, staging, commit, push.
+    git: crate::git_pane::GitPane,
     /// The MCP pane: what the agent does with Kognit's tools.
     mcp_pane: crate::mcp_pane::McpPane,
     usage_pane: crate::usage_pane::UsagePane,
@@ -187,6 +189,7 @@ impl KognitApp {
             changes: crate::changes::ChangesPane::default(),
             memory: crate::memory::MemoryPane::default(),
             todo: crate::todo::TodoPane::default(),
+            git: crate::git_pane::GitPane::default(),
             mcp_pane: crate::mcp_pane::McpPane::default(),
             usage_pane: crate::usage_pane::UsagePane::default(),
             connect: crate::connect::ConnectDialog::default(),
@@ -1211,6 +1214,26 @@ impl KognitApp {
                 {
                     chat = !chat;
                 }
+                let git_showing = self.settings.show_files
+                    && crate::layout::is_showing(&self.layout, crate::layout::Pane::Git);
+                if ui
+                    .button(format!("{} Git", tick(git_showing)))
+                    .on_hover_text(
+                        "Changed files, staging, commits, pull and push. A tab beside \
+                         Files; it shows and hides with the sidebar.",
+                    )
+                    .clicked()
+                {
+                    if git_showing {
+                        crate::layout::activate(&mut self.layout, crate::layout::Pane::Files);
+                    } else {
+                        self.show_git();
+                        if let Err(e) = self.settings.save() {
+                            tracing::warn!("could not save settings: {e}");
+                        }
+                    }
+                    ui.close();
+                }
                 ui.add_enabled(false, egui::Button::new(format!("{} Editor", tick(true))))
                     .on_disabled_hover_text("The editor is always shown.");
                 if files != self.settings.show_files || chat != self.settings.show_chat {
@@ -1460,7 +1483,9 @@ impl KognitApp {
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     if ui
-                                        .small_button("↻")
+                                        // Font Awesome's refresh icon: the
+                                        // fonts have no ↻.
+                                        .small_button("\u{f021}")
                                         .on_hover_text("Re-read the folder")
                                         .clicked()
                                     {
@@ -1569,6 +1594,17 @@ impl KognitApp {
                             self.todo.ui(ui, p, root.as_deref(), busy)
                         {
                             self.request_open_file(path);
+                        }
+                    }
+                    Pane::Git => {
+                        let busy = self.chat.is_busy();
+                        for action in self.git.ui(ui, p, root.as_deref(), busy) {
+                            match action {
+                                crate::git_pane::Action::OpenFile(path) => {
+                                    self.request_open_file(path)
+                                }
+                                crate::git_pane::Action::FilesChanged => self.reload_clean_tabs(),
+                            }
                         }
                     }
                     Pane::Mcp => self.mcp_pane.ui(ui, p, &self.chat.mcp_activity()),
@@ -2220,6 +2256,35 @@ impl KognitApp {
         }
     }
 
+    /// Show the sidebar on its Git tab.
+    fn show_git(&mut self) {
+        self.settings.show_files = true;
+        crate::layout::activate(&mut self.layout, crate::layout::Pane::Git);
+    }
+
+    /// Files changed on disk outside the editor (a discard or a pull in the
+    /// Git pane): bring every tab without unsaved edits in line with the
+    /// disk, and read the folder again. A tab with unsaved edits is left
+    /// as it is; saving it would then overwrite what git wrote.
+    fn reload_clean_tabs(&mut self) {
+        for path in self.editor.open_paths() {
+            let Some(pane) = self.editor.with_path_mut(&path) else {
+                continue;
+            };
+            if pane.doc.is_dirty() {
+                continue;
+            }
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                if text != pane.doc.text() {
+                    if let Ok(doc) = Document::open(&path) {
+                        pane.set_document(doc);
+                    }
+                }
+            }
+        }
+        self.files.refresh();
+    }
+
     /// Open the bottom group on the Tasks pane.
     fn show_tasks(&mut self) {
         self.settings.terminal_open = true;
@@ -2707,6 +2772,7 @@ impl KognitApp {
             C::ToggleFiles => self.toggle_setting(|s| &mut s.show_files),
             C::ToggleChat => self.toggle_setting(|s| &mut s.show_chat),
             C::ShowTasks => self.show_tasks(),
+            C::ShowGit => self.show_git(),
             C::ResetLayout => self.reset_layout(ctx),
             C::LayoutCodeFirst => self.apply_preset(crate::layout::Preset::CodeFirst),
             C::LayoutAgentFirst => self.apply_preset(crate::layout::Preset::AgentFirst),
@@ -3077,6 +3143,7 @@ impl eframe::App for KognitApp {
         let p = crate::theme::palette(ctx);
         use crate::layout::{self as layout, Pane};
         layout::set_visible(&mut self.layout, Pane::Files, self.settings.show_files);
+        layout::set_visible(&mut self.layout, Pane::Git, self.settings.show_files);
         layout::set_visible(&mut self.layout, Pane::Chat, self.settings.show_chat);
         for pane in Pane::BOTTOM {
             layout::set_visible(&mut self.layout, pane, self.settings.terminal_open);

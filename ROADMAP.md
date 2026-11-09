@@ -48,8 +48,10 @@ history. See `ARCHITECTURE.md` for how things are built.
   extension. Still to do: text selection and copy in the terminal, search in
   scrollback, clickable file paths.
 - **Image attachments** in chat (paste a screenshot, ask about it).
-- **Git awareness in the UI.** Modified markers in the file tree (the model
-  side is done).
+- **Git awareness in the UI.** ~~A Git pane~~ done 2026-11-09 (status,
+  stage, unstage, discard, diff, commit, history, fetch, pull, push, with
+  the system `git`). Still to do: modified markers in the file tree, a
+  branch switcher, and merge-conflict help.
 - **Command palette** (Ctrl+Shift+P) once there are enough commands.
 
 ## Tool backlog for the AI

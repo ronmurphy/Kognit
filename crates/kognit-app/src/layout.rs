@@ -1,7 +1,7 @@
 //! Rearrangeable panes (UI overhaul phase 5).
 //!
-//! The window's parts (Files, Editor, Chat, Terminal, Tasks, Changes, Problems, Logs,
-//! Memory, To do, MCP) are
+//! The window's parts (Files, Git, Editor, Chat, Terminal, Tasks, Changes, Problems,
+//! Logs, Memory, To do, MCP, Usage) are
 //! *panes* in an `egui_tiles` tree. Containers in the tree split the space
 //! horizontally or vertically or stack panes as tabs; the user drags a
 //! pane's tab to move it, drops it beside another pane to split, or onto
@@ -25,6 +25,9 @@ use crate::theme::Palette;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Pane {
     Files,
+    /// Shares the Files sidebar (a tab beside Files) and shows and hides
+    /// with it.
+    Git,
     Editor,
     Chat,
     Terminal,
@@ -39,8 +42,9 @@ pub enum Pane {
 }
 
 impl Pane {
-    pub const ALL: [Pane; 12] = [
+    pub const ALL: [Pane; 13] = [
         Pane::Files,
+        Pane::Git,
         Pane::Editor,
         Pane::Chat,
         Pane::Terminal,
@@ -72,6 +76,7 @@ impl Pane {
     pub fn title(self) -> &'static str {
         match self {
             Pane::Files => "Files",
+            Pane::Git => "Git",
             Pane::Editor => "Editor",
             Pane::Chat => "Chat",
             Pane::Terminal => "Terminal",
@@ -113,7 +118,12 @@ const TREE_ID: &str = "kognit_layout";
 /// 16/54/30 would have made it a 1% sliver.
 pub fn preset(which: Preset) -> Tree<Pane> {
     let mut tiles: Tiles<Pane> = Tiles::default();
-    let files = tiles.insert_pane(Pane::Files);
+    // The sidebar: Files and Git as two tabs of one group.
+    let files = {
+        let files = tiles.insert_pane(Pane::Files);
+        let git = tiles.insert_pane(Pane::Git);
+        tiles.insert_tab_tile(vec![files, git])
+    };
     let editor = tiles.insert_pane(Pane::Editor);
     let chat = tiles.insert_pane(Pane::Chat);
     let bottom = {
@@ -154,8 +164,9 @@ pub fn preset(which: Preset) -> Tree<Pane> {
 
 /// A saved tree, or the preset when there is none or it does not parse.
 /// A saved tree from before a pane kind existed has no tile for it; the
-/// missing pane is added next to its bottom-panel siblings rather than
-/// throwing the user's arrangement away.
+/// missing pane is added next to its siblings (Git beside Files, the rest
+/// with the bottom-panel group) rather than throwing the user's
+/// arrangement away.
 pub fn load(saved: &str, fallback: Preset) -> Tree<Pane> {
     if let Ok(mut tree) = serde_json::from_str::<Tree<Pane>>(saved) {
         if tree.root().is_some() {
@@ -177,6 +188,26 @@ fn add_missing_panes(tree: &mut Tree<Pane>) {
     for pane in Pane::ALL {
         if tree.tiles.find_pane(&pane).is_some() {
             continue;
+        }
+        // Git belongs beside Files, when Files is in a tab group (every
+        // pane is, once the tree has been shown).
+        if pane == Pane::Git {
+            let files_group = tree
+                .tiles
+                .find_pane(&Pane::Files)
+                .and_then(|f| tree.tiles.parent_of(f))
+                .filter(|&g| {
+                    tree.tiles
+                        .get_container(g)
+                        .is_some_and(|c| c.kind() == egui_tiles::ContainerKind::Tabs)
+                });
+            if let Some(group) = files_group {
+                let new = tree.tiles.insert_pane(pane);
+                if let Some(Tile::Container(c)) = tree.tiles.get_mut(group) {
+                    c.add_child(new);
+                }
+                continue;
+            }
         }
         // Where do its siblings live?
         let home = Pane::BOTTOM
@@ -389,6 +420,24 @@ mod tests {
         let group = back.tiles.parent_of(tasks).unwrap();
         let terminal = back.tiles.find_pane(&Pane::Terminal).unwrap();
         assert_eq!(back.tiles.parent_of(terminal), Some(group));
+    }
+
+    #[test]
+    fn an_old_layout_gains_git_beside_files() {
+        let mut old = preset(Preset::CodeFirst);
+        let git = old.tiles.find_pane(&Pane::Git).unwrap();
+        old.tiles.remove(git);
+        // Take it out of the group's list too, as a tree saved without it
+        // would be.
+        let files = old.tiles.find_pane(&Pane::Files).unwrap();
+        let group = old.tiles.parent_of(files).unwrap();
+        if let Some(Tile::Container(c)) = old.tiles.get_mut(group) {
+            c.retain(|id| id != git);
+        }
+        let back = load(&save(&old), Preset::AgentFirst);
+        let git = back.tiles.find_pane(&Pane::Git).expect("Git added");
+        let files = back.tiles.find_pane(&Pane::Files).unwrap();
+        assert_eq!(back.tiles.parent_of(git), back.tiles.parent_of(files));
     }
 
     #[test]

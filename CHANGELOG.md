@@ -9,7 +9,31 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### git_show and git_blame tools - commit: pending
+### A Git pane, beside Files - commit: pending
+- Brad's to-do item "use git2 or native git". It uses the system `git`
+  (his suggestion), so no new crates, and his own config, hooks and
+  credentials apply as in a terminal.
+- The pane: the branch with ahead/behind counts, Staged and Changes lists
+  (stage, unstage, a two-click discard), the diff of the clicked file or
+  commit (lines scroll sideways rather than wrap), a commit box, the last
+  30 commits, and Fetch, Pull (`--ff-only`) and Push. Double-click opens a
+  file. Not a repository: an Initialise button.
+- Every git command runs on its own thread and reports over a channel;
+  nothing prompts (`GIT_TERMINAL_PROMPT=0`). Read-only during an agent
+  turn, so the user's changes are not reviewed as the agent's. After a
+  discard or pull, clean open tabs reload and the file tree refreshes.
+- Layout: a tab beside Files in both presets; an older saved layout gets
+  it added to Files' group (test). It shows and hides with the sidebar.
+  View ▸ Git and the palette's Show Git bring it forward.
+- The Files refresh button was a ↻ the fonts lack (it drew a box); it is
+  now Font Awesome's refresh icon, as the Git pane's icons are.
+- Tested: unit tests for status and branch parsing and a real repository
+  round trip; live in the test copy: diff, new-file view, discard,
+  stage, commit, history, a commit's diff, a push with no remote.
+- Files: `git_pane.rs` (new), `layout.rs`, `app.rs`, `palette.rs`,
+  `main.rs`, README, ARCHITECTURE, ROADMAP, AGENT-GUIDE.
+
+### git_show and git_blame tools - commit: 77f9fc8
 - The backlog's next git tools, for regression hunting with the API
   assistant (Claude Code runs git itself). `git_show(rev?, path?)` gives a
   commit's message, files and patch, or a file as it was with
