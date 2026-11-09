@@ -135,7 +135,7 @@ the trait in `doc_tools.rs` as `WorkspaceTools`, which exposes these tools:
 | `read_command_output` | Tasks + log | a background command's state and the log lines since the last read (a per-name mark kept in `Tasks`), newest 200 at most; lists them without a name |
 | `stop_command` | Tasks | the Tasks pane's Stop for a named background command, then its last output |
 | `get_diagnostics` | shell | `cargo check` / `tsc` parsed to file:line; optional `package` (`-p`); **approval required**; same flush |
-| `run_tests` | shell | `cargo test --workspace --no-fail-fast [-- filter]` parsed to counts plus each failing test's name, location and assertion; raw log tail if nothing parsed; **approval required**; same flush |
+| `run_tests` | shell | `cargo test --workspace --no-fail-fast [-- filter]` parsed to counts plus each failing test's name, location and assertion; raw log tail if nothing parsed; `log_name` keeps the whole output for `read_log`; **approval required**; same flush |
 | `ask_user` | user | pause with a question and optional answers |
 | `screenshot` | window | `egui::Context::request_screenshot` of the next frame, scaled to 1568px, returned as an image block; PNG kept in `.kognit/screenshots/` |
 | `git_status` / `git_diff` / `git_log` | shell | read-only git, no approval; `git_status` can list ignored paths |

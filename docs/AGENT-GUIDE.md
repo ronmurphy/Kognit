@@ -147,9 +147,10 @@ disk first so the command sees them, and they stay reviewable):
   common `file:line: level:` shape, Godot's script errors). `package`
   scopes a Cargo workspace to one crate while iterating; leave it out for
   the final check.
-- `run_tests(filter?, package?, timeout_secs?)`: `cargo test`, parsed to
-  counts plus each failing test's name, location and assertion. `filter`
-  reruns one test or module.
+- `run_tests(filter?, package?, timeout_secs?, log_name?)`: `cargo test`,
+  parsed to counts plus each failing test's name, location and assertion.
+  `filter` reruns one test or module; `log_name` keeps the whole output
+  (passing tests' prints too) for `read_log`.
 
 Git:
 

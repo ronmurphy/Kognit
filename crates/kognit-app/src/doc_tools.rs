@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use crate::shell::Diagnostic;
 use crate::shell::{
     cargo_test_command, detect_checker, detect_test_runner, parse_cargo_test, parse_diagnostics,
-    run_shell, run_shell_full, shell_quote, tail_lines, truncate_middle, CommandResult, TestReport,
+    run_shell, shell_quote, tail_lines, truncate_middle, CommandResult, TestReport,
 };
 use crate::shell::{
     is_secret_name, run_registered, run_shell_with, shown_command, valid_package_name,
@@ -836,19 +836,10 @@ impl WorkspaceTools {
         // Debug logging: save the full, timestamped output under
         // `.kognit/logs/<log_name>.log`, and set RUST_LOG so Rust programs
         // that use `tracing` / `log` actually print their debug lines.
-        let log_name = input
-            .get("log_name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|n| !n.is_empty())
-            .map(str::to_owned);
-        if let Some(n) = &log_name {
-            if !valid_log_name(n) {
-                return ToolOutcome::Err(format!(
-                    "`{n}` is not a valid log name (letters, digits, . - _ only; no folders)"
-                ));
-            }
-        }
+        let log_name = match log_name_arg(input) {
+            Ok(n) => n,
+            Err(e) => return ToolOutcome::Err(e),
+        };
         let extra_env = match log_level_env(input) {
             Ok(e) => e,
             Err(e) => return ToolOutcome::Err(e),
@@ -1354,8 +1345,28 @@ impl WorkspaceTools {
             Err(e) => return ToolOutcome::Err(e),
         };
         let command = cargo_test_command(filter, package.as_deref());
+        // As with run_command: the whole output, timestamped, kept for
+        // read_log (the summary below leaves passing tests' output out).
+        let log_name = match log_name_arg(input) {
+            Ok(n) => n,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let log_file = match &log_name {
+            Some(n) => match log_path(&root, n) {
+                Ok(p) => Some(p),
+                Err(e) => return ToolOutcome::Err(e),
+            },
+            None => None,
+        };
+        let shown = match &log_file {
+            Some(p) => format!(
+                "{command}\n\nFull output logged to {}",
+                display_rel(&root, p)
+            ),
+            None => command.clone(),
+        };
 
-        let note = match self.approve_command("Run tests", &command).await {
+        let note = match self.approve_command("Run tests", &shown).await {
             Ok(n) => n,
             Err(e) => return ToolOutcome::Err(e),
         };
@@ -1363,16 +1374,27 @@ impl WorkspaceTools {
         self.fs_events.push(FsEvent::CommandRan);
         // The full output: a failure in the middle of a long log must still
         // reach the parser. Only the summary below goes to the model.
-        let result = match run_shell_full(
+        let result = match run_shell_with(
             &root,
             &command,
             Duration::from_secs(secs),
+            &[],
+            log_file.as_deref(),
             self.tasks.as_ref(),
         )
         .await
         {
             Ok(r) => r,
             Err(e) => return ToolOutcome::Err(e),
+        };
+        let saved = match (&log_name, &log_file) {
+            (Some(n), Some(p)) => format!(
+                "\nFull output ({} lines, timestamped) saved as log `{n}` ({}). Query it \
+                 with read_log.",
+                result.output.lines().count(),
+                display_rel(&root, p)
+            ),
+            _ => String::new(),
         };
         self.log_output(format!(
             "$ {command}\n{}\n[{}]\n\n",
@@ -1415,7 +1437,7 @@ impl WorkspaceTools {
             self.publish_problems(&command, problems);
         }
         ToolOutcome::Ok(format!(
-            "{note}{}",
+            "{note}{}{saved}",
             format_test_report(&command, &result, &report, filter)
         ))
     }
@@ -2209,13 +2231,15 @@ impl ToolExecutor for WorkspaceTools {
                  returned instead. The user must approve the run; pending edits are \
                  written to disk first, as with run_command. Use `filter` to rerun one \
                  test or module: it matches any test whose full path contains it, \
-                 e.g. `tests::parses` or `shell::`.",
+                 e.g. `tests::parses` or `shell::`. With `log_name` the whole output \
+                 (passing tests' prints included) is saved, timestamped, for read_log.",
                 json!({
                     "type": "object",
                     "properties": {
                         "filter": { "type": "string", "description": "Only run tests whose path contains this text." },
                         "package": { "type": "string", "description": "Only this crate (cargo test -p), by its Cargo.toml [package] name. Omit for the whole workspace." },
-                        "timeout_secs": { "type": "integer", "description": "Default and max 600." }
+                        "timeout_secs": { "type": "integer", "description": "Default and max 600." },
+                        "log_name": { "type": "string", "description": "Save the full timestamped output as .kognit/logs/<log_name>.log (overwrites). Letters, digits, . - _ only." }
                     },
                     "additionalProperties": false
                 }),
@@ -2624,6 +2648,22 @@ fn push_indented(out: &mut Vec<String>, text: &str, indent: &str, max: usize) {
     }
     if lines.len() > max {
         out.push(format!("{indent}... ({} more lines)", lines.len() - max));
+    }
+}
+
+/// `log_name`, if given: checked to be a plain file name for
+/// `.kognit/logs/` (letters, digits, `.`, `-`, `_`).
+fn log_name_arg(input: &Value) -> Result<Option<String>, String> {
+    let name = input
+        .get("log_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|n| !n.is_empty());
+    match name {
+        Some(n) if !valid_log_name(n) => Err(format!(
+            "`{n}` is not a valid log name (letters, digits, . - _ only; no folders)"
+        )),
+        other => Ok(other.map(str::to_owned)),
     }
 }
 
@@ -3219,6 +3259,24 @@ mod tests {
             panic!("filtered run_tests failed")
         };
         assert!(one.contains("1 passed, 0 failed"), "{one}");
+
+        // With log_name the whole run is kept for read_log.
+        let ToolOutcome::Ok(logged) = t
+            .execute(
+                "run_tests",
+                &json!({"filter": "passes", "log_name": "tests1"}),
+            )
+            .await
+        else {
+            panic!("logged run_tests failed")
+        };
+        assert!(logged.contains("saved as log `tests1`"), "{logged}");
+        let ToolOutcome::Ok(log) = t.execute("read_log", &json!({"name": "tests1"})).await else {
+            panic!("read_log failed")
+        };
+        assert!(log.contains("test passes ... ok"), "{log}");
+        let bad = t.execute("run_tests", &json!({"log_name": "../x"})).await;
+        assert!(matches!(bad, ToolOutcome::Err(ref e) if e.contains("not a valid log name")));
         let _ = std::fs::remove_dir_all(&ws);
     }
 

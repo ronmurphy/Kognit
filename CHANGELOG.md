@@ -9,7 +9,19 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### Background commands for agents - commit: pending
+### run_tests can keep its whole output as a log - commit: pending
+- `run_tests` takes `log_name`, as `run_command` does: the complete output
+  (passing tests' prints too, which the summary leaves out) is saved,
+  timestamped, as `.kognit/logs/<name>.log` for `read_log`. The approval
+  card names the log, and the result says where it went.
+- The log name check is now one function (`log_name_arg`) shared by both
+  tools.
+- Tested: the end-to-end `run_tests` test (ignored by default, as it runs
+  cargo) runs a filtered test with `log_name`, finds `test passes ... ok`
+  with `read_log`, and has `../x` refused.
+- Files: `doc_tools.rs`, `docs/AGENT-GUIDE.md`.
+
+### Background commands for agents - commit: b317857
 - `start_command(command, name)` starts a command that runs on after the
   call returns: a dev server, a watcher, a long build. The approval card
   shows the command, its name, when it will be stopped (2 hours by

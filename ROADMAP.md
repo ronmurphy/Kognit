@@ -130,7 +130,8 @@ the same rules:
 - ~~**Debug log capture.**~~ done: `run_command` with `log_name` saves the
   full output with a timestamp per line to `.kognit/logs/`, `log_level`
   sets `RUST_LOG`, and `read_log` tails or regex-searches it with context.
-  Next: `log_name` on `run_tests` too; a `DEBUG=*` / `NODE_DEBUG` option for
+  ~~`log_name` on `run_tests` too~~ done 2026-11-09. Next: a `DEBUG=*` /
+  `NODE_DEBUG` option for
   Node programs; ~~a Logs tab that follows the file~~ done.
 - **Hex viewer** for binary files (fonts, images, corrupt files) in the
   editor pane. Small; occasional use; not a tool the AI needs often.
