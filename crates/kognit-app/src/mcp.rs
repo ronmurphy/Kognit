@@ -64,6 +64,8 @@ pub const TOOLS: &[&str] = &[
     "remember",
     "forget",
     "recall",
+    "todo_add",
+    "todo_done",
     "restart_kognit",
 ];
 

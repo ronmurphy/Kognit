@@ -114,8 +114,10 @@ layer can be understood on its own.
   share, kept as `TASKLIST.md` in the folder root: plain Markdown
   (`- [ ] item`, `- [x] done`, `##` headings to group), so it reads well on
   GitHub and you can commit it for a team. Add, tick, edit and delete items
-  there, hide the done ones or clear them. Agents edit the file too, and
-  every new conversation is told which items are open. While the agent is
+  there, hide the done ones or clear them. Agents add and tick items with
+  Kognit's `todo_add` and `todo_done` tools (shown here at once, with no
+  review to go through), and every new conversation is told which items
+  are open. While the agent is
   working the list is read-only, so your changes are not mistaken for the
   agent's in its review. Memory is what is true about the project; To do
   is what is still to be done.

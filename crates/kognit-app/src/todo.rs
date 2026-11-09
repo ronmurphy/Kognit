@@ -22,7 +22,9 @@
 //! An item is a bullet (`bullets.rs`), ticked when it starts `[x]`.
 //! Headings below the title group items; other lines are left alone.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Instant, SystemTime};
 
 use crate::bullets;
@@ -146,6 +148,145 @@ fn add(root: &Path, text: &str) -> Result<(), String> {
 /// Replace `target` with `new`, or delete it when `new` is None.
 fn set_item(root: &Path, target: &Item, new: Option<&str>) -> Result<(), String> {
     bullets::change_in_file(&root.join(TODO_FILE), |b| item_of(b) == *target, new)
+}
+
+/// What Kognit's `todo_add` and `todo_done` tools last wrote to each list
+/// (by path). The end-of-turn review leaves out a list whose text is still
+/// exactly that: a change only those tools made, which the user sees in
+/// this pane, and the call itself in the MCP pane. Written on the tools'
+/// thread and read by the window, hence the `Mutex`; `BTreeMap::new` is a
+/// `const fn`, so it can start a `static`.
+static TOOL_WROTE: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
+
+/// Remember that a to-do tool left `path` reading `text`.
+fn note_tool_write(path: PathBuf, text: String) {
+    // A poisoned lock (a thread panicked holding it) still holds a usable
+    // map; `into_inner` takes it rather than panicking too.
+    TOOL_WROTE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(path, text);
+}
+
+/// Whether `path` reads `text` because a to-do tool wrote it so, and
+/// nothing changed it since (see `TOOL_WROTE`).
+pub fn written_by_tool(path: &Path, text: &str) -> bool {
+    TOOL_WROTE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(path)
+        .is_some_and(|wrote| wrote == text)
+}
+
+/// `todo_add`: add an open item to the list in `root`, at the end of
+/// `section` (a `##` heading, added at the end of the list if there is
+/// none) or of the whole list. Answers with the open items now.
+pub fn tool_add(root: &Path, text: &str, section: Option<&str>) -> Result<String, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("text is empty".into());
+    }
+    let path = root.join(TODO_FILE);
+    let old = std::fs::read_to_string(&path).unwrap_or_default();
+    let section = section.map(str::trim).filter(|s| !s.is_empty());
+    let new = with_item(&old, &line_of(false, text), section);
+    std::fs::write(&path, &new).map_err(|e| e.to_string())?;
+    note_tool_write(path, new);
+    Ok(format!("Added to {TODO_FILE}.\n\n{}", open_now(root)))
+}
+
+/// `todo_done`: tick the one open item whose text contains `contains`
+/// (any case). Several matches are refused, listed, so the agent can say
+/// more. Answers with the open items now.
+pub fn tool_done(root: &Path, contains: &str) -> Result<String, String> {
+    let needle = contains.trim().to_lowercase();
+    if needle.is_empty() {
+        return Err("contains is empty".into());
+    }
+    let path = root.join(TODO_FILE);
+    let text =
+        std::fs::read_to_string(&path).map_err(|_| format!("There is no {TODO_FILE} yet."))?;
+    // `filter_map` keeps the items (not the headings) and `filter` the
+    // open ones that match.
+    let matches: Vec<Item> = parse(&text)
+        .into_iter()
+        .filter_map(|row| match row {
+            Row::Item(item) => Some(item),
+            Row::Heading(_) => None,
+        })
+        .filter(|item| !item.done && item.text.to_lowercase().contains(&needle))
+        .collect();
+    match matches.as_slice() {
+        [] => Err(format!(
+            "No open item in {TODO_FILE} contains `{}`.\n\n{}",
+            contains.trim(),
+            open_now(root)
+        )),
+        [item] => {
+            set_item(root, item, Some(&line_of(true, &item.text)))?;
+            let now = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            note_tool_write(path, now);
+            Ok(format!("Ticked: {}\n\n{}", item.text, open_now(root)))
+        }
+        several => Err(format!(
+            "{} open items contain `{}`; give more of the one to tick:\n{}",
+            several.len(),
+            contains.trim(),
+            several
+                .iter()
+                .map(|i| line_of(false, &i.text))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )),
+    }
+}
+
+/// The open items, for a tool's answer.
+fn open_now(root: &Path) -> String {
+    match open_items(root) {
+        Some(items) => format!("Open items now:\n{items}"),
+        None => "Nothing is open now.".to_owned(),
+    }
+}
+
+/// `text` (a list's file) with the item `line` added: after the last line
+/// of `section`, before the next heading, or at the end of the file. A
+/// missing section is added at the end; an empty file gets a title first.
+fn with_item(text: &str, line: &str, section: Option<&str>) -> String {
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    if text.trim().is_empty() {
+        lines = vec!["# To do".to_owned(), String::new()];
+    }
+    let heading = |l: &String, name: &str| {
+        l.starts_with("##") && l.trim_start_matches('#').trim().eq_ignore_ascii_case(name)
+    };
+    let at = match section {
+        None => lines.len(),
+        Some(name) => match lines.iter().position(|l| heading(l, name)) {
+            Some(h) => {
+                // The section ends at the next heading of any level.
+                let end = lines[h + 1..]
+                    .iter()
+                    .position(|l| l.starts_with('#'))
+                    .map_or(lines.len(), |i| h + 1 + i);
+                // After its last line with text, or right under the heading.
+                let last = (h + 1..end)
+                    .rev()
+                    .find(|&i| !lines[i].trim().is_empty())
+                    .unwrap_or(h);
+                last + 1
+            }
+            None => {
+                if lines.last().is_some_and(|l| !l.trim().is_empty()) {
+                    lines.push(String::new());
+                }
+                lines.push(format!("## {name}"));
+                lines.len()
+            }
+        },
+    };
+    lines.insert(at, line.to_owned());
+    lines.join("\n") + "\n"
 }
 
 /// Delete every ticked item.
@@ -444,6 +585,59 @@ impl TodoPane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn items_are_added_at_the_end_of_their_section() {
+        let list = "# To do\n\n## Git\n- [ ] Add git2\n\n## UI\n- [ ] Themes\n";
+        let line = line_of(false, "Show the branch");
+        // At the end of its section, before the next heading.
+        assert_eq!(
+            with_item(list, &line, Some("git")),
+            "# To do\n\n## Git\n- [ ] Add git2\n- [ ] Show the branch\n\n## UI\n- [ ] Themes\n"
+        );
+        // A new section goes at the end; no section means the end too.
+        assert_eq!(
+            with_item(list, &line, Some("Docs")),
+            format!("{}\n## Docs\n- [ ] Show the branch\n", list)
+        );
+        assert_eq!(
+            with_item(list, &line, None),
+            format!("{list}- [ ] Show the branch\n")
+        );
+        // An empty list gets a title.
+        assert_eq!(
+            with_item("", &line, None),
+            "# To do\n\n- [ ] Show the branch\n"
+        );
+    }
+
+    #[test]
+    fn the_tools_add_and_tick_and_are_told_from_other_edits() {
+        let root = std::env::temp_dir().join(format!("kognit-todo-tools-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join(TODO_FILE);
+        let out = tool_add(&root, "Write the tests", None).unwrap();
+        assert!(out.contains("- [ ] Write the tests"), "{out}");
+        tool_add(&root, "Write the docs", Some("Docs")).unwrap();
+        // Two match "write": refused, both listed.
+        let err = tool_done(&root, "WRITE").unwrap_err();
+        assert!(err.starts_with("2 open items contain"), "{err}");
+        let out = tool_done(&root, "tests").unwrap();
+        assert!(out.starts_with("Ticked: Write the tests"), "{out}");
+        let open = out.split("Open items now:").nth(1).unwrap_or_default();
+        assert!(!open.contains("Write the tests"), "no longer open: {out}");
+        assert!(tool_done(&root, "tests").is_err(), "already ticked");
+        // The file reads as the tools left it, until someone else edits it.
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("- [x] Write the tests"), "{text}");
+        assert!(written_by_tool(&path, &text));
+        std::fs::write(&path, format!("{text}- [ ] by hand\n")).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!written_by_tool(&path, &text));
+        assert!(tool_add(&root, "  ", None).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     const FILE: &str = "# To do\n\
                         \n\

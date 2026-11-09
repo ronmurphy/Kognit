@@ -1510,6 +1510,39 @@ impl WorkspaceTools {
         }
     }
 
+    /// `todo_add`: an open item in the shared to-do list (`todo.rs`).
+    fn todo_add(&self, input: &Value) -> ToolOutcome {
+        let text = match require_str(input, "text") {
+            Ok(s) => s,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let section = input.get("section").and_then(Value::as_str);
+        let root = match self.root() {
+            Ok(r) => r,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        match crate::todo::tool_add(root, text, section) {
+            Ok(out) => ToolOutcome::Ok(out),
+            Err(e) => ToolOutcome::Err(e),
+        }
+    }
+
+    /// `todo_done`: tick an item of the shared to-do list (`todo.rs`).
+    fn todo_done(&self, input: &Value) -> ToolOutcome {
+        let contains = match require_str(input, "contains") {
+            Ok(s) => s,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let root = match self.root() {
+            Ok(r) => r,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        match crate::todo::tool_done(root, contains) {
+            Ok(out) => ToolOutcome::Ok(out),
+            Err(e) => ToolOutcome::Err(e),
+        }
+    }
+
     /// Photograph the Kognit window and hand the picture to the model.
     /// The capture happens on the GUI's next frame; we wait for it here.
     async fn screenshot(&self) -> ToolOutcome {
@@ -1930,6 +1963,37 @@ impl ToolExecutor for WorkspaceTools {
                 json!({ "type": "object", "properties": {}, "additionalProperties": false }),
             ),
             ToolSpec::new(
+                "todo_add",
+                "Add an open item to the to-do list you and the user share (TASKLIST.md \
+                 in the workspace root, shown in Kognit's To do pane): work that turned \
+                 up and will not get done now. With `section`, it goes at the end of that \
+                 `##` heading (added if missing). Answers with the open items now.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "text": { "type": "string", "description": "The item, one line." },
+                        "section": { "type": "string", "description": "A section heading to file it under (optional)." }
+                    },
+                    "required": ["text"],
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
+                "todo_done",
+                "Tick the open item of the to-do list (TASKLIST.md) whose text contains \
+                 `contains` (any case), once you have finished it. If several match, \
+                 nothing is ticked and they are listed: give more of the one you mean. \
+                 Answers with the open items now.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "contains": { "type": "string", "description": "Text of the item to tick." }
+                    },
+                    "required": ["contains"],
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
                 "screenshot",
                 "Take a picture of the Kognit window as it is right now and look at it. \
                  Use it to check how something you changed looks (a theme, the chat, a \
@@ -1975,6 +2039,8 @@ impl ToolExecutor for WorkspaceTools {
             "remember" => self.remember(input),
             "forget" => self.forget(input),
             "recall" => self.recall(),
+            "todo_add" => self.todo_add(input),
+            "todo_done" => self.todo_done(input),
             "git_status" => self.git_status(input).await,
             "git_diff" => self.git_diff(input).await,
             "git_log" => self.git_log(input).await,

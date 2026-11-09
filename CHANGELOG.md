@@ -9,7 +9,25 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### A test copy kept in tools/test-copy - commit: pending
+### todo_add and todo_done tools - commit: pending
+- Third agent-side item. Agents ticked and added to-do items by editing
+  `TASKLIST.md`, which put every tick through the review, and the API
+  assistant had to open the file and propose an edit. Now `todo_add(text,
+  section?)` adds an open item (at the end of a `##` section, made if
+  missing) and `todo_done(contains)` ticks the one open item containing
+  the text, refusing and listing when several match. Both answer with the
+  open items now. In `doc_tools.rs`, so both backends have them; listed
+  in `mcp.rs` for Claude Code.
+- `todo::TOOL_WROTE` remembers what the tools last wrote; the end-of-turn
+  review leaves the list out while it still reads exactly that.
+- Item 1 of the list (Kognit's own cards from the phone) moved down: Brad
+  keeps auto-approve on, and Claude Code's own prompts reach the phone.
+- Tested: unit tests for sections, ambiguous ticks and the review check;
+  live in the test copy, where the fake agent called both over MCP and no
+  review appeared.
+- Files: `todo.rs`, `doc_tools.rs`, `mcp.rs`, `app.rs`, docs.
+
+### A test copy kept in tools/test-copy - commit: 36e5b77
 - The reboot this morning wiped `/tmp`, and with it the test copy's
   scratch settings. Brad asked for temporary items that must survive a
   reboot to live in a tools sub folder. `tools/test-copy/run.sh` builds

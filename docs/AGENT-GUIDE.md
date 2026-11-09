@@ -69,9 +69,12 @@ project's own instructions; follow it.
 shown in Kognit's To do pane: `- [ ] item` open, `- [x] item` done,
 grouped under `##` headings. Its open items are shown to you at the start
 of each session. Memory is for what is true about the project; the to-do
-list is for what is still to be done. Tick an item when you finish it, and
-add one when work turns up that will not get done now. Ask before
-deleting or rewording an item the user wrote.
+list is for what is still to be done. Tick an item when you finish it
+(`todo_done`), and add one when work turns up that will not get done now
+(`todo_add`, optionally under a section). Those tools change only the
+list, so the change is not put through the user's review; the user sees
+it in the To do pane. Ask before deleting or rewording an item the user
+wrote (edit the file for that).
 
 ## Habits that work well here
 
@@ -165,6 +168,8 @@ Files, user and memory:
   save tokens; take a new screenshot if you need to look again.
 - `remember(note)`, `forget(contains)`, `recall()`: the project memory file.
   One fact per note; they are dated.
+- `todo_add(text, section?)`, `todo_done(contains)`: the to-do list
+  (`TASKLIST.md`). Each answers with the open items now.
 
 <!-- section: acp -->
 ## Notes for an external agent (Claude Code over ACP)
@@ -237,8 +242,9 @@ is the client. What it does around you:
     Remote Control back on in a new session of the same name. Refused
     while the editor has unsaved changes. Works with the screen locked.
   - `read_log`, `get_selection` (what the user has highlighted),
-    `screenshot` (the Kognit window as it is now), and `remember`,
-    `forget`, `recall` for `.kognit/memory.md`.
+    `screenshot` (the Kognit window as it is now), `remember`,
+    `forget`, `recall` for `.kognit/memory.md`, and `todo_add`,
+    `todo_done` for `TASKLIST.md`.
   The tools' descriptions are shared with Kognit's built-in assistant;
   what they say about pending edits does not apply to you. Without the
   server, check and test with whatever this project's own CLAUDE.md or

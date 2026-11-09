@@ -2265,7 +2265,9 @@ impl KognitApp {
             // A deleted file reads as "" here, which the review shows as
             // every line removed; rejecting it recreates the file.
             let after = std::fs::read_to_string(&path).unwrap_or_default();
-            if after == before {
+            // Unchanged, or the to-do list as only Kognit's `todo_add` and
+            // `todo_done` left it: the user sees that in the To do pane.
+            if after == before || crate::todo::written_by_tool(&path, &after) {
                 continue;
             }
             let key: DocKey = Some(path.clone());

@@ -157,8 +157,8 @@ the same rules:
   - Kognit answers the agent's own permission request for its MCP tools
     itself, since `run_command` asks on Kognit's card anyway; today an
     agent in an ask-first mode can ask twice for one command.
-  - `todo_add` / `todo_done` and structured memory (below) over the same
-    server.
+  - ~~`todo_add` / `todo_done`~~ over the same server, done 2026-11-09;
+    structured memory (below) still to do.
   - Show a `screenshot` call's picture under the agent's reply, as the API
     backend does.
   - An `insert_at_cursor` proposal and the agent's own edit of the same
@@ -255,9 +255,9 @@ the same rules:
 - ~~**Shared task list**~~ done (Brad, 2026-11-08): the To do pane,
   `TASKLIST.md` in the workspace root (a Markdown checklist with `##`
   sections), which the user and agents both edit; open items go to each
-  new conversation; View ▸ To do. This also covers `write_plan`. Next:
-  `todo_add` / `todo_done` tools for the API backend and, over Kognit's MCP
-  server, for ACP agents (today they edit the file); who added an item; a
+  new conversation; View ▸ To do. This also covers `write_plan`.
+  ~~`todo_add` / `todo_done` tools~~ for both backends, done 2026-11-09
+  (a change only they made skips the review). Next: who added an item; a
   due date or priority; items that link to a file and line.
 - `fetch_url` - read a web page or docs, with a domain allowlist in Settings.
   Or use the API's server-side web search and fetch tools, which need no
