@@ -19,6 +19,7 @@ mod editor;
 mod file_tree;
 mod fonts;
 mod gitwatch;
+mod keep_awake;
 mod layout;
 mod mcp;
 mod mcp_pane;
@@ -73,7 +74,10 @@ fn main() -> eframe::Result {
     // `kognit --check-theme assets/themes/x.toml`: print the contrast
     // report for a theme file and exit, no window. For theme authors and
     // for agents that cannot see the GUI.
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // Started by File ▸ Restart (or the agent's restart_kognit): let the
+    // old Kognit finish closing first.
+    restart::wait_for_previous(&mut args);
     if args.first().map(String::as_str) == Some("--check-theme") {
         let Some(path) = args.get(1) else {
             eprintln!("usage: kognit --check-theme <theme.toml>");
@@ -114,6 +118,7 @@ fn main() -> eframe::Result {
     );
     // File ▸ Restart Kognit: the window has closed and everything is saved
     // (`on_exit` ran), so start a new Kognit before this one exits.
+    restart::window_closed();
     if restart::requested() {
         restart::start_again();
     }

@@ -345,6 +345,10 @@ pub struct ChatPanel {
     /// The user's words in the last prompt Kognit sent, to tell an agent
     /// that echoes the prompt back from a message typed on the phone.
     acp_last_shown: String,
+    /// The session name for Claude Code's Remote Control while the setting
+    /// is on: each agent started from then gets `/remote-control <name>` as
+    /// its first message (see `acp::start`). `None` while it is off.
+    remote_control: Option<String>,
     /// When each still-running tool row started, by entry index.
     tool_started: HashMap<usize, Instant>,
     /// Per assistant entry: the reply with `path:line` mentions turned into
@@ -443,6 +447,7 @@ impl ChatPanel {
             wake: None,
             acp_needs_preamble: false,
             acp_last_shown: String::new(),
+            remote_control: None,
             tool_started: HashMap::new(),
             linkified: HashMap::new(),
             pending_open: None,
@@ -516,6 +521,58 @@ impl ChatPanel {
     }
 
     /// A turn started on the user's phone is running (see `phone_turn`).
+    /// Remote Control for the agents started from now on: the session
+    /// name, or `None` for off. The app passes the setting every frame.
+    pub fn set_remote_control(&mut self, name: Option<String>) {
+        self.remote_control = name;
+    }
+
+    /// The chat on screen, to reopen at the next start: the id of its saved
+    /// file and its agent session. Either may not exist yet (the file is
+    /// written after the first reply, the session when the agent starts).
+    pub fn open_chat(&self) -> (Option<String>, Option<String>) {
+        (self.chat_id.clone(), self.chat_acp_session.clone())
+    }
+
+    /// Reopen the chat that was open when Kognit last closed (at start-up,
+    /// once the folder is open). A chat that ran in an agent session is
+    /// resumed in it, so the agent has its full memory (Claude Code loads
+    /// its stored session); any other is loaded from its saved file, as
+    /// History does. This starts the agent straight away, outside the
+    /// window's loop, so it works even while the screen is locked.
+    pub fn reopen(
+        &mut self,
+        chat_id: Option<String>,
+        acp_session: Option<String>,
+        agent: &AgentContext,
+    ) {
+        match (self.backend, acp_session) {
+            (Backend::Acp, Some(session)) => {
+                let from = if acp::is_claude_code(&self.acp_command) {
+                    ResumeFrom::ClaudeCode
+                } else {
+                    ResumeFrom::Agent
+                };
+                self.resume_session(session.clone(), from, agent);
+                // Keep both ids at once rather than when the agent is ready:
+                // they are what the next start reopens, and a restart while
+                // the window is not drawing never sees `Ready`. Keeping the
+                // chat's id also means its file is written over, instead of
+                // History gaining a copy at every restart.
+                self.chat_acp_session = Some(session);
+                if let (Some(id), Some(dir)) = (chat_id, &self.store_dir) {
+                    self.chat_created = chats::load(dir, &id).ok().map(|c| c.created);
+                    self.chat_id = Some(id);
+                }
+            }
+            _ => {
+                if let Some(id) = chat_id {
+                    self.load_saved(&id);
+                }
+            }
+        }
+    }
+
     pub fn in_phone_turn(&self) -> bool {
         self.phone_turn
     }
@@ -852,6 +909,25 @@ impl ChatPanel {
                     self.flush_streaming();
                     self.entries.push(Entry::Info(text));
                 }
+                AcpEvent::RemoteControlSent(command) => {
+                    // This comes before `Ready`: what streamed so far was a
+                    // loaded session's replay, which ends here.
+                    self.flush_streaming();
+                    // An info line rather than a user message: the user did
+                    // not type it, and History titles chats by what they typed.
+                    self.entries.push(Entry::Info(format!(
+                        "Remote Control is on in Settings, so Kognit sent: {command}"
+                    )));
+                }
+                AcpEvent::RemoteControlDone(result) => {
+                    // The answer, with the link for the phone.
+                    self.flush_streaming();
+                    if let Err(e) = result {
+                        self.entries.push(Entry::Error(format!(
+                            "Remote Control was not turned on: {e}"
+                        )));
+                    }
+                }
                 AcpEvent::Error(e) => {
                     self.flush_streaming();
                     self.entries.push(Entry::Error(e));
@@ -898,6 +974,10 @@ impl ChatPanel {
                 self.acp_resume = Some(id.clone());
                 let whose = match from {
                     ResumeFrom::ClaudeCode => "Claude Code".to_owned(),
+                    // Not known yet when the chat is reopened at start-up.
+                    ResumeFrom::Agent if self.agent_sessions_from.0.is_empty() => {
+                        "the agent's".to_owned()
+                    }
                     ResumeFrom::Agent => self.agent_sessions_from.0.clone(),
                 };
                 self.entries.push(Entry::Info(format!(
@@ -1005,7 +1085,14 @@ impl ChatPanel {
         let resume = self.acp_resume.take();
         self.ensure_mcp_started();
         let tools = self.mcp.as_ref().map(|m| m.endpoint().clone());
-        self.acp = Some(acp::start(&command, cwd, tx, resume, tools));
+        self.acp = Some(acp::start(
+            &command,
+            cwd,
+            tx,
+            resume,
+            tools,
+            self.remote_control.clone(),
+        ));
         self.acp_rx = Some(rx);
         self.acp_ready = false;
         let (itx, irx) = interact::channel();
@@ -3982,6 +4069,54 @@ mod tests {
             .collect();
         assert_eq!(texts, ["earlier question", "earlier answer", "(info)"]);
         assert_eq!(panel.acp_session_id.as_deref(), Some("s1"));
+    }
+
+    #[test]
+    fn remote_control_turned_on_at_start_shows_after_the_replay() {
+        // What a reopened chat gets with the setting on: the replay, then
+        // the command Kognit sent and the agent's answer, then `Ready`.
+        let mut panel = ChatPanel::new();
+        let (tx, rx) = mpsc::unbounded_channel::<AcpEvent>();
+        panel.acp_rx = Some(rx);
+        for ev in [
+            AcpEvent::UserText("earlier question".into()),
+            AcpEvent::Text("earlier answer".into()),
+            AcpEvent::RemoteControlSent("/remote-control Kognit: Kognit".into()),
+            AcpEvent::Text("Remote Control is active: https://claude.ai/code/x".into()),
+            AcpEvent::RemoteControlDone(Ok(())),
+            AcpEvent::Ready {
+                agent: "claude-agent-acp".into(),
+                session: "s1".into(),
+            },
+        ] {
+            tx.send(ev).unwrap();
+        }
+        let actions = panel.poll_events();
+        let texts: Vec<String> = panel
+            .entries
+            .iter()
+            .map(|e| match e {
+                Entry::User(t) => format!("user: {t}"),
+                Entry::Assistant { text, .. } => format!("reply: {text}"),
+                Entry::Info(t) if t.contains("Kognit sent") => format!("info: {t}"),
+                Entry::Info(_) => "(info)".into(),
+                _ => "(other)".into(),
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "user: earlier question",
+                "reply: earlier answer",
+                "info: Remote Control is on in Settings, so Kognit sent: /remote-control Kognit: Kognit",
+                "reply: Remote Control is active: https://claude.ai/code/x",
+                "(info)",
+            ]
+        );
+        // Kognit's own command is no turn of the user's, and no phone turn.
+        assert!(!panel.is_busy() && !panel.in_phone_turn());
+        assert!(!actions.acp_turn_started && !actions.acp_turn_done);
+        assert_eq!(panel.open_chat(), (None, Some("s1".into())));
     }
 
     #[test]

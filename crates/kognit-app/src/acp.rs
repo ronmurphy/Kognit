@@ -22,6 +22,7 @@
 
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
@@ -177,9 +178,26 @@ pub enum AcpEvent {
         title: Option<String>,
         status: Option<String>,
     },
+    /// Kognit is turning on Claude Code's Remote Control by itself (the
+    /// setting is on): this command went to the agent as the session's
+    /// first message, before `Ready`. The agent's answer (with the link)
+    /// arrives as `Text`, then `RemoteControlDone`.
+    RemoteControlSent(String),
+    /// The answer to `RemoteControlSent` is complete, or why it failed.
+    RemoteControlDone(Result<(), String>),
     /// The connection ended (agent exited or we closed it).
     Closed,
 }
+
+/// Claude Code's adapter offers Remote Control as this slash command.
+const REMOTE_CONTROL: &str = "remote-control";
+
+/// How long to wait for the agent's list of slash commands after a session
+/// starts. Claude Code's adapter sends it straight away; an agent with no
+/// slash commands never sends one.
+/// (`cfg!(test)` is true in test builds, so the test of an agent without
+/// commands waits only a second.)
+const COMMANDS_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExitInfo {
@@ -416,12 +434,15 @@ pub fn resolve_command(command: &str) -> Result<String, String> {
 /// creating a new one; the agent replays its history as notifications and
 /// then continues with full context. `tools` is Kognit's MCP server
 /// (`mcp.rs`), offered to the agent in the session's MCP server list.
+/// With `remote_control` (a session name), Claude Code's Remote Control is
+/// turned on before the session is reported ready.
 pub fn start(
     command: &str,
     cwd: PathBuf,
     events: mpsc::UnboundedSender<AcpEvent>,
     resume: Option<String>,
     tools: Option<crate::mcp::Endpoint>,
+    remote_control: Option<String>,
 ) -> AcpHandle {
     let (prompt_tx, prompt_rx) = mpsc::unbounded_channel();
     let (cancel_tx, cancel_rx) = mpsc::unbounded_channel();
@@ -455,6 +476,7 @@ pub fn start(
                 inbox,
                 resume,
                 tools,
+                remote_control,
             )) {
                 let _ = events.send(AcpEvent::Error(e.to_string()));
             }
@@ -517,6 +539,50 @@ fn kognit_tools_server(ep: &crate::mcp::Endpoint) -> McpServer {
             format!("Bearer {}", ep.token),
         )]),
     )
+}
+
+/// Turn on Claude Code's Remote Control for the session just set up, as if
+/// the user had typed `/remote-control <name>` first. Only when the agent
+/// offers that command: Claude Code's adapter lists its slash commands
+/// (`available_commands_update`) right after a session starts or loads, and
+/// lists this one when Claude Code is signed in with a claude.ai account.
+///
+/// It runs here, on the agent's thread, rather than in the window's loop,
+/// so it works even while the window is not drawing (a locked screen),
+/// which is when a restart asked for from the phone needs it.
+async fn turn_on_remote_control(
+    cx: &ConnectionTo<Agent>,
+    sid: &SessionId,
+    agent: &str,
+    name: &str,
+    commands: &mut mpsc::UnboundedReceiver<Vec<String>>,
+    events: &mpsc::UnboundedSender<AcpEvent>,
+) {
+    let offered = match tokio::time::timeout(COMMANDS_WAIT, commands.recv()).await {
+        Ok(Some(list)) => list.iter().any(|c| c == REMOTE_CONTROL),
+        // No list in time (or the agent went away): no command to send.
+        _ => false,
+    };
+    if !offered {
+        let _ = events.send(AcpEvent::Note(format!(
+            "Remote Control is on in Settings, but {agent} does not offer \
+             /{REMOTE_CONTROL} (Claude Code does when signed in with a claude.ai \
+             account), so it was not turned on."
+        )));
+        return;
+    }
+    let text = format!("/{REMOTE_CONTROL} {name}");
+    let _ = events.send(AcpEvent::RemoteControlSent(text.clone()));
+    let blocks = vec![ContentBlock::Text(TextContent::new(text))];
+    let result = cx
+        .send_request(PromptRequest::new(sid.clone(), blocks))
+        .block_task()
+        .await;
+    // `map` drops the agent's answer (only its stop reason) and keeps "it
+    // worked"; `map_err` turns the error into text for the transcript.
+    let _ = events.send(AcpEvent::RemoteControlDone(
+        result.map(|_| ()).map_err(|e| e.to_string()),
+    ));
 }
 
 /// The content blocks for one user turn. Pictures go first (the model
@@ -657,6 +723,7 @@ async fn run(
     inbox: Inbox,
     resume: Option<String>,
     tools: Option<crate::mcp::Endpoint>,
+    remote_control: Option<String>,
 ) -> agent_client_protocol::Result<()> {
     let Inbox {
         mut prompts,
@@ -676,6 +743,9 @@ async fn run(
     let ev_tkill = events.clone();
     let ev_trel = events.clone();
     let ev_main = events;
+    // The agent's slash commands, each time it lists them, from the
+    // notification handler to the code below that turns on Remote Control.
+    let (commands_tx, mut commands_rx) = mpsc::unbounded_channel::<Vec<String>>();
 
     Client
         .v1()
@@ -735,6 +805,13 @@ async fn run(
                     // message from the user's phone) it is the only sign
                     // that the turn is over.
                     SessionUpdate::UsageUpdate(_) => AcpEvent::CycleEnded,
+                    // The slash commands the agent understands. Only their
+                    // names are kept, to see whether Remote Control is one.
+                    SessionUpdate::AvailableCommandsUpdate(u) => {
+                        let names = u.available_commands.into_iter().map(|c| c.name).collect();
+                        let _ = commands_tx.send(names);
+                        return Ok(());
+                    }
                     _ => return Ok(()),
                 };
                 let _ = ev_notify.send(ev);
@@ -1067,6 +1144,11 @@ async fn run(
                     (session.session_id, session.modes, session.config_options)
                 }
             };
+            // Remote Control goes first, before the session counts as ready,
+            // so no prompt of the user's can get in ahead of it.
+            if let Some(rc_name) = &remote_control {
+                turn_on_remote_control(&cx, &sid, &name, rc_name, &mut commands_rx, &ev_main).await;
+            }
             let _ = ev_main.send(AcpEvent::Ready {
                 agent: name,
                 session: sid.0.to_string(),
@@ -1295,6 +1377,7 @@ mod tests {
             tx,
             None,
             None,
+            None,
         );
         assert!(handle.prompt(Prompt::text("/remote-control")));
 
@@ -1344,6 +1427,78 @@ mod tests {
         let _ = std::fs::remove_dir_all(&ws);
     }
 
+    /// With Remote Control on in Settings, `/remote-control <name>` is the
+    /// session's first message, sent from the agent's thread after a loaded
+    /// session's replay and before `Ready` (so it works while the window is
+    /// not drawing). An agent that does not offer the command gets a note.
+    #[test]
+    fn remote_control_is_turned_on_before_the_session_is_ready() {
+        if std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("python3 not found; skipping");
+            return;
+        }
+        let ws = std::env::temp_dir().join(format!("kognit-acp-rc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&ws);
+        std::fs::create_dir_all(&ws).unwrap();
+        let script =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/fake-acp-agent.py");
+        // Load a stored session with the fake agent started with `flags`,
+        // and list what happens up to `Ready`.
+        let run = |flags: &str| -> Vec<String> {
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let _handle = start(
+                &format!("python3 {} {flags}", script.display()),
+                ws.clone(),
+                tx,
+                Some("sess_old".into()),
+                None,
+                Some("Test laptop".into()),
+            );
+            let mut seen = Vec::new();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while std::time::Instant::now() < deadline {
+                let Ok(ev) = rx.try_recv() else {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    continue;
+                };
+                match ev {
+                    AcpEvent::UserText(t) => seen.push(format!("replay: {t}")),
+                    AcpEvent::RemoteControlSent(t) => seen.push(format!("sent: {t}")),
+                    AcpEvent::Text(t) if t.contains("Remote Control is active") => {
+                        seen.push("link".into());
+                    }
+                    AcpEvent::RemoteControlDone(r) => seen.push(format!("done: {r:?}")),
+                    AcpEvent::Note(n) if n.contains("Remote Control") => seen.push("note".into()),
+                    AcpEvent::Ready { .. } => {
+                        seen.push("ready".into());
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            seen
+        };
+        assert_eq!(
+            run(""),
+            [
+                "replay: earlier question",
+                "sent: /remote-control Test laptop",
+                "link",
+                "done: Ok(())",
+                "ready"
+            ]
+        );
+        assert_eq!(
+            run("--no-commands"),
+            ["replay: earlier question", "note", "ready"]
+        );
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
     /// Kognit's MCP server is offered in `session/new`, and the agent can
     /// call a tool on it: the fake agent, asked `mcp recall`, connects with
     /// the token Kognit gave it and repeats the project memory back.
@@ -1389,6 +1544,7 @@ mod tests {
             tx,
             None,
             Some(server.endpoint().clone()),
+            None,
         );
         assert!(handle.prompt(Prompt::text("mcp recall")));
         let mut text = String::new();
@@ -1434,6 +1590,7 @@ mod tests {
             &format!("python3 {}", script.display()),
             ws.clone(),
             tx,
+            None,
             None,
             None,
         );
@@ -1597,6 +1754,7 @@ mod tests {
             ws.clone(),
             tx2,
             Some("sess_old".into()),
+            None,
             None,
         );
         let mut listed = None;

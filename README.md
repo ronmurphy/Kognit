@@ -258,8 +258,11 @@ That builds a release binary into `~/.local/bin`, puts the icons in the
 hicolor theme and writes `~/.local/share/applications/kognit.desktop`.
 Run it again after pulling changes, then use **File ▸ Restart Kognit** (or
 `Restart Kognit` in the command palette): Kognit quits as usual, asking
-about unsaved files, and starts the new build with the same folder, files
-and layout.
+about unsaved files, and starts the new build with the same folder, files,
+layout and chat. Any start reopens the chat that was open: a Claude Code
+chat carries on in its own session with its full memory, an API chat from
+its saved file. An ACP agent can restart Kognit too, with the
+`restart_kognit` tool, when you ask it to (from your phone, say).
 
 Kognit looks for the key in this order, so pick whichever is convenient:
 
@@ -323,9 +326,12 @@ the result the agent got back.
 
 **Working from your phone.** Claude Code's Remote Control works inside
 Kognit. Send `/remote-control` in the chat (with Claude Code as the
-agent, signed in with your claude.ai subscription). The reply is a link
-that opens the same conversation in the Claude app or at claude.ai/code.
-Messages you type there run on this computer, with Kognit open:
+agent, signed in with your claude.ai subscription), or tick **Settings ▸
+Remote Control** to have Kognit send it as the first message of every
+Claude Code chat, under a name you choose (blank means "Kognit: <folder>").
+The reply is a link that opens the same conversation in the Claude app or
+at claude.ai/code. Messages you type there run on this computer, with
+Kognit open:
 - In Kognit's chat, the message shows with a phone icon, and the reply
   appears as it comes.
 - Commands show in the Tasks pane, and files Claude changes wait in the
@@ -335,7 +341,15 @@ Messages you type there run on this computer, with Kognit open:
 - Kognit's own tools that ask on a card (`run_command`, `git_commit` and
   the checks) can't be answered from the phone. During a phone turn they
   tell Claude to use its own Bash instead.
-- `/remote-control off` disconnects. The computer has to stay awake.
+- `/remote-control off` disconnects. The computer has to stay awake:
+  **Settings ▸ Sleep ▸ Keep the computer awake while Kognit runs** stops
+  it sleeping (the screen still locks). Closing a laptop's lid may still
+  put it to sleep, by your desktop's power settings.
+- Ask Claude to build or install a new Kognit and restart it: it calls
+  `restart_kognit`, which works with the screen locked. The new Kognit
+  reopens the chat and, with the setting on, turns Remote Control back on
+  in a new session of the same name; pick that one in the Claude app.
+  It won't restart while a file has unsaved changes in the editor.
 - A locked screen is fine for chatting and editing. Kognit's window
   pauses while locked and catches up when you unlock. Meanwhile Kognit's
   card tools and screenshots answer at once that you're away, instead of

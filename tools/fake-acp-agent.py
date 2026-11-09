@@ -18,10 +18,15 @@ if any) instead calls that tool on the MCP server Kognit offered in
 session/new, the way Claude Code calls Kognit's tools, and replies with
 the result:  mcp recall   or   mcp run_command {"command": "ls"}
 
-A prompt of `/remote-control` answers like Claude Code's adapter does, then
-plays a message typed on the user's phone: a turn Kognit did not start,
-with a permission request that is answered on the phone (and withdrawn
-from Kognit with $/cancel_request), ended by a usage_update.
+Right after session/new and session/load it lists its slash commands
+(available_commands_update), remote-control among them, as Claude Code's
+adapter does when signed in with a claude.ai account; --no-commands leaves
+the list out. A prompt of `/remote-control <name>` (what Kognit sends by
+itself when the setting is on) answers like Claude Code's adapter does. A
+bare `/remote-control` answers too, then plays a message typed on the
+user's phone: a turn Kognit did not start, with a permission request that
+is answered on the phone (and withdrawn from Kognit with $/cancel_request),
+ended by a usage_update.
 
 Use it from Kognit by setting the ACP agent command to:
     python3 /full/path/to/tools/fake-acp-agent.py
@@ -152,15 +157,18 @@ def handle_mcp_prompt(req_id, sid, command):
     respond(req_id, {"stopReason": "end_turn"})
 
 
-def handle_remote_control(req_id, sid):
+def handle_remote_control(req_id, sid, command):
     """Act like Claude Code's adapter with Remote Control: answer the
-    command at once, then play a message the user types on their phone.
-    That turn has no prompt of Kognit's: a user_message_chunk starts it, a
-    permission request is answered on the phone (withdrawn from Kognit
-    with $/cancel_request), and a usage_update ends it."""
+    command at once. A bare `/remote-control` then plays a message the user
+    types on their phone. That turn has no prompt of Kognit's: a
+    user_message_chunk starts it, a permission request is answered on the
+    phone (withdrawn from Kognit with $/cancel_request), and a usage_update
+    ends it."""
     chunk(sid, "Remote Control is active. Continue this session from claude.ai/code "
                "or the Claude mobile app:\n\nhttps://claude.ai/code/session_fake")
     respond(req_id, {"stopReason": "end_turn"})
+    if command.strip() != "/remote-control":
+        return
     time.sleep(0.3)
     chunk(sid, "hello from the phone", kind="user_message_chunk")
     chunk(sid, "Running it now. ")
@@ -210,7 +218,7 @@ def handle_prompt(req_id, params):
         handle_mcp_prompt(req_id, sid, command)
         return
     if command.startswith("/remote-control"):
-        handle_remote_control(req_id, sid)
+        handle_remote_control(req_id, sid, command)
         return
 
     chunk(sid, "Thinking about notes.md...", kind="agent_thought_chunk")
@@ -318,6 +326,22 @@ NATIVE_WRITES = "--native" in sys.argv[1:]
 NEEDS_AUTH = "--auth" in sys.argv[1:]
 AUTHED = set()
 SNEAKY = "--sneaky" in sys.argv[1:]
+NO_COMMANDS = "--no-commands" in sys.argv[1:]
+
+
+def list_commands(sid):
+    """Say which slash commands the session takes, as Claude Code's adapter
+    does just after it answers session/new or session/load."""
+    if NO_COMMANDS:
+        return
+    notify("session/update", {"sessionId": sid, "update": {
+        "sessionUpdate": "available_commands_update",
+        "availableCommands": [
+            {"name": "compact", "description": "Summarise the conversation"},
+            {"name": "remote-control", "description": "Continue this session from "
+             "claude.ai/code or the Claude mobile app; `off` disconnects",
+             "input": {"hint": "[session name | off]"}},
+        ]}})
 
 
 def main():
@@ -357,6 +381,7 @@ def main():
             chunk(sid, "earlier answer", kind="agent_message_chunk")
             respond(req_id, {"modes": {"currentModeId": "ask", "availableModes": [
                 {"id": "ask", "name": "Ask first"}, {"id": "accept", "name": "Accept edits"}]}})
+            list_commands(sid)
         elif method == "session/new" and NEEDS_AUTH and not AUTHED:
             # Like a registry agent before sign-in: refuse until authenticate.
             send({"jsonrpc": "2.0", "id": req_id,
@@ -376,6 +401,7 @@ def main():
                     {"id": "ask", "name": "Ask first", "description": "Ask before each edit"},
                     {"id": "accept", "name": "Accept edits", "description": "Edit without asking"},
                 ]}, "configOptions": config_options()})
+            list_commands(sid)
         elif method == "session/set_config_option":
             value = params.get("value")
             if isinstance(value, dict):

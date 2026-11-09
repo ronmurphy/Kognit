@@ -15,7 +15,7 @@ use kognit_ai::{AnthropicProvider, ModelInfo, Provider};
 use kognit_core::{Decision, DiffReview, Document, Edit};
 
 use crate::chat::{AgentContext, Backend, ChatPanel, HeaderOptions};
-use crate::config::Settings;
+use crate::config::{LastChat, Settings};
 use crate::doc_tools::{CaretInfo, DocKey, FileChange, FsEvent, SelectionInfo};
 use crate::file_tree::FileTree;
 use crate::review::{review_ui, ReviewAction};
@@ -127,6 +127,9 @@ pub struct KognitApp {
     /// It cannot be closed again without a restart.
     inspection_active: bool,
     status: String,
+    /// Holds off sleep while the "keep the computer awake" setting is on
+    /// (dropping it lets go).
+    sleep_block: Option<crate::keep_awake::SleepBlock>,
 }
 
 impl KognitApp {
@@ -195,12 +198,14 @@ impl KognitApp {
             font_report,
             inspection_active: egui_inspection::bind_addr_from_env().is_some(),
             status: String::new(),
+            sleep_block: None,
         };
         if app.settings.inspection && !app.inspection_active {
             app.start_inspection(&cc.egui_ctx);
         }
         app.rebuild_provider();
         app.chat.set_wake(cc.egui_ctx.clone());
+        app.apply_keep_awake();
         // A first start with nothing set up opens the connect window, once.
         if !app.settings.connect_seen && app.provider.is_none() {
             app.connect.show(&app.rt);
@@ -221,6 +226,7 @@ impl KognitApp {
                     if ws.is_dir() {
                         app.open_folder(ws);
                         app.restore_tabs();
+                        app.reopen_last_chat(&cc.egui_ctx);
                     }
                 }
             }
@@ -240,6 +246,84 @@ impl KognitApp {
             if let Some(i) = self.editor.find(&active) {
                 self.editor.set_active(i);
             }
+        }
+    }
+
+    /// At start-up, once the last folder is open: reopen the chat that was
+    /// open when Kognit last closed, if it belongs to this folder. This runs
+    /// before the window first draws, so it works when Kognit is restarted
+    /// while the screen is locked (from the phone, with `restart_kognit`):
+    /// the agent starts, loads the session and turns Remote Control on, all
+    /// without the window.
+    fn reopen_last_chat(&mut self, ctx: &egui::Context) {
+        let Some(last) = self.settings.last_chat.clone() else {
+            return;
+        };
+        if self.files.root() != Some(last.workspace.as_path()) {
+            return;
+        }
+        self.sync_chat_settings();
+        let agent = self.agent_context();
+        self.chat.reopen(last.chat_id, last.acp_session, &agent);
+        // Kognit's tools get the editor's state now rather than at the first
+        // turn, which might come from the phone before the window has drawn.
+        self.chat.set_tool_context(ctx, &agent);
+    }
+
+    /// Keep the settings' note of the open chat current (each frame), so
+    /// the next start reopens it: a restart asked for while the window is
+    /// not drawing finds it on disk already. Saved only when it changes.
+    fn remember_open_chat(&mut self) {
+        let (chat_id, acp_session) = self.chat.open_chat();
+        let last = match self.files.root() {
+            Some(root) if chat_id.is_some() || acp_session.is_some() => Some(LastChat {
+                workspace: root.to_path_buf(),
+                chat_id,
+                acp_session,
+            }),
+            // An empty chat (New chat), or no folder: nothing to reopen.
+            _ => None,
+        };
+        if last != self.settings.last_chat {
+            self.settings.last_chat = last;
+            if let Err(e) = self.settings.save() {
+                tracing::warn!("could not save settings: {e}");
+            }
+        }
+    }
+
+    /// Pass the chat panel the settings it works by. Each frame, since the
+    /// Settings window can change them at any time, and once more before
+    /// the chat is reopened at start-up.
+    fn sync_chat_settings(&mut self) {
+        self.chat.set_auto_approve(self.settings.auto_approve_tools);
+        self.chat.set_max_turns(self.settings.max_turns);
+        self.chat.set_backend(
+            Backend::from_setting(&self.settings.backend),
+            &self.settings.acp_command,
+        );
+        self.chat
+            .set_store_dir(crate::chats::store_dir(self.files.root()));
+        self.chat
+            .set_workspace(self.files.root().map(PathBuf::from));
+        // `bool::then` gives `Some(name)` when the setting is on, else `None`.
+        let remote_control = self
+            .settings
+            .remote_control
+            .then(|| self.settings.remote_control_name(self.files.root()));
+        self.chat.set_remote_control(remote_control);
+    }
+
+    /// Hold off sleep, or stop holding it off, to match the setting.
+    fn apply_keep_awake(&mut self) {
+        match (self.settings.keep_awake, self.sleep_block.is_some()) {
+            (true, false) => match crate::keep_awake::SleepBlock::start() {
+                Ok(block) => self.sleep_block = Some(block),
+                Err(e) => self.status = e,
+            },
+            // Dropping the block lets go of the lock.
+            (false, true) => self.sleep_block = None,
+            _ => {}
         }
     }
 
@@ -1748,6 +1832,73 @@ impl KognitApp {
                         });
                         ui.end_row();
 
+                        ui.label("Remote Control");
+                        ui.vertical(|ui| {
+                            if ui
+                                .checkbox(
+                                    &mut self.settings.remote_control,
+                                    "Turn on Claude Code's Remote Control in each chat",
+                                )
+                                .on_hover_text(
+                                    "Sends /remote-control as the first message of each Claude \
+                                     Code session (a new chat, or one reopened at start-up), so \
+                                     you can carry on from the Claude app on your phone or \
+                                     claude.ai/code. Needs Claude Code signed in with a claude.ai \
+                                     subscription. While connected, the conversation passes \
+                                     through Anthropic's servers.",
+                                )
+                                .changed()
+                            {
+                                save = true;
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label("Name on your phone");
+                                ui.add(
+                                    egui::TextEdit::singleline(
+                                        &mut self.settings.remote_control_name,
+                                    )
+                                    .hint_text(Settings::default().remote_control_name(self.files.root()))
+                                    .desired_width(220.0),
+                                )
+                                .on_hover_text(
+                                    "The session's name in the Claude app's list. Blank uses \
+                                     \"Kognit: \" and the folder's name.",
+                                );
+                            });
+                            ui.weak("Takes effect with the next chat (New chat, or a restart).");
+                        });
+                        ui.end_row();
+
+                        ui.label("Sleep");
+                        ui.vertical(|ui| {
+                            if ui
+                                .checkbox(
+                                    &mut self.settings.keep_awake,
+                                    "Keep the computer awake while Kognit runs",
+                                )
+                                .on_hover_text(
+                                    "Stops the computer sleeping while Kognit is open, so an \
+                                     agent at work and Remote Control keep going while you are \
+                                     away. The screen still locks as usual. Closing a laptop's \
+                                     lid may still put it to sleep, by the desktop's own power \
+                                     settings.",
+                                )
+                                .changed()
+                            {
+                                self.apply_keep_awake();
+                                save = true;
+                            }
+                            if let Some(block) = &mut self.sleep_block {
+                                if !block.holding() {
+                                    ui.colored_label(
+                                        ui.visuals().warn_fg_color,
+                                        "The system refused: sleep is not held off.",
+                                    );
+                                }
+                            }
+                        });
+                        ui.end_row();
+
                         ui.label("Turn cap (API)");
                         ui.add(
                             egui::DragValue::new(&mut self.settings.max_turns).range(4..=500),
@@ -2843,6 +2994,8 @@ impl eframe::App for KognitApp {
     /// conversation is never lost to a quit.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.chat.save_now();
+        // That save may have given the chat its file just now.
+        self.remember_open_chat();
         self.save_session();
         self.settings.layout_json = crate::layout::save(&self.layout);
         if let Err(e) = self.settings.save() {
@@ -2872,17 +3025,21 @@ impl eframe::App for KognitApp {
         self.editor.pin_if_touched();
         // 1. Absorb anything the background agent produced since last frame.
         self.poll_models();
-        self.chat.set_auto_approve(self.settings.auto_approve_tools);
-        self.chat.set_max_turns(self.settings.max_turns);
-        self.chat.set_backend(
-            Backend::from_setting(&self.settings.backend),
-            &self.settings.acp_command,
-        );
-        self.chat
-            .set_store_dir(crate::chats::store_dir(self.files.root()));
-        self.chat
-            .set_workspace(self.files.root().map(PathBuf::from));
+        self.sync_chat_settings();
         let actions = self.chat.poll_events();
+        self.remember_open_chat();
+        // What `restart_kognit` checks from the tools' thread.
+        crate::restart::set_unsaved(
+            self.editor
+                .panes()
+                .filter(|p| p.doc.is_dirty())
+                .map(|p| p.doc.title())
+                .collect(),
+        );
+        // The agent asked for a restart (from the phone, most likely).
+        if crate::restart::take_tool_request() {
+            self.restart(ctx);
+        }
         if let Some(active) = actions.active {
             self.apply_fs_events(&actions.fs_events);
             self.on_agent_finished(actions.changes, active);

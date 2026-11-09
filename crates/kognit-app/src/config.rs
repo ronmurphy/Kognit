@@ -89,6 +89,38 @@ pub struct Settings {
     /// (the usual rainbow, in the palette's colours).
     #[serde(default = "default_code_colors")]
     pub code_colors: String,
+    /// Turn on Claude Code's Remote Control at the start of each Claude
+    /// Code session, so the user can carry on from the Claude app on their
+    /// phone. Off by default.
+    #[serde(default)]
+    pub remote_control: bool,
+    /// The session's name in the Claude app's list. Empty means
+    /// "Kognit: <folder name>" (see `remote_control_name`).
+    #[serde(default)]
+    pub remote_control_name: String,
+    /// Stop the computer sleeping while Kognit runs (the screen still
+    /// locks), so an agent and Remote Control keep working. Off by default.
+    #[serde(default)]
+    pub keep_awake: bool,
+    /// The chat that was open when Kognit last closed, reopened with the
+    /// folder at the next start. Last in the struct because TOML writes it
+    /// as a table of its own, and tables go after plain keys.
+    #[serde(default)]
+    pub last_chat: Option<LastChat>,
+}
+
+/// Which chat to reopen at the next start, and in which folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastChat {
+    /// The folder it belongs to: it is reopened only with that folder.
+    pub workspace: PathBuf,
+    /// Its file in `.kognit/chats`, once it has been saved.
+    #[serde(default)]
+    pub chat_id: Option<String>,
+    /// The agent session it ran in (ACP), which an agent that can load
+    /// sessions, like Claude Code, picks up with its full memory.
+    #[serde(default)]
+    pub acp_session: Option<String>,
 }
 
 fn default_code_colors() -> String {
@@ -134,6 +166,10 @@ impl Default for Settings {
             inspection: false,
             theme_palette: "auto".to_owned(),
             code_colors: "quiet".to_owned(),
+            remote_control: false,
+            remote_control_name: String::new(),
+            keep_awake: false,
+            last_chat: None,
         }
     }
 }
@@ -210,6 +246,25 @@ impl Settings {
         out
     }
 
+    /// The name Remote Control gives the session on the user's phone: the
+    /// one set in Settings, or "Kognit: <folder>". Never "off", which
+    /// `/remote-control` would take as "turn it off".
+    pub fn remote_control_name(&self, workspace: Option<&Path>) -> String {
+        // `split_whitespace` + `join` folds the name onto one line.
+        let set = self
+            .remote_control_name
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !set.is_empty() && !set.eq_ignore_ascii_case("off") {
+            return set;
+        }
+        match workspace.and_then(Path::file_name) {
+            Some(folder) => format!("Kognit: {}", folder.to_string_lossy()),
+            None => "Kognit".to_owned(),
+        }
+    }
+
     pub fn anthropic_config(&self) -> Option<kognit_ai::AnthropicConfig> {
         let key = self.effective_api_key()?;
         let mut cfg = kognit_ai::AnthropicConfig::new(key);
@@ -277,5 +332,42 @@ mod tests {
         let p = tmp("empty", "\n\n");
         assert_eq!(read_key_file(&p), None);
         assert_eq!(read_key_file(Path::new("/definitely/not/here.txt")), None);
+    }
+
+    #[test]
+    fn the_last_chat_survives_a_save_and_load() {
+        let mut settings = Settings {
+            last_workspace: Some(PathBuf::from("/home/me/proj")),
+            last_chat: Some(LastChat {
+                workspace: PathBuf::from("/home/me/proj"),
+                chat_id: Some("20261109-1".into()),
+                acp_session: Some("abc-123".into()),
+            }),
+            ..Settings::default()
+        };
+        let text = toml::to_string_pretty(&settings).unwrap();
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(back.last_chat, settings.last_chat);
+        // A chat not saved yet has no file name, only its agent session.
+        settings.last_chat.as_mut().unwrap().chat_id = None;
+        let back: Settings = toml::from_str(&toml::to_string_pretty(&settings).unwrap()).unwrap();
+        assert_eq!(back.last_chat, settings.last_chat);
+        // An older config, without the new keys, still loads.
+        let old: Settings = toml::from_str("model = \"x\"\n").unwrap();
+        assert_eq!(old.last_chat, None);
+        assert!(!old.remote_control && !old.keep_awake);
+    }
+
+    #[test]
+    fn remote_control_names_the_session_after_the_folder_unless_told() {
+        let mut s = Settings::default();
+        let folder = Path::new("/home/me/Kognit");
+        assert_eq!(s.remote_control_name(Some(folder)), "Kognit: Kognit");
+        assert_eq!(s.remote_control_name(None), "Kognit");
+        s.remote_control_name = "  Brad's\nlaptop ".into();
+        assert_eq!(s.remote_control_name(Some(folder)), "Brad's laptop");
+        // "off" would turn Remote Control off instead of naming it.
+        s.remote_control_name = "Off".into();
+        assert_eq!(s.remote_control_name(Some(folder)), "Kognit: Kognit");
     }
 }

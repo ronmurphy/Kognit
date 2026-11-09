@@ -228,6 +228,13 @@ is the client. What it does around you:
   - `git_commit(message, paths)`: an approval card with the message and
     the files, then a commit of only those paths; it refuses ignored and
     secret-looking files. Commit only when the user asks.
+  - `restart_kognit`: restarts Kognit so it runs its newest build. Only
+    when the user asks (they built or installed one, often from their
+    phone). Kognit closes two seconds after it answers and your process
+    ends with it, so say what happens next before calling it. The new
+    Kognit reopens this conversation and, if the setting is on, turns
+    Remote Control back on in a new session of the same name. Refused
+    while the editor has unsaved changes. Works with the screen locked.
   - `read_log`, `get_selection` (what the user has highlighted),
     `screenshot` (the Kognit window as it is now), and `remember`,
     `forget`, `recall` for `.kognit/memory.md`.
@@ -240,8 +247,9 @@ is the client. What it does around you:
   image, or as a path under `.kognit/screenshots/`), and read logs under
   `.kognit/logs/` and memory in `.kognit/memory.md` yourself (append one
   dated bullet per fact).
-- The user can turn on Claude Code's Remote Control (`/remote-control`)
-  and write to you from their phone. Kognit then shows their messages in
+- The user can turn on Claude Code's Remote Control (`/remote-control`,
+  or a setting that sends it at the start of each chat; that message and
+  its link are Kognit's, not the user's) and write to you from their phone. Kognit then shows their messages in
   its chat and your replies as usual. Your permission prompts reach the
   phone. Kognit's own approval cards can't, so during a turn from the phone
   `run_command`, `get_diagnostics`, `run_tests` and `git_commit` answer

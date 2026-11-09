@@ -722,7 +722,10 @@ Quit does, so the unsaved-files question and `on_exit`'s saving (chat,
 tabs, layout, settings) all run unchanged; the question's buttons say
 "restart" instead of "quit", and Cancel drops the restart. `on_exit` sets
 a static flag, and `main` starts a new Kognit after `run_native` returns,
-with no arguments so it reopens the saved session, then exits. Spawning a
+with no folder so it reopens the saved session, then exits. The new one
+gets `--wait-for <pid>` and waits (ten seconds at most) until the old
+process is gone, or a zombie, so the two never hold the inspector's port
+at once. Spawning a
 new process rather than `exec`-ing in place keeps quitting exactly as it
 is: the old process's children (the ACP agent, terminal shells) see it
 exit and are reaped as on any quit. The program path needs one fix-up: on
@@ -730,6 +733,45 @@ Linux, once the file is replaced while it runs (`cargo build`,
 `install-desktop.sh`), `current_exe()` reads `…/kognit (deleted)`, and the
 new build is at the path without the suffix. A program file that is gone
 altogether is reported in the status bar before the window closes.
+
+**Reopening the chat.** Settings keep `last_chat` (folder, chat file id,
+agent session), which the app brings up to date each frame from
+`ChatPanel::open_chat` and saves only on a change. After the last folder
+and tabs, `reopen_last_chat` passes it to `ChatPanel::reopen`: an ACP chat
+with a session is resumed in it (`resume_session`, session/load), keeping
+the chat's file id so the same file is written over; anything else is
+`load_saved`. It runs in `KognitApp::new`, before the window first draws,
+and hands Kognit's tools the editor's state there too, so a Kognit started
+while the screen is locked has its agent, its session and its tools.
+
+**Restart from the agent** (`restart_kognit`, `mcp.rs`). The user, away
+from the computer, asks for a new build to be run. The tool refuses while
+the editor has unsaved changes: the app copies the dirty tabs' titles into
+`restart::UNSAVED` each frame, which stays true while the window is paused
+because nothing can be typed then. Otherwise `restart::from_tool` waits two
+seconds, so the answer reaches the agent, and sets a flag the app reads
+each frame (then it is File ▸ Restart). If the window does not draw within
+two more seconds (`window_drawing`), the app will not see the flag until
+the screen is unlocked, so the tools' thread calls `start_again` and
+`process::exit` itself. Nothing is lost by skipping `on_exit`: the folder,
+tabs and open chat are saved as they change, and the agent keeps its own
+transcript. The agent process ends with Kognit (its stdin closes).
+
+**Remote Control at start** (`acp::turn_on_remote_control`). With the
+setting on, `acp::start` gets the session name. After session/new or
+session/load, the connection waits (five seconds at most) for the agent's
+`available_commands_update`, and if `remote-control` is listed, sends
+`/remote-control <name>` as a prompt of its own, announced to the chat as
+`RemoteControlSent` and `RemoteControlDone`, before it reports `Ready`.
+On the connection's thread, so it works while the window is paused; before
+`Ready`, so the chat's queued prompt waits for it.
+
+**Keeping the computer awake** (`keep_awake.rs`). logind holds off sleep
+for as long as a program keeps a lock open. Kognit runs `systemd-inhibit
+--what=sleep --mode=block cat` with `cat` reading a pipe Kognit holds:
+when Kognit drops the pipe, or ends in any way, `cat` ends, then
+`systemd-inhibit`, and the lock goes. No D-Bus crate needed. It keeps the
+agent and Remote Control alive; a locked screen still pauses the window.
 
 ## Fitting narrow panes
 

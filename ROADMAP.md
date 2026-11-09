@@ -175,21 +175,23 @@ the same rules:
   card-only tools step aside during a phone turn. Reviews wait for the
   user. Brad's idea, for a day of using Kognit as his IDE away from the
   desk. Next:
-  - Remote Control as a setting and a command, as agreed with Brad
-    (2026-11-08):
-    - A Settings tick box, off by default and saved like the rest. When on,
-      every new Claude Code session gets `/remote-control <name>` as its
-      first message once the agent is ready: at start, after New chat,
-      and after a resume (each session needs its own link).
-    - "Claude Code" means the agent lists `remote-control` in its
-      `available_commands_update`, which Kognit ignores today. Read it.
-    - The name is what the phone's session list shows. Ask the user for it
-      the first time, store it in the settings and reuse it.
+  - ~~Remote Control as a setting~~ done 2026-11-09: Settings ▸ Remote
+    Control sends `/remote-control <name>` first in each Claude Code
+    session that lists the command, from the agent's thread. Together with
+    reopening the last chat at start, `restart_kognit` and Settings ▸ Sleep,
+    a restart asked for from the phone comes back connected. Still to do
+    from the design agreed with Brad (2026-11-08):
     - A palette command worded by the state: "Remote Control: turn on" or
       "…: turn off". The state comes from the agent's reply ("Remote
       Control is active…", "Remote Control is off").
     - A phone icon in the status bar while it is on. Clicking it shows the
       link and a QR code to scan.
+    - Test `restart_kognit` with the laptop really locked (the path that
+      starts the new Kognit from the tools' thread). Tried so far only in
+      a headless gamescope copy, whose window always draws.
+    - A Kognit whose chat was empty starts no agent, so after a restart
+      from an empty chat Remote Control is not back. Start the agent at
+      launch when the setting is on?
   - Answer Kognit's own cards from the phone too. They could go through
     Claude Code's permission prompt, which reaches the phone, instead of
     Kognit's card. Then `run_command` keeps its Tasks row and log while the

@@ -123,7 +123,7 @@ The one-document assumptions, and what each becomes:
 - **Rename and delete events** (`apply_fs_events`): follow or close the
   affected tab.
 - **Settings**: `last_workspace` gains `open_files` so tabs come back on
-  the next start.
+  the next start, and `last_chat` so the chat that was open does too.
 
 ### Open list and header line (replaces the tab bar)
 

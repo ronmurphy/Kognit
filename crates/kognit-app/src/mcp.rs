@@ -64,11 +64,16 @@ pub const TOOLS: &[&str] = &[
     "remember",
     "forget",
     "recall",
+    "restart_kognit",
 ];
 
 /// The tool that shows the user's unsaved edits, which an agent's own file
 /// tools cannot see (they read the disk).
 const UNSAVED_FILES: &str = "unsaved_files";
+
+/// The tool that restarts Kognit, for a user away from the computer who
+/// wants a new build running (see `restart_kognit`).
+const RESTART_KOGNIT: &str = "restart_kognit";
 
 /// The most text `unsaved_files` returns, so a huge unsaved buffer does
 /// not flood the agent's context.
@@ -88,7 +93,8 @@ first. Your own file tools read the disk; unsaved_files shows what the user has 
 changed in Kognit's editor and not saved yet. insert_at_cursor puts text at the \
 user's cursor in the editor (any document, saved or not); the user reviews it \
 when your turn ends. git_commit commits only the files named, and refuses \
-ignored and secret-looking files. Where these descriptions mention \
+ignored and secret-looking files. restart_kognit restarts Kognit to run a new \
+build; call it only when the user asks. Where these descriptions mention \
 edit_document, write_document, open_file or pending edits, that is about \
 Kognit's built-in assistant: your edits are already on disk.";
 
@@ -435,6 +441,19 @@ fn tool_list() -> Value {
          refer to text you cannot find.",
         json!({ "type": "object", "properties": {}, "additionalProperties": false }),
     ));
+    specs.push(kognit_ai::ToolSpec::new(
+        RESTART_KOGNIT,
+        "Restart Kognit, the editor you are running in, so that it runs its \
+         newest build (after the user built or installed one). Call it only \
+         when the user asks for a restart. Kognit closes a few seconds after \
+         this answers, and your agent process ends with it, so say what is \
+         about to happen before calling it and keep the rest of your reply \
+         short. The new Kognit reopens the same folder and this conversation \
+         (Claude Code loads it with its full history), and turns Remote \
+         Control back on if that setting is on. Refused while documents in \
+         Kognit's editor have unsaved changes. Works with the screen locked.",
+        json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+    ));
     let tools: Vec<Value> = TOOLS
         .iter()
         .filter_map(|name| specs.iter().find(|s| s.name == *name))
@@ -704,6 +723,7 @@ async fn call_tool(shared: &Shared, name: &str, args: &Value) -> Value {
             crate::window_state::not_drawing_reason().await
         )),
         UNSAVED_FILES => unsaved_files(&context),
+        RESTART_KOGNIT => restart_kognit(&context),
         "insert_at_cursor" => insert_at_cursor(shared, &context, args).await,
         _ => context.tools().execute(name, args).await,
     };
@@ -745,6 +765,54 @@ async fn insert_at_cursor(shared: &Shared, context: &ToolContext, args: &Value) 
         )),
         other => other,
     }
+}
+
+/// `restart_kognit`: check that a restart can go ahead, then restart a
+/// moment after answering (`restart::from_tool`), so the answer reaches
+/// the agent first.
+fn restart_kognit(context: &ToolContext) -> ToolOutcome {
+    match restart_check(context.root.as_deref()) {
+        Ok(text) => {
+            crate::restart::from_tool(context.egui.clone());
+            ToolOutcome::Ok(text)
+        }
+        Err(e) => ToolOutcome::Err(e),
+    }
+}
+
+/// Whether Kognit can restart now, and what to tell the agent if so. Not
+/// while the editor has unsaved changes: closing would ask about them, at
+/// the computer, where nobody may be to answer. Not when Kognit's program
+/// file is gone. Settings are read from disk, as the new Kognit will.
+fn restart_check(workspace: Option<&std::path::Path>) -> Result<String, String> {
+    let unsaved = crate::restart::unsaved();
+    if !unsaved.is_empty() {
+        return Err(format!(
+            "Not restarted: Kognit's editor has unsaved changes ({}). Restarting \
+             would ask the user about them at the computer. Tell the user; they \
+             can save or discard them, then ask again.",
+            unsaved.join(", ")
+        ));
+    }
+    let program = crate::restart::program()?;
+    let settings = crate::config::Settings::load();
+    let phone = if settings.remote_control {
+        format!(
+            "Remote Control comes back on in a new session named \"{}\": the user \
+             picks that one in the Claude app to carry on.",
+            settings.remote_control_name(workspace)
+        )
+    } else {
+        "Remote Control is off in Kognit's Settings, so it does not come back on \
+         by itself."
+            .to_owned()
+    };
+    Ok(format!(
+        "Kognit restarts in a few seconds, running {}. Your agent process ends \
+         with it, so finish your reply now. The new Kognit reopens this folder \
+         and this conversation. {phone}",
+        program.display()
+    ))
 }
 
 /// `unsaved_files`: every document in the editor whose text is not what
@@ -1183,6 +1251,17 @@ mod tests {
             },
         );
         (shared, received)
+    }
+
+    #[test]
+    fn restart_is_refused_while_the_editor_has_unsaved_changes() {
+        // Only the check: a restart that went ahead would end the test run.
+        crate::restart::set_unsaved(vec!["notes.md".into()]);
+        let refused = restart_check(None).unwrap_err();
+        assert!(refused.contains("unsaved changes (notes.md)"), "{refused}");
+        crate::restart::set_unsaved(Vec::new());
+        let ok = restart_check(None).unwrap();
+        assert!(ok.starts_with("Kognit restarts in a few seconds"), "{ok}");
     }
 
     #[tokio::test]

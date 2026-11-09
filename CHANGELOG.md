@@ -9,7 +9,51 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### A locked screen: tools say so instead of waiting - commit: pending
+### Restart from the phone: the chat reopens, Remote Control comes back - commit: pending
+- Brad's goal: be away from the laptop, ask from the phone for a new
+  build to be installed and Kognit restarted, and be talking again a
+  minute later. Four parts:
+- **The open chat reopens at start-up**, after the last folder and tabs.
+  Settings keep a `[last_chat]` note (folder, chat file, agent session),
+  updated as it changes. A Claude Code chat is resumed in its own session
+  (session/load, full memory); an API chat is loaded from its file. The
+  same chat file is written over, so History gains no copy per restart.
+  An empty chat (New chat) reopens as empty.
+- **Remote Control setting** (Settings ▸ Remote Control, off by default,
+  with a "Name on your phone"; blank means "Kognit: <folder>"). Each
+  Claude Code session then gets `/remote-control <name>` as its first
+  message, sent only when the agent lists that command in its
+  `available_commands_update` (so Claude Code signed in with claude.ai).
+  The agent's own thread sends it before the session counts as ready, so
+  it works with the window paused, and no prompt of the user's gets in
+  ahead of it. The chat shows "Kognit sent: …" and the link.
+- **`restart_kognit`**, a new MCP tool for ACP agents. It refuses while
+  the editor has unsaved changes. Otherwise, two seconds after answering:
+  a window that draws restarts as File ▸ Restart does; a window that does
+  not (a locked screen) starts the new Kognit and exits from the tools'
+  thread, since everything the next start needs is already on disk. The
+  new Kognit is passed `--wait-for <pid>` and waits for the old one to end
+  first (File ▸ Restart now does this too).
+- **Keep the computer awake** (Settings ▸ Sleep, off by default): holds a
+  logind sleep lock through `systemd-inhibit … cat`, which lets go when
+  Kognit ends in any way, a crash included. The screen still locks. It
+  keeps the agent and Remote Control alive overnight; it does not make a
+  locked window draw.
+- The palette command and the status-bar phone icon from the agreed design
+  are still to come (roadmap).
+- Tested: unit tests for the settings round trip, the session name, the
+  Remote Control start-up order (and an agent without the command), the
+  chat's view of it, the restart refusal, `--wait-for`, and the sleep lock
+  (listed by logind, gone when dropped). Live in a headless gamescope copy
+  with the fake agent: Remote Control went first, the chat was recorded,
+  `restart_kognit` brought Kognit back with the chat and Remote Control,
+  and an unsaved edit stopped it. The locked-screen path still needs a real
+  test with the laptop locked.
+- Files: `config.rs`, `acp.rs`, `chat.rs`, `app.rs`, `mcp.rs`,
+  `restart.rs`, `main.rs`, `keep_awake.rs` (new),
+  `tools/fake-acp-agent.py`, docs.
+
+### A locked screen: tools say so instead of waiting - commit: a8c1291
 - The first phone message this morning found the laptop locked, and
   Kognit's `screenshot` gave up with "The window did not draw a frame".
   The cause goes further. egui runs the app's logic as part of drawing a
