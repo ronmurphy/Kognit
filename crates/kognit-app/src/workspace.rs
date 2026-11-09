@@ -90,9 +90,10 @@ pub fn write_file(path: &Path, text: &str) -> Result<(), String> {
     std::fs::write(path, text).map_err(|e| e.to_string())
 }
 
-/// Today's date as `YYYY-MM-DD` (UTC).
+/// Today's date as `YYYY-MM-DD`, in the user's time zone: memory notes are
+/// dated for people to read, and in the evening UTC is already tomorrow.
 pub fn today() -> String {
-    now_utc()[..10].to_owned()
+    chrono::Local::now().format("%Y-%m-%d").to_string()
 }
 
 /// The current UTC date and time as `YYYY-MM-DD HH:MM`, without pulling in

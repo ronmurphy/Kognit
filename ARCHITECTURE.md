@@ -154,6 +154,19 @@ across turns of one conversation. Anything that changes per message (the
 selection, review notes) goes into the user message instead, so the cached
 prefix stays byte-identical.
 
+The memory file reaches every new conversation, so a stale note misleads
+every session after it. The Memory pane (`memory.rs`) shows it as notes:
+a note is a bullet, a `- ` line plus the lines indented under it, with an
+optional `YYYY-MM-DD:` date (what `remember` writes; dates are local, for
+people to read). Everything else in the file is kept as it is. An edit or
+delete reads the file again and finds the note by its content, not its
+line number, because an agent may have written to the file since the pane
+read it; if the note is gone the change is refused. The pane re-reads the
+file when its modification time moves (checked at most twice a second,
+with a repaint every two seconds while it shows). The token figure is the
+memory as sent (`load_memory`, capped at 32 KB) at about four characters a
+token.
+
 ### Approvals and questions mid-run
 
 `ToolExecutor::execute` is `async`. A tool that needs the user sends a

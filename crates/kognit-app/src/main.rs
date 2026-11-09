@@ -19,6 +19,7 @@ mod file_tree;
 mod fonts;
 mod gitwatch;
 mod layout;
+mod memory;
 mod palette;
 mod review;
 mod screenshot;

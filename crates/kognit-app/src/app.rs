@@ -73,6 +73,8 @@ pub struct KognitApp {
     tasks_view: crate::tasks::TasksView,
     /// Files the assistant changed, run by run, with review outcomes.
     changes: crate::changes::ChangesPane,
+    /// The Memory pane: `.kognit/memory.md`'s notes.
+    memory: crate::memory::MemoryPane,
     /// "Connect an assistant": pick the Claude API or an ACP agent.
     connect: crate::connect::ConnectDialog,
     /// The next review is shown even with auto-apply on: the user asked
@@ -153,6 +155,7 @@ impl KognitApp {
             tasks: crate::tasks::Tasks::default(),
             tasks_view: crate::tasks::TasksView::default(),
             changes: crate::changes::ChangesPane::default(),
+            memory: crate::memory::MemoryPane::default(),
             connect: crate::connect::ConnectDialog::default(),
             force_review: false,
             check_running: false,
@@ -987,7 +990,7 @@ impl KognitApp {
                 if ui
                     .add(
                         egui::Button::new(format!(
-                            "{} Panel (Terminal, Tasks, Problems, Logs)",
+                            "{} Panel (Terminal, Tasks, Changes, Problems, Logs, Memory)",
                             tick(self.settings.terminal_open)
                         ))
                         .shortcut_text("Ctrl+`"),
@@ -995,6 +998,28 @@ impl KognitApp {
                     .clicked()
                 {
                     self.toggle_terminal(ctx);
+                    ui.close();
+                }
+                // Memory is a tab in that panel; this goes straight to it.
+                let memory = self.settings.terminal_open
+                    && crate::layout::is_showing(&self.layout, crate::layout::Pane::Memory);
+                if ui
+                    .button(format!("{} Memory", tick(memory)))
+                    .on_hover_text(
+                        "The notes every new conversation is given (.kognit/memory.md). \
+                         A tab in the panel above: unticking hides the panel.",
+                    )
+                    .clicked()
+                {
+                    if memory {
+                        self.settings.terminal_open = false;
+                    } else {
+                        self.settings.terminal_open = true;
+                        crate::layout::activate(&mut self.layout, crate::layout::Pane::Memory);
+                    }
+                    if let Err(e) = self.settings.save() {
+                        tracing::warn!("could not save settings: {e}");
+                    }
                     ui.close();
                 }
                 ui.separator();
@@ -1230,6 +1255,13 @@ impl KognitApp {
                         }
                     }
                     Pane::Logs => self.bottom.logs_ui(ui, p, root.as_deref()),
+                    Pane::Memory => {
+                        if let Some(crate::memory::Action::OpenFile(path)) =
+                            self.memory.ui(ui, p, root.as_deref())
+                        {
+                            self.request_open_file(path);
+                        }
+                    }
                 }
             });
     }

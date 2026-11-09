@@ -36,6 +36,9 @@ Inside the folder:
 
 - `.kognit/memory.md`: notes kept between conversations (conventions,
   decisions, where things live). Shown to you at the start of each session.
+  The user sees each note in the Memory pane with its date and edits or
+  deletes them there, so write one short fact per note, and remove a note
+  once it stops being true (a bug that has been fixed, say).
 - `.kognit/logs/<name>.log`: output of commands run with a log name, one
   `[+seconds]` timestamp per line, written while the program runs.
 - `.kognit/chats/`: saved conversations. When a long one is resumed, its
@@ -173,8 +176,9 @@ is the client. What it does around you:
   mirrored, a Tasks pane listing every running command with its clock
   and exit code, a Changes pane listing the files you touched each turn
   with their line counts and what the user kept or reverted, a Problems
-  tab and a Logs tab. A picture file you name in a
-  reply (`scratch/preview.png`) is drawn under the reply, so you can show
+  tab, a Logs tab and a Memory pane with the notes in `.kognit/memory.md`.
+  A picture file you name in a reply (`scratch/preview.png`) is drawn
+  under the reply, so you can show
   rather than describe. A `path:line` in a reply (`src/ui/panel.gd:505`)
   becomes a link that opens the editor there, so point at code that way.
 - Your permission requests become approval cards. Which actions ask is set

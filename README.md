@@ -104,6 +104,12 @@ layer can be understood on its own.
   `.kognit/memory.md` with `remember`, `forget` and `recall`. The `.kognit/`
   folder is git-ignored automatically; remove that line if you would rather
   commit the memory file for your team.
+- The **Memory** pane (beside Terminal, Tasks and Logs; View ▸ Memory goes
+  straight to it) lists those notes
+  with their date and age, and about how many tokens they add to every new
+  conversation. Add a note, edit one (it takes today's date) or delete one
+  (click ✕, then Delete); notes over 30 days old are marked, as worth a
+  second look. Notes an agent writes appear as they land.
 - Review Claude's changes as a diff before they land: accept or reject each
   hunk, then apply. Applied changes are one undo step. When several files
   changed, they are reviewed one at a time. (Reviews can be turned off in
@@ -197,7 +203,7 @@ cargo run --release -p kognit-app -- /path/to/a/folder
 ```
 
 The window is made of panes (Files, Editor, Chat, Terminal, Tasks,
-Changes, Problems, Logs) you can rearrange: drag a pane by its tab, drop it beside
+Changes, Problems, Logs, Memory) you can rearrange: drag a pane by its tab, drop it beside
 another pane to split or onto a tab bar to stack. View ▸ Layout has two
 presets, **Code first** (editor in the middle) and **Agent first** (chat
 in the middle), and Reset. The arrangement is remembered.

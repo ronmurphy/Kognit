@@ -9,7 +9,33 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-08
 
-### Long tool rows no longer push the chat text past the pane's edge - commit: pending
+### A Memory pane for the notes every conversation is given - commit: pending
+- Brad's ask, after a note about an already-fixed bug sat in
+  `.kognit/memory.md` for two days, read by every session: a way to see and
+  manage memory. The Memory pane (with Terminal, Tasks, Logs) lists each
+  note with its date and age (over 30 days is marked), and about how many
+  tokens the notes add to every new conversation. Add a note (Enter or
+  Add), edit one (Save gives it today's date), delete one (✕, then
+  Delete), or open the file. Notes an agent writes appear within two
+  seconds.
+- The file stays plain Markdown: a note is a bullet plus its indented
+  lines, and anything else in the file is left alone. Edits find their
+  note by content, not line number, so an agent writing meanwhile cannot
+  make the pane change the wrong note.
+- Memory notes are now dated in local time (they were UTC, so an evening
+  note was dated tomorrow).
+- View ▸ Panels has a Memory item: ticked while the Memory tab shows; it
+  opens the panel on that tab (or, ticked, hides the panel). The Panel
+  item and the command palette now name all the panel's tabs.
+- Brad and I agreed on the split: memory is the agent's notebook (what is
+  true about the project; the user can see and prune it), and the planned
+  "To do" pane is the shared plan both add to and tick off.
+- Roadmap: structured notes (tags, titles), and a shared task list.
+- Files: `crates/kognit-app/src/memory.rs` (new), `layout.rs`, `app.rs`,
+  `main.rs`, `workspace.rs`, `palette.rs`; README, ARCHITECTURE, ROADMAP,
+  `docs/AGENT-GUIDE.md`, `docs/UI-DESIGN.md`.
+
+### Long tool rows no longer push the chat text past the pane's edge - commit: 255bb79
 - Seen while testing the change below: in a narrow chat pane, replies and
   notes ran off the right edge. A tool row's header (a whole shell
   command, say) was laid out on one line at full length, since egui lays
@@ -19,7 +45,7 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
   on hover (and in the copy menu, as before).
 - Files: `crates/kognit-app/src/chat.rs`; ARCHITECTURE.
 
-### Kognit chats are titled by where they left off, and a long chat's recap names its full transcript - commit: pending
+### Kognit chats are titled by where they left off, and a long chat's recap names its full transcript - commit: 255bb79
 - Brad's ask: History showed three Kognit chats with the same title, all
   resumes of one conversation, titled by its first message. A Kognit chat
   row's title is now the last thing typed in it, and its second line says

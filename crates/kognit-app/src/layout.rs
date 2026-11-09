@@ -1,6 +1,7 @@
 //! Rearrangeable panes (UI overhaul phase 5).
 //!
-//! The window's parts (Files, Editor, Chat, Terminal, Tasks, Changes, Problems, Logs) are
+//! The window's parts (Files, Editor, Chat, Terminal, Tasks, Changes, Problems, Logs,
+//! Memory) are
 //! *panes* in an `egui_tiles` tree. Containers in the tree split the space
 //! horizontally or vertically or stack panes as tabs; the user drags a
 //! pane's tab to move it, drops it beside another pane to split, or onto
@@ -31,10 +32,11 @@ pub enum Pane {
     Changes,
     Problems,
     Logs,
+    Memory,
 }
 
 impl Pane {
-    pub const ALL: [Pane; 8] = [
+    pub const ALL: [Pane; 9] = [
         Pane::Files,
         Pane::Editor,
         Pane::Chat,
@@ -43,17 +45,19 @@ impl Pane {
         Pane::Changes,
         Pane::Problems,
         Pane::Logs,
+        Pane::Memory,
     ];
 
     /// The panes that started life as tabs of the bottom panel. They share
     /// one visibility switch (View ▸ Panel, Ctrl+`) and new ones join the
     /// group of an older saved layout.
-    pub const BOTTOM: [Pane; 5] = [
+    pub const BOTTOM: [Pane; 6] = [
         Pane::Terminal,
         Pane::Tasks,
         Pane::Changes,
         Pane::Problems,
         Pane::Logs,
+        Pane::Memory,
     ];
 
     pub fn title(self) -> &'static str {
@@ -66,6 +70,7 @@ impl Pane {
             Pane::Changes => "Changes",
             Pane::Problems => "Problems",
             Pane::Logs => "Logs",
+            Pane::Memory => "Memory",
         }
     }
 }
@@ -216,6 +221,13 @@ pub fn is_visible(tree: &Tree<Pane>, pane: Pane) -> bool {
 pub fn activate(tree: &mut Tree<Pane>, pane: Pane) {
     set_visible(tree, pane, true);
     tree.make_active(|_, tile| matches!(tile, Tile::Pane(p) if *p == pane));
+}
+
+/// Is `pane` on screen: visible, and the front tab of its tab group?
+pub fn is_showing(tree: &Tree<Pane>, pane: Pane) -> bool {
+    tree.tiles
+        .find_pane(&pane)
+        .is_some_and(|id| tree.active_tiles().contains(&id))
 }
 
 /// What the app hands the tree each frame: who draws the panes, and the

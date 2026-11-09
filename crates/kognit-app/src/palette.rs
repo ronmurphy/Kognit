@@ -67,7 +67,7 @@ pub const COMMANDS: &[(CommandId, &str, &str)] = &[
     (CommandId::SelectAll, "Select All", "Ctrl+A"),
     (
         CommandId::ToggleTerminal,
-        "Toggle Panel (Terminal, Tasks, Problems, Logs)",
+        "Toggle Panel (Terminal, Tasks, Changes, Problems, Logs, Memory)",
         "Ctrl+`",
     ),
     (CommandId::ToggleFiles, "Toggle Files Sidebar", "Ctrl+B"),

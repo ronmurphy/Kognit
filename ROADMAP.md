@@ -154,9 +154,38 @@ the same rules:
 
 - ~~`ask_user`~~ done.
 - ~~`remember` / `recall` / `forget`~~ done (`.kognit/memory.md`, loaded
-  into the system prompt). A UI to view and prune the notes would help.
-- `write_plan` - the model keeps a short checklist for long tasks; the UI
-  shows it and ticks items off as the run progresses.
+  into the system prompt). **Memory management** (Brad, 2026-11-08):
+  - ~~A Memory pane~~ done: every note with its date and age, add, edit
+    and delete, and what the notes cost (tokens added to every new
+    conversation), so stale notes get seen and pruned. A fixed bug's
+    workaround had sat in memory for two days unnoticed. Next:
+  - Structured notes that stay plain Markdown, so people and any agent can
+    read them: `- 2026-11-08 [important] Title: text`. `remember` gains
+    `title` and `tag` (important, decision, backlog, bug). Important and
+    decision notes go in every prompt; backlog and bug notes are listed by
+    title only and read with `recall` when needed, so memory can grow
+    without growing every prompt.
+  - A `bug` note names what will fix it, and the agent is asked to
+    `forget` it once that lands.
+  - ACP agents get the same tools once Kognit serves its tools over MCP
+    (below). Not a block in the reply that Kognit parses and writes: an
+    agent quoting the syntax, or echoing a file that contains it, would
+    write memory nobody asked for, and a tool call shows as a row and can
+    fail visibly.
+- **Shared task list** (Brad, 2026-11-08), which would also cover
+  `write_plan` (the model keeps a short checklist for long tasks; the UI
+  shows it and ticks items off as the run progresses): a `TASKLIST.md`
+  checklist in the workspace (`- [ ] Add git2 for a Git pane`), committed
+  so the team shares it, shown in a pane where the user adds, ticks and
+  removes items, and agents do the same with `task_add` / `task_done` /
+  `task_remove` (ACP agents edit the file until Kognit serves its tools
+  over MCP). The open items are given to each new conversation like
+  memory, so an agent knows what is planned. Named "To do" or "Checklist"
+  in the UI, since the Tasks pane already means running commands. The same
+  note-parsing approach as the Memory pane (`memory.rs`) fits, and it gets
+  a View ▸ Panels item like Memory. Memory stays the agent's notebook
+  (what is true; the user can see and prune it); To do is the plan, which
+  the user and the agent may see differently, so both edit it.
 
 ### Beyond the workspace
 
