@@ -43,6 +43,9 @@ dirs = "7"
 toml = "0.9"
 # Regular expressions for the search_files tool.
 regex = "1"
+# Dates shown to the user in their own time zone (History rows). "clock"
+# reads the system clock and time zone; the rest of chrono is left out.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # Built-in terminal: a pseudo-terminal (the OS side) and a VT100/xterm
 # emulator that turns the byte stream into a grid of styled cells.
 portable-pty = "0.9"

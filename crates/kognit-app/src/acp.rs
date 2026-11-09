@@ -46,14 +46,20 @@ use tokio::sync::{mpsc, oneshot};
 /// What the agent thread tells the GUI.
 #[derive(Debug)]
 pub enum AcpEvent {
-    /// Connected, initialised, session created (or loaded).
+    /// Connected, initialised, session created (or loaded). `session` is
+    /// its id, so the History menu can mark the one open here.
     Ready {
         agent: String,
+        session: String,
     },
     /// The agent's stored sessions for this folder, newest first:
-    /// `(id, title, updated)`. Sent after connecting when the agent can list
-    /// and load sessions (Claude Code can).
-    Sessions(Vec<(String, String, String)>),
+    /// `(id, title, updated)`, `updated` as the agent sent it (RFC 3339,
+    /// usually UTC). Sent after connecting when the agent can list and load
+    /// sessions (Claude Code can; so can some others).
+    Sessions {
+        agent: String,
+        list: Vec<(String, String, String)>,
+    },
     /// A past user turn, replayed when a session is loaded.
     UserText(String),
     /// The modes the agent offers for this session (Claude Code: ask before
@@ -338,6 +344,19 @@ fn extra_bin_dirs() -> Vec<PathBuf> {
     dirs.push(PathBuf::from("/usr/local/bin"));
     dirs.push(PathBuf::from("/opt/homebrew/bin"));
     dirs
+}
+
+/// Is `command` Claude Code's ACP adapter, at any version or path? Only it
+/// can resume the sessions stored in `~/.claude/projects`.
+pub fn is_claude_code(command: &str) -> bool {
+    command.split_whitespace().any(|word| {
+        let word = word.trim_matches(|c| c == '\'' || c == '"');
+        // The last path segment: `/home/me/.local/bin/claude-agent-acp`
+        // and `@agentclientprotocol/claude-agent-acp@0.101.0` both end in
+        // the adapter's name (plus a version for npx).
+        let name = word.rsplit('/').next().unwrap_or(word);
+        name.starts_with("claude-agent-acp") || name.starts_with("claude-code-acp")
+    })
 }
 
 /// Make sure the program in `command` can be found, searching `PATH` and the
@@ -921,16 +940,15 @@ async fn run(
                                 (
                                     s.session_id.0.to_string(),
                                     s.title.clone().unwrap_or_default(),
-                                    s.updated_at
-                                        .clone()
-                                        .map(|t| {
-                                            t.chars().take(16).collect::<String>().replace('T', " ")
-                                        })
-                                        .unwrap_or_default(),
+                                    // Kept whole; the menu shows it in local time.
+                                    s.updated_at.clone().unwrap_or_default(),
                                 )
                             })
                             .collect();
-                        let _ = ev_main.send(AcpEvent::Sessions(sessions));
+                        let _ = ev_main.send(AcpEvent::Sessions {
+                            agent: name.clone(),
+                            list: sessions,
+                        });
                     }
                     Err(e) => tracing::warn!("session/list: {e}"),
                 }
@@ -962,7 +980,10 @@ async fn run(
                     (session.session_id, session.modes, session.config_options)
                 }
             };
-            let _ = ev_main.send(AcpEvent::Ready { agent: name });
+            let _ = ev_main.send(AcpEvent::Ready {
+                agent: name,
+                session: sid.0.to_string(),
+            });
             if let Some(opts) = &config_options {
                 let list = config_options_of(opts);
                 if !list.is_empty() {
@@ -1069,6 +1090,18 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_code_is_recognised_however_it_is_started() {
+        assert!(is_claude_code("claude-agent-acp"));
+        assert!(is_claude_code("/home/me/.local/bin/claude-agent-acp"));
+        assert!(is_claude_code(
+            "npx -y @agentclientprotocol/claude-agent-acp@0.101.0"
+        ));
+        assert!(is_claude_code("npx -y '@zed-industries/claude-code-acp'"));
+        assert!(!is_claude_code("npx -y @github/copilot@1.0.107 --acp"));
+        assert!(!is_claude_code("python3 tools/fake-acp-agent.py"));
+    }
 
     #[test]
     fn screenshots_become_image_blocks_or_a_path_note() {
@@ -1343,7 +1376,7 @@ mod tests {
             && std::time::Instant::now() < deadline
         {
             match rx2.try_recv() {
-                Ok(AcpEvent::Sessions(list)) => listed = Some(list),
+                Ok(AcpEvent::Sessions { list, .. }) => listed = Some(list),
                 Ok(AcpEvent::UserText(t)) => replayed_user = Some(t),
                 Ok(AcpEvent::Ready { .. }) => ready = true,
                 Ok(AcpEvent::Error(e)) => panic!("agent error: {e}"),

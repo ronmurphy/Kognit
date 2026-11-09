@@ -359,6 +359,28 @@ Code keeps on disk (`~/.claude/projects/<cwd, non-alphanumerics as "-">/
 <id>.jsonl`) so the list is available before an agent runs and on the API
 backend, which shows the transcript and sends a recap instead.
 
+The History menu always lists Claude Code's sessions from disk, re-read
+each time the menu opens; the agent's `session/list` reply is shown only
+for agents other than Claude Code (`acp::is_claude_code` checks the
+command), under that agent's name and only while the same command is set.
+A Claude Code row's title is, in order, a `custom-title` line (`/rename`),
+the newest `ai-title` line Claude Code writes as the session goes, an old
+`summary` line, or the first prompt; those lines are read from the last
+megabyte of the file, so a 20 MB transcript costs one seek. The row also
+shows the last prompt the user typed, read from the newest user turn,
+because Claude Code's own `last-prompt` line is flattened and cut at about
+200 characters, which for a session Kognit started leaves only Kognit's
+note. `typed_text` strips that note and drops user turns the user did not
+write (command echoes, task notices, compaction summaries, interrupts).
+Times go through `timefmt.rs` (chrono's local zone): stored UTC, shown as
+"today 20:22". Rows are marked "open here" by the session id `Ready` now
+carries, and "open elsewhere?" when the file changed in the last two
+minutes and Kognit has not had it open. Picking a Claude Code row while
+another agent is set switches the chat's command to
+`connect::claude_code_command()` (the installed adapter, else the
+registry's npx command) and returns it in `HeaderAction::acp_command`, so
+the app saves it as the setting.
+
 What crosses that channel:
 
 - Streamed updates (text, thoughts, tool calls, plans) become transcript

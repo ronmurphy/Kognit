@@ -25,7 +25,12 @@ history. See `ARCHITECTURE.md` for how things are built.
   `.kognit/chats/`, History menu to reopen one; API chats resume with their
   full history, ACP chats with a transcript recap. ~~ACP `session/load`~~
   done: Claude Code's own sessions for the folder are listed in History and
-  resumed with full context. Next: a `recall_chat` tool so the model can
+  resumed with full context. ~~History you can read~~ done: Claude Code's
+  titles, local times, short ids, last prompt, "open here" / "open
+  elsewhere?" marks, other agents' own lists, and Claude Code rows always
+  resumed with Claude Code. Next: archive or delete a Claude Code session
+  from the menu (moved to `~/.claude/session-archive/`), and a "Resume a
+  cloud session…" entry that wraps `claude --teleport`. Also: a `recall_chat` tool so the model can
   read an earlier conversation by itself; export a chat as Markdown.
 - ~~**Edit menu and editor basics.**~~ done (menu, context menu, find, go
   to line). Find-and-replace is the natural next step.

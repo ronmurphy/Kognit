@@ -86,6 +86,18 @@ pub struct HeaderAction {
     pub backend: Option<Backend>,
     /// The user clicked "no API key": open Connect an assistant.
     pub open_connect: bool,
+    /// Resuming a Claude Code session switched the agent to Claude Code;
+    /// the app saves this as the agent command.
+    pub acp_command: Option<String>,
+}
+
+/// Which History list a pick came from, which decides the agent that
+/// resumes it: Claude Code's sessions need Claude Code, the running agent's
+/// own sessions need that agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResumeFrom {
+    ClaudeCode,
+    Agent,
 }
 
 /// A file read the ACP agent asked for (path, 1-based start line, line
@@ -235,14 +247,27 @@ pub struct ChatPanel {
     acp_mode: Option<String>,
     /// The agent's session options (model, thinking level...), if it has any.
     acp_configs: Vec<acp::ConfigOption>,
-    /// Stored Claude Code sessions for this folder, from the agent
-    /// (`session/list`) when it is connected, else read from disk.
-    acp_sessions: Vec<(String, String, String)>,
+    /// Claude Code's sessions for this folder, read from `~/.claude` each
+    /// time the History menu opens.
+    cc_sessions: Vec<crate::claude_sessions::Session>,
+    /// The running agent's own stored sessions (`session/list`), with the
+    /// agent's name and the command that started it, so the list is only
+    /// offered while that same agent is the one set. Not used for Claude
+    /// Code, whose sessions `cc_sessions` lists in more detail.
+    agent_sessions: Vec<(String, String, String)>,
+    agent_sessions_from: (String, String),
     /// Session id to load when the agent next starts.
     acp_resume: Option<String>,
     /// A session the user picked in the History menu; handled in `ui`,
     /// where the agent context is available.
-    pending_resume: Option<String>,
+    pending_resume: Option<(String, ResumeFrom)>,
+    /// The agent session open in this chat, and every one this Kognit has
+    /// had open, so History can tell "open here" from "open somewhere else".
+    acp_session_id: Option<String>,
+    own_sessions: Vec<String>,
+    /// Set when a resume switched the agent to Claude Code; passed to the
+    /// app in `HeaderAction` so it lands in the settings.
+    switched_command: Option<String>,
     /// The open workspace, for Claude Code's per-folder session store.
     workspace: Option<PathBuf>,
     /// A prompt sent before the agent finished starting up.
@@ -320,7 +345,12 @@ impl ChatPanel {
             acp_modes: Vec::new(),
             acp_mode: None,
             acp_configs: Vec::new(),
-            acp_sessions: Vec::new(),
+            cc_sessions: Vec::new(),
+            agent_sessions: Vec::new(),
+            agent_sessions_from: (String::new(), String::new()),
+            acp_session_id: None,
+            own_sessions: Vec::new(),
+            switched_command: None,
             acp_resume: None,
             pending_resume: None,
             workspace: None,
@@ -407,6 +437,7 @@ impl ChatPanel {
         self.acp = None;
         self.acp_rx = None;
         self.acp_ready = false;
+        self.acp_session_id = None;
         self.acp_modes.clear();
         self.acp_configs.clear();
         self.acp_mode = None;
@@ -442,7 +473,11 @@ impl ChatPanel {
         let mut keep = true;
         while let Ok(ev) = rx.try_recv() {
             match ev {
-                AcpEvent::Ready { agent } => {
+                AcpEvent::Ready { agent, session } => {
+                    if !self.own_sessions.contains(&session) {
+                        self.own_sessions.push(session.clone());
+                    }
+                    self.acp_session_id = Some(session);
                     self.entries.push(Entry::Info(format!(
                         "Connected to {agent}. Offered: file access, terminal, command \
                          output mirroring. Whether the agent uses them is up to it; edits \
@@ -466,7 +501,10 @@ impl ChatPanel {
                     self.acp_modes = available;
                     self.acp_mode = Some(current);
                 }
-                AcpEvent::Sessions(list) => self.acp_sessions = list,
+                AcpEvent::Sessions { agent, list } => {
+                    self.agent_sessions = list;
+                    self.agent_sessions_from = (agent, self.acp_command.clone());
+                }
                 AcpEvent::ConfigOptions(list) => {
                     if self.acp_configs.is_empty() && !list.is_empty() {
                         let names: Vec<&str> = list.iter().map(|o| o.name.as_str()).collect();
@@ -658,14 +696,30 @@ impl ChatPanel {
     /// (replaying the history, then continuing with full context). On the
     /// API backend the transcript is shown and the next message carries a
     /// recap, like a saved ACP chat.
-    fn resume_claude_session(&mut self, id: String, agent: &AgentContext) {
+    fn resume_session(&mut self, id: String, from: ResumeFrom, agent: &AgentContext) {
         self.clear();
         match self.backend {
             Backend::Acp => {
+                // Only Claude Code can open Claude Code's sessions. Another
+                // agent would answer "session not found", so switch first
+                // and say so; Connect an assistant switches back.
+                if from == ResumeFrom::ClaudeCode && !acp::is_claude_code(&self.acp_command) {
+                    let command = crate::connect::claude_code_command();
+                    self.entries.push(Entry::Info(format!(
+                        "This is a Claude Code session, so the agent is now Claude Code \
+                         ({command}). Connect an assistant… switches back."
+                    )));
+                    self.acp_command = command.clone();
+                    self.switched_command = Some(command);
+                }
                 self.acp_resume = Some(id.clone());
+                let whose = match from {
+                    ResumeFrom::ClaudeCode => "Claude Code".to_owned(),
+                    ResumeFrom::Agent => self.agent_sessions_from.0.clone(),
+                };
                 self.entries.push(Entry::Info(format!(
-                    "Resuming Claude Code session {}…",
-                    id.chars().take(8).collect::<String>()
+                    "Resuming {whose} session {}…",
+                    short_id(&id)
                 )));
                 // Start the agent now, with no prompt; the replay fills the
                 // transcript and the user carries on from there. The guide
@@ -958,6 +1012,7 @@ impl ChatPanel {
             self.acp = None;
             self.acp_rx = None;
             self.acp_ready = false;
+            self.acp_session_id = None;
             self.acp_modes.clear();
             self.acp_configs.clear();
             self.acp_mode = None;
@@ -1120,7 +1175,8 @@ impl ChatPanel {
     pub fn set_workspace(&mut self, root: Option<PathBuf>) {
         if root != self.workspace {
             self.workspace = root;
-            self.acp_sessions.clear();
+            self.cc_sessions.clear();
+            self.agent_sessions.clear();
         }
     }
 
@@ -1212,62 +1268,127 @@ impl ChatPanel {
         self.focus_input = true;
     }
 
-    /// The History menu: saved chats for this workspace, newest first.
+    /// The History menu: sessions this folder can go back to, newest first.
+    /// Three lists: the running agent's own sessions (when it is not Claude
+    /// Code), Claude Code's sessions from `~/.claude`, and Kognit's saved
+    /// chats. Each row shows a local time and a short id, so copies of one
+    /// conversation can be told apart.
     fn history_menu(&mut self, ui: &mut egui::Ui) {
         if !self.history_menu_open {
-            // Only read the folder when the menu opens, not every frame.
+            // Read the folders when the menu opens, not every frame: fresh
+            // each time it opens, free while it stays open.
             if let Some(dir) = &self.store_dir {
                 self.saved_chats = chats::list(dir);
             }
+            self.cc_sessions = self
+                .workspace
+                .as_deref()
+                .map(crate::claude_sessions::list)
+                .unwrap_or_default();
             self.history_menu_open = true;
         }
-        ui.set_min_width(320.0);
-        // Claude Code's own sessions for this folder: from the agent when
-        // it is connected (session/list), else read from ~/.claude.
-        if self.acp_sessions.is_empty() {
-            if let Some(root) = &self.workspace {
-                self.acp_sessions = crate::claude_sessions::list(root)
-                    .into_iter()
-                    .map(|s| (s.id, s.title, s.updated))
-                    .collect();
-            }
+        ui.set_min_width(440.0);
+        let mut resume: Option<(String, ResumeFrom)> = None;
+        let claude_set = acp::is_claude_code(&self.acp_command);
+
+        // The running agent's own sessions. Listed only while the agent
+        // that sent them is still the one set, and not for Claude Code,
+        // whose sessions the next list shows with more detail.
+        let (agent_name, from_command) = &self.agent_sessions_from;
+        if self.backend == Backend::Acp
+            && !claude_set
+            && *from_command == self.acp_command
+            && !self.agent_sessions.is_empty()
+        {
+            ui.label(
+                egui::RichText::new(format!("{agent_name} sessions"))
+                    .small()
+                    .strong(),
+            );
+            egui::ScrollArea::vertical()
+                .id_salt("agent_sessions")
+                .max_height(180.0)
+                .show(ui, |ui| {
+                    for (id, title, updated) in self.agent_sessions.iter().take(40) {
+                        let here = self.acp_session_id.as_deref() == Some(id.as_str());
+                        let mut meta = format!(
+                            "{} · {}",
+                            crate::timefmt::from_utc_text(updated),
+                            short_id(id)
+                        );
+                        if here {
+                            meta.push_str(" · open here");
+                        }
+                        let row = session_row(ui, here, title, &meta)
+                            .on_hover_text(format!("Session {id}\nResumes with {agent_name}."));
+                        if row.clicked() && !here {
+                            resume = Some((id.clone(), ResumeFrom::Agent));
+                        }
+                    }
+                });
+            ui.separator();
         }
-        let mut resume: Option<String> = None;
-        if !self.acp_sessions.is_empty() {
+
+        if !self.cc_sessions.is_empty() {
             ui.label(
                 egui::RichText::new("Claude Code sessions in this folder")
                     .small()
                     .strong(),
             );
             let hint = match self.backend {
-                Backend::Acp => "Resumes with full context",
-                Backend::Api => "Shows the transcript; switch to ACP to resume it",
+                Backend::Api => "Shows the transcript; switch to the ACP backend to resume it.",
+                Backend::Acp if claude_set => "Resumes with full context.",
+                Backend::Acp => {
+                    "Resumes with full context. Your agent is not Claude Code, so Kognit \
+                     switches to Claude Code first."
+                }
             };
+            let now = crate::timefmt::unix_now();
             egui::ScrollArea::vertical()
                 .id_salt("cc_sessions")
-                .max_height(220.0)
+                .max_height(280.0)
                 .show(ui, |ui| {
-                    for (id, title, updated) in self.acp_sessions.iter().take(40) {
-                        let title = if title.is_empty() {
-                            "(untitled)"
-                        } else {
-                            title
-                        };
-                        let text = format!("{title}\n{updated}");
-                        if ui
-                            .selectable_label(false, text)
-                            .on_hover_text(hint)
-                            .clicked()
-                        {
-                            resume = Some(id.clone());
+                    for s in self.cc_sessions.iter().take(40) {
+                        let here = self.acp_session_id.as_deref() == Some(s.id.as_str());
+                        // Written to in the last two minutes, and not by
+                        // Kognit: most likely open in a terminal or another
+                        // window right now.
+                        let elsewhere = !here
+                            && !self.own_sessions.contains(&s.id)
+                            && now.saturating_sub(s.modified) < 120;
+                        let mut meta = format!(
+                            "{} · {}",
+                            crate::timefmt::from_unix(s.modified),
+                            short_id(&s.id)
+                        );
+                        if here {
+                            meta.push_str(" · open here");
+                        } else if elsewhere {
+                            meta.push_str(" · ⚠ open elsewhere?");
+                        }
+                        if !s.last_prompt.is_empty() && s.last_prompt != s.title {
+                            meta.push_str(&format!("\nLast: {}", s.last_prompt));
+                        }
+                        let mut tip = format!("Session {}\n{hint}", s.id);
+                        if elsewhere {
+                            tip.push_str(
+                                "\n\nThis session was written to in the last two minutes, so \
+                                 it may be open in a terminal or another window. Resuming it \
+                                 here starts a second copy, and the two will not see each \
+                                 other's messages. Close the other one first.",
+                            );
+                        }
+                        let row = session_row(ui, here, &s.title, &meta).on_hover_text(tip);
+                        if row.clicked() && !here {
+                            resume = Some((s.id.clone(), ResumeFrom::ClaudeCode));
                         }
                     }
                 });
             ui.separator();
         }
-        if let Some(id) = resume {
+        if let Some(pick) = resume {
             ui.close();
-            self.pending_resume = Some(id);
+            self.pending_resume = Some(pick);
             return;
         }
         if self.saved_chats.is_empty() {
@@ -1279,7 +1400,8 @@ impl ChatPanel {
         let mut load: Option<String> = None;
         let mut remove: Option<String> = None;
         egui::ScrollArea::vertical()
-            .max_height(400.0)
+            .id_salt("kognit_chats")
+            .max_height(320.0)
             .show(ui, |ui| {
                 for meta in &self.saved_chats {
                     ui.horizontal(|ui| {
@@ -1291,13 +1413,12 @@ impl ChatPanel {
                             remove = Some(meta.id.clone());
                         }
                         let current = self.chat_id.as_deref() == Some(meta.id.as_str());
-                        let title = if meta.title.is_empty() {
-                            "(untitled)"
-                        } else {
-                            &meta.title
-                        };
-                        let text = format!("{title}\n{} · {}", meta.updated, meta.backend);
-                        if ui.selectable_label(current, text).clicked() {
+                        let details = format!(
+                            "{} · {}",
+                            crate::timefmt::from_utc_text(&meta.updated),
+                            meta.backend
+                        );
+                        if session_row(ui, current, &meta.title, &details).clicked() {
                             load = Some(meta.id.clone());
                         }
                     });
@@ -1633,11 +1754,12 @@ impl ChatPanel {
     ) -> HeaderAction {
         let mut action = HeaderAction::default();
         self.model_label = header.current_model.to_owned();
-        if let Some(id) = self.pending_resume.take() {
+        if let Some((id, from)) = self.pending_resume.take() {
             if !self.busy {
-                self.resume_claude_session(id, agent);
+                self.resume_session(id, from, agent);
             }
         }
+        action.acp_command = self.switched_command.take();
         // The header: the pickers, then History / New chat / Stop. In a wide
         // pane the buttons sit at the right of the same row; in a narrow one
         // they get a row of their own, so nothing is pushed past the edge
@@ -2657,6 +2779,45 @@ fn truncate_to_last_user_text(history: &mut Vec<Message>) {
         }
         history.pop();
     }
+}
+
+/// The first eight characters of a session id: enough to tell sessions
+/// apart at a glance, and what Claude Code's own `--resume` list shows.
+fn short_id(id: &str) -> String {
+    id.chars().take(8).collect()
+}
+
+/// One History row: the title, then a smaller, dimmer line (or two) of
+/// details. Built as one `LayoutJob` (a piece of text with several styles)
+/// so the whole row is a single clickable label.
+fn session_row(ui: &mut egui::Ui, selected: bool, title: &str, details: &str) -> egui::Response {
+    use egui::text::{LayoutJob, TextFormat};
+    let title = if title.trim().is_empty() {
+        "(untitled)"
+    } else {
+        title
+    };
+    let style = ui.style().clone();
+    let mut job = LayoutJob::default();
+    job.append(
+        title,
+        0.0,
+        TextFormat {
+            font_id: egui::TextStyle::Body.resolve(&style),
+            color: style.visuals.text_color(),
+            ..Default::default()
+        },
+    );
+    job.append(
+        &format!("\n{details}"),
+        0.0,
+        TextFormat {
+            font_id: egui::TextStyle::Small.resolve(&style),
+            color: style.visuals.weak_text_color(),
+            ..Default::default()
+        },
+    );
+    ui.selectable_label(selected, job)
 }
 
 #[cfg(test)]

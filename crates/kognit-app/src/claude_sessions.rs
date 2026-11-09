@@ -22,9 +22,14 @@ use serde_json::Value;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Session {
     pub id: String,
+    /// Claude Code's own name for it (one set with `/rename`, else the one
+    /// it generates), or failing those the first thing the user asked.
     pub title: String,
-    /// `YYYY-MM-DD HH:MM` (UTC) of the last write.
-    pub updated: String,
+    /// The last thing the user typed in it. Two sessions that began the
+    /// same way (a copy, a resumed branch) differ here.
+    pub last_prompt: String,
+    /// When the file was last written, in Unix seconds.
+    pub modified: u64,
 }
 
 /// A transcript, reduced to what the chat panel can show.
@@ -78,16 +83,21 @@ fn user_text(line: &Value) -> Option<String> {
     (!out.trim().is_empty()).then_some(out)
 }
 
-/// Sessions of `cwd`, newest first. Reads only as much of each file as it
-/// takes to find a title, so a folder with long transcripts stays quick.
+/// Sessions of `cwd`, newest first. Reads only the start and end of each
+/// file, so a folder with long transcripts stays quick.
 pub fn list(cwd: &Path) -> Vec<Session> {
-    let Some(dir) = project_dir(cwd) else {
+    match project_dir(cwd) {
+        Some(dir) => list_dir(&dir),
+        None => Vec::new(),
+    }
+}
+
+/// The sessions in one Claude Code project folder, newest first.
+fn list_dir(dir: &Path) -> Vec<Session> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Vec::new();
-    };
-    let mut out: Vec<(std::time::SystemTime, Session)> = Vec::new();
+    let mut out: Vec<Session> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
@@ -99,33 +109,70 @@ pub fn list(cwd: &Path) -> Vec<Session> {
         let Ok(meta) = entry.metadata() else {
             continue;
         };
-        let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-        let Some(title) = title_of(&path) else {
-            continue; // no conversation in it (an aborted start, say)
-        };
-        let secs = modified
-            .duration_since(std::time::UNIX_EPOCH)
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        out.push((
+        let Some((title, last_prompt)) = summarize(&path) else {
+            continue; // no conversation in it (an aborted start, say)
+        };
+        out.push(Session {
+            id: id.to_owned(),
+            title,
+            last_prompt,
             modified,
-            Session {
-                id: id.to_owned(),
-                title,
-                updated: crate::workspace::format_utc(secs),
-            },
-        ));
+        });
     }
-    out.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
-    out.into_iter().map(|(_, s)| s).collect()
+    out.sort_by_key(|s| std::cmp::Reverse(s.modified));
+    out
 }
 
-/// A title for the list: Claude Code's own summary line if the file has
-/// one, else the first thing the user said. Stops reading at the first
-/// usable line.
-fn title_of(path: &Path) -> Option<String> {
-    let file = std::fs::File::open(path).ok()?;
-    let mut first_user: Option<String> = None;
+/// How much of a transcript's end to read for its title. Claude Code
+/// writes its `ai-title` and `last-prompt` lines again as the session goes
+/// on, so the newest ones sit near the end; a megabyte covers many turns.
+const TAIL_BYTES: u64 = 1 << 20;
+
+/// Title lines are short. Skipping long lines without parsing them keeps
+/// the tail read cheap: tool results and request logs run to megabytes.
+const MAX_TITLE_LINE: usize = 64 * 1024;
+
+/// A session's title and the last thing the user typed, or `None` when the
+/// file holds no conversation.
+fn summarize(path: &Path) -> Option<(String, String)> {
+    let head = read_head(path);
+    let tail = read_tail(path);
+    // A name the user gave beats Claude Code's own, which beats an old-style
+    // summary line, which beats the first prompt.
+    let title = tail
+        .custom_title
+        .or(tail.ai_title)
+        .or(tail.summary)
+        .or(head.summary)
+        .or(head.first_prompt.clone())?;
+    let last = tail
+        .last_turn
+        .or(tail.last_prompt)
+        .or(head.first_prompt)
+        .unwrap_or_default();
+    Some((shorten(&title), shorten(&last)))
+}
+
+/// What the start of a transcript says.
+#[derive(Default)]
+struct Head {
+    summary: Option<String>,
+    first_prompt: Option<String>,
+}
+
+/// Read from the top until the first thing the user typed. Older Claude
+/// Code versions put `summary` lines up here, before the conversation.
+fn read_head(path: &Path) -> Head {
+    let mut head = Head::default();
+    let Ok(file) = std::fs::File::open(path) else {
+        return head;
+    };
     for line in BufReader::new(file)
         .lines()
         .take(4000)
@@ -136,21 +183,133 @@ fn title_of(path: &Path) -> Option<String> {
         };
         if v.get("type").and_then(Value::as_str) == Some("summary") {
             if let Some(s) = v.get("summary").and_then(Value::as_str) {
-                return Some(shorten(s));
+                head.summary.get_or_insert_with(|| s.to_owned());
             }
         }
-        if first_user.is_none() && is_turn(&v) && v["type"] == "user" {
-            if let Some(t) = user_text(&v) {
-                first_user = Some(shorten(&t));
-                // Summaries sit near the top when present; a few more lines
-                // is cheap, a whole file is not.
+        // A compaction summary is a user turn Claude Code wrote, not the user.
+        let compacted = v.get("isCompactSummary").and_then(Value::as_bool) == Some(true);
+        if is_turn(&v) && v["type"] == "user" && !compacted {
+            if let Some(t) = user_text(&v).as_deref().and_then(typed_text) {
+                head.first_prompt = Some(t);
+                break;
             }
-        }
-        if first_user.is_some() {
-            break;
         }
     }
-    first_user
+    head
+}
+
+/// What the end of a transcript says: the newest of each kind of line.
+#[derive(Default)]
+struct Tail {
+    custom_title: Option<String>,
+    ai_title: Option<String>,
+    summary: Option<String>,
+    /// Claude Code's `last-prompt` line. It is cut to about 200 characters
+    /// with line breaks flattened, so a prompt that began with Kognit's note
+    /// keeps only the note; `last_turn` is better when the tail has one.
+    last_prompt: Option<String>,
+    /// The text of the newest user turn the user actually typed.
+    last_turn: Option<String>,
+}
+
+fn read_tail(path: &Path) -> Tail {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut tail = Tail::default();
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return tail;
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let start = len.saturating_sub(TAIL_BYTES);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return tail;
+    }
+    let mut bytes = Vec::new();
+    if file.read_to_end(&mut bytes).is_err() {
+        return tail;
+    }
+    // `from_utf8_lossy` copes with a seek that landed inside a multi-byte
+    // character; that first, partial line is skipped below anyway.
+    let text = String::from_utf8_lossy(&bytes);
+    let mut lines = text.lines();
+    if start > 0 {
+        lines.next(); // began mid-line
+    }
+    for line in lines {
+        if line.len() > MAX_TITLE_LINE {
+            continue;
+        }
+        // Cheap test before parsing: only five kinds of line matter here.
+        let kind = ["custom-title", "ai-title", "summary", "last-prompt", "user"]
+            .into_iter()
+            .find(|k| line.contains(&format!("\"type\":\"{k}\"")));
+        let Some(kind) = kind else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let field = |name: &str| {
+            v.get(name)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .filter(|s| !s.trim().is_empty())
+        };
+        // Later lines overwrite earlier ones: the newest wins.
+        match kind {
+            "custom-title" => tail.custom_title = field("customTitle").or(tail.custom_title),
+            "ai-title" => tail.ai_title = field("aiTitle").or(tail.ai_title),
+            "summary" => tail.summary = field("summary").or(tail.summary),
+            "user" => {
+                // A line can mention `"type":"user"` without being a user
+                // turn (a message quoting it), so check properly.
+                let compacted = v.get("isCompactSummary").and_then(Value::as_bool) == Some(true);
+                if is_turn(&v) && v["type"] == "user" && !compacted {
+                    if let Some(t) = user_text(&v).as_deref().and_then(typed_text) {
+                        tail.last_turn = Some(t);
+                    }
+                }
+            }
+            _ => {
+                if let Some(t) = field("lastPrompt").as_deref().and_then(typed_text) {
+                    tail.last_prompt = Some(t);
+                }
+            }
+        }
+    }
+    tail
+}
+
+/// How Kognit's note to an agent begins (see `chat::acp_preamble`). It goes
+/// before the first prompt of every agent session Kognit starts, so without
+/// this every such session would be titled "[Note from Kognit…".
+const KOGNIT_NOTE: &str = "[Note from Kognit";
+
+/// What the user actually typed in a prompt: Kognit's note taken off, and
+/// `None` for user turns the user did not write (slash-command echoes,
+/// background-task notices, the summary that starts a compacted session).
+fn typed_text(text: &str) -> Option<String> {
+    let mut text = text.trim_start();
+    if text.starts_with(KOGNIT_NOTE) {
+        // The note ends with a `---` line after its "This session" section
+        // (older notes have no such section; then the first `---` line).
+        let from = text.find("## This session").unwrap_or(0);
+        let end = text[from..].find("\n---\n")?;
+        text = &text[from + end + "\n---\n".len()..];
+    }
+    let text = text.trim();
+    const NOT_TYPED: [&str; 7] = [
+        "<command-",
+        "<local-command-",
+        "<task-notification>",
+        "<system-reminder>",
+        "Caveat: ",
+        "This session is being continued from a previous conversation",
+        "[Request interrupted by user",
+    ];
+    if text.is_empty() || NOT_TYPED.iter().any(|p| text.starts_with(p)) {
+        return None;
+    }
+    Some(text.to_owned())
 }
 
 fn shorten(s: &str) -> String {
@@ -273,6 +432,11 @@ mod tests {
         assert_eq!(encode_cwd(Path::new("/tmp/my.app_v2")), "-tmp-my-app-v2");
     }
 
+    /// Just the title from `summarize`.
+    fn title(path: &Path) -> Option<String> {
+        summarize(path).map(|(t, _)| t)
+    }
+
     #[test]
     fn transcript_is_reduced_to_turns_and_titles_come_from_summary_or_first_prompt() {
         let dir = std::env::temp_dir().join(format!("kognit-cc-{}", std::process::id()));
@@ -295,15 +459,15 @@ mod tests {
         std::fs::write(dir.join("empty.jsonl"), "{\"type\":\"queue-operation\"}\n").unwrap();
 
         assert_eq!(
-            title_of(&dir.join("abc.jsonl")).as_deref(),
+            title(&dir.join("abc.jsonl")).as_deref(),
             Some("Fix the bug please")
         );
         assert_eq!(
-            title_of(&dir.join("def.jsonl")).as_deref(),
+            title(&dir.join("def.jsonl")).as_deref(),
             Some("Rename the widget")
         );
         assert_eq!(
-            title_of(&dir.join("empty.jsonl")),
+            title(&dir.join("empty.jsonl")),
             None,
             "no conversation, not listed"
         );
@@ -324,6 +488,62 @@ mod tests {
             vec![Item::User("Fix the bug please".into())],
             "tool results and meta skipped"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn titles_prefer_claude_codes_own_and_skip_what_the_user_did_not_type() {
+        let dir = std::env::temp_dir().join(format!("kognit-cc-titles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A session Kognit started: its first prompt carries Kognit's note,
+        // then the user's words. Claude Code named it later, and the user
+        // renamed it after that; the newest last-prompt line wins.
+        let note = "[Note from Kognit, the editor you are running in. Read once; the \
+                    user's message follows.]\n\n## What Kognit is\n\nAn editor.\n\n---\n\n\
+                    ## This session\n\n- Workspace: `/tmp/x`\n\n---\nFix the parser";
+        let started_in_kognit = [
+            serde_json::json!({"type":"user","message":{"content":note}}).to_string(),
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"On it."}]}}"#.into(),
+            // Claude Code's own record of that prompt: flattened and cut
+            // short, so only the note survives. Not used.
+            r#"{"type":"last-prompt","lastPrompt":"[Note from Kognit, the editor you are running in.  ## What Kognit is  An…"}"#.into(),
+            r#"{"type":"ai-title","aiTitle":"Parser fix"}"#.into(),
+            r#"{"type":"user","message":{"content":"now add a test"}}"#.into(),
+            r#"{"type":"last-prompt","lastPrompt":"now add a test"}"#.into(),
+            r#"{"type":"custom-title","customTitle":"Parser work"}"#.into(),
+        ];
+        std::fs::write(dir.join("a.jsonl"), started_in_kognit.join("\n")).unwrap();
+        // A compacted session with no title lines: the summary turn and a
+        // slash-command echo are skipped; the first real prompt is the title.
+        let compacted = [
+            r#"{"type":"user","isCompactSummary":true,"message":{"content":"This session is being continued from a previous conversation..."}}"#,
+            r#"{"type":"user","message":{"content":"<command-name>/model</command-name>"}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#,
+            r#"{"type":"user","message":{"content":"Where were we?"}}"#,
+        ];
+        std::fs::write(dir.join("b.jsonl"), compacted.join("\n")).unwrap();
+
+        assert_eq!(
+            summarize(&dir.join("a.jsonl")),
+            Some(("Parser work".into(), "now add a test".into()))
+        );
+        assert_eq!(
+            summarize(&dir.join("b.jsonl")),
+            Some(("Where were we?".into(), "Where were we?".into()))
+        );
+        assert_eq!(typed_text(note).as_deref(), Some("Fix the parser"));
+
+        // Newest first, by file time.
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(dir.join("b.jsonl"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let ids: Vec<String> = list_dir(&dir).into_iter().map(|s| s.id).collect();
+        assert_eq!(ids, ["a", "b"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

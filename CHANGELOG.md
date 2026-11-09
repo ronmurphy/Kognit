@@ -7,9 +7,35 @@ Because a commit's hash is only known after it is made, the newest entry says
 
 To find the commit for a feature by words instead: `git log --oneline --grep="search_files"`.
 
+## 2026-11-08
+
+### History you can tell sessions apart in - commit: pending
+- After the teleport, Brad could not tell which History row was this
+  conversation: three rows shared one title, times were UTC (01:22 for
+  20:22), every session started from Kognit was titled "[Note from
+  Kognit…", the list never refreshed, and clicking a Claude Code row
+  while Copilot was set sent the session to Copilot ("Session … not
+  found"). Then the resume opened a second copy beside the terminal one.
+- Each Claude Code row now shows Claude Code's own title (`/rename`, else
+  its generated one), the time in the local zone ("today 20:22",
+  "yesterday 20:44"), the short id, and the last thing the user typed.
+  Kognit's note and turns the user did not type are skipped. The list is
+  re-read each time the menu opens. The open session is marked "open
+  here"; one written to in the last two minutes that Kognit is not running
+  is marked "⚠ open elsewhere?", with a tooltip about second copies.
+- Picking a Claude Code session while another agent is set switches to
+  Claude Code (installed adapter, else the registry's npx command), says
+  so in the chat and saves it as the agent setting. Other agents' own
+  `session/list` results get their own section, named for the agent.
+- Kognit chats show local times too. New `timefmt.rs`; new dependency
+  `chrono` (clock only). `AcpEvent::Ready` carries the session id and
+  `AcpEvent::Sessions` the agent's name.
+- Files: `crates/kognit-app/src/claude_sessions.rs`, `chat.rs`, `acp.rs`,
+  `connect.rs`, `app.rs`, `timefmt.rs`, `main.rs`, `Cargo.toml`.
+
 ## 2026-11-07
 
-### The review says what you decided - commit: pending
+### The review says what you decided - commit: e66cb02
 - Each change's header now carries its decision in a glyph and a word:
   "● undecided", "✓ keep" / "✓ apply", "✗ revert" / "✗ skip", and a
   decided change dims a little. The finishing button is filled in the

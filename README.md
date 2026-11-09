@@ -44,7 +44,16 @@ layer can be understood on its own.
   one loads it into Claude Code: the transcript replays into the chat and
   the agent continues with its full context, like `claude --resume`. With
   the API backend the transcript is shown and your next message carries a
-  recap, since the API model has different tools.
+  recap, since the API model has different tools. Each row shows Claude
+  Code's own name for the session, when it was last used (in your time
+  zone), its short id and the last thing you said in it, so copies of one
+  conversation can be told apart. A session written to in the last two
+  minutes is marked "open elsewhere?": it is probably running in a
+  terminal, and resuming it here would start a second copy that cannot
+  see the first. If another agent is set (Copilot, say), picking a Claude
+  Code session switches the agent to Claude Code first; Connect an
+  assistant switches back. Other agents that can store sessions get a
+  list of their own above it.
 - Debug logging for whatever you are building: ask Claude to run your
   program with a log name and it saves the complete output, a timestamp on
   every line, under `.kognit/logs/`, even if the program hangs and has to be

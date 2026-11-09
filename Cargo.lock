@@ -2458,6 +2458,7 @@ dependencies = [
  "anyhow",
  "arboard",
  "async-trait",
+ "chrono",
  "dirs",
  "eframe",
  "egui",

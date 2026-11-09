@@ -309,6 +309,13 @@ impl KognitApp {
         if action.open_connect {
             self.connect.show(&self.rt);
         }
+        if let Some(command) = action.acp_command {
+            // The user resumed a Claude Code session while another agent
+            // was set; the chat has already switched, so keep it switched.
+            self.settings.acp_command = command;
+            self.status = "Agent: Claude Code (to resume a Claude Code session)".into();
+            changed = true;
+        }
         if let Some(backend) = action.backend {
             self.settings.backend = backend.as_setting().to_owned();
             if let Err(e) = self.settings.save() {

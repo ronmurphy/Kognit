@@ -122,6 +122,23 @@ fn cache_path() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("kognit").join(CACHE_FILE))
 }
 
+/// The command that starts Claude Code's ACP adapter: the installed one when
+/// it can be found (it is Kognit's default agent), else the registry's npx
+/// command, which downloads it on first use. Used when the user resumes a
+/// Claude Code session while another agent is set.
+pub fn claude_code_command() -> String {
+    const INSTALLED: &str = "claude-agent-acp";
+    if crate::acp::resolve_command(INSTALLED).is_ok() {
+        return INSTALLED.to_owned();
+    }
+    load_offline()
+        .agents
+        .iter()
+        .find(|a| a.id == "claude-acp")
+        .and_then(AgentEntry::npx_command)
+        .unwrap_or_else(|| "npx -y @agentclientprotocol/claude-agent-acp".to_owned())
+}
+
 /// The best list available without the network: the cached fetch if there
 /// is one and it parses, else the compiled-in snapshot.
 fn load_offline() -> Registry {

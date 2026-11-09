@@ -26,6 +26,7 @@ mod tabs;
 mod tasks;
 mod terminal;
 mod theme;
+mod timefmt;
 mod workspace;
 
 use std::path::PathBuf;
