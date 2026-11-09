@@ -172,7 +172,7 @@ One floating box under the title bar: typing filters files in the
 workspace (fuzzy, from `walk_files`, capped at 20k files); a leading `>`
 filters commands (New, Open, Save, Save All, Close, Close Others, Close
 Saved, Next/Previous File, Find, Go to Line, Select All, Toggle Terminal,
-New Chat, Refresh Folder, Settings, Theme, Restart Kognit, Quit). Up/Down/Enter/Esc, click
+New Chat, Remote Control: Turn On/Off (only the one that applies), Refresh Folder, Settings, Theme, Restart Kognit, Quit). Up/Down/Enter/Esc, click
 outside closes. Clicking the window title in the title bar opens it. The
 fuzzy match is a small function here, no crate: characters in order,
 bonus for consecutive matches and word starts, slight preference for

@@ -41,6 +41,8 @@ pub enum CommandId {
     AttachScreenshot,
     AttachImageFile,
     NewChat,
+    RemoteControlOn,
+    RemoteControlOff,
     RefreshFolder,
     Settings,
     ThemeDark,
@@ -80,6 +82,9 @@ pub const COMMANDS: &[(CommandId, &str, &str)] = &[
     (CommandId::NewChat, "New Chat", ""),
     (CommandId::AttachScreenshot, "Chat: Attach Screenshot", ""),
     (CommandId::AttachImageFile, "Chat: Attach Image File…", ""),
+    // Only one of these is listed at a time (see `set_hidden`).
+    (CommandId::RemoteControlOn, "Remote Control: Turn On", ""),
+    (CommandId::RemoteControlOff, "Remote Control: Turn Off", ""),
     (CommandId::RefreshFolder, "Refresh Folder", ""),
     (CommandId::Settings, "Settings", ""),
     (CommandId::ThemeDark, "Theme: Dark", ""),
@@ -122,6 +127,9 @@ pub struct CommandPalette {
     /// the hits so a mode switch mid-frame cannot mix the two.
     hits_are_commands: bool,
     last_query: Option<String>,
+    /// Commands left out of the list for now, such as the "turn on" of
+    /// something already on. Set by the app each frame.
+    hidden: Vec<CommandId>,
 }
 
 /// Files beyond this are not listed; a palette over a huge tree is useless
@@ -148,6 +156,14 @@ impl CommandPalette {
 
     pub fn close(&mut self) {
         self.open = false;
+    }
+
+    /// Leave these commands out of the list (the rest come back).
+    pub fn set_hidden(&mut self, ids: Vec<CommandId>) {
+        if ids != self.hidden {
+            self.hidden = ids;
+            self.last_query = None; // list again
+        }
     }
 
     fn command_mode(&self) -> bool {
@@ -193,9 +209,19 @@ impl CommandPalette {
                 self.files.iter().map(|(_, rel)| rel.as_str()).collect(),
             )
         };
+        // In command mode an index is also one into `COMMANDS`, whose id
+        // says whether it is hidden.
+        let command_mode = self.command_mode();
+        let hidden = |index: usize| {
+            command_mode
+                && COMMANDS
+                    .get(index)
+                    .is_some_and(|(id, _, _)| self.hidden.contains(id))
+        };
         let mut hits: Vec<Hit> = candidates
             .iter()
             .enumerate()
+            .filter(|(index, _)| !hidden(*index))
             .filter_map(|(index, c)| fuzzy_score(&needle, c).map(|score| Hit { index, score }))
             .collect();
         // Best first; ties keep the (alphabetical) listing order.
@@ -451,6 +477,13 @@ mod tests {
         p.query = ">save al".into();
         p.recompute_hits();
         assert_eq!(COMMANDS[p.hits[0].index].0, CommandId::SaveAll);
+        // A hidden command is not offered; the other of the pair is.
+        p.set_hidden(vec![CommandId::RemoteControlOn]);
+        p.query = ">remote control".to_owned();
+        p.recompute_hits();
+        let ids: Vec<CommandId> = p.hits.iter().map(|h| COMMANDS[h.index].0).collect();
+        assert!(ids.contains(&CommandId::RemoteControlOff), "{ids:?}");
+        assert!(!ids.contains(&CommandId::RemoteControlOn), "{ids:?}");
         assert!(p.command_mode());
         assert!(p.hits_are_commands);
         // Back to files: the hits say which table they belong to.

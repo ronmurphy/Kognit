@@ -775,6 +775,18 @@ session/load, the connection waits (five seconds at most) for the agent's
 On the connection's thread, so it works while the window is paused; before
 `Ready`, so the chat's queued prompt waits for it.
 
+**Remote Control's state** (`chat.rs`, `phone.rs`). The chat reads the
+agent's answers to `/remote-control` (after Kognit's own at start, and
+after any the user sends, typed or from the palette): "Remote Control is
+active … <link>" sets `remote_control_link`, "Remote Control is off"
+clears it, as does the agent stopping. The status bar shows a phone while
+it is set; its window draws the link as a QR code (`qrcode` works out the
+squares, egui's painter fills them, dark on white whatever the theme).
+The palette lists both switches and the app hides the one that does not
+apply (`CommandPalette::set_hidden`). Turning it on with no agent running
+just starts one, which sends the command itself; at launch with nothing to
+reopen, the app does that too when the setting is on.
+
 **Keeping the computer awake** (`keep_awake.rs`). logind holds off sleep
 for as long as a program keeps a lock open. Kognit runs `systemd-inhibit
 --what=sleep --mode=block cat` with `cat` reading a pipe Kognit holds:

@@ -25,6 +25,7 @@ mod mcp;
 mod mcp_pane;
 mod memory;
 mod palette;
+mod phone;
 mod restart;
 mod review;
 mod screenshot;

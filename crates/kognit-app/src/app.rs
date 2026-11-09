@@ -130,6 +130,8 @@ pub struct KognitApp {
     /// Holds off sleep while the "keep the computer awake" setting is on
     /// (dropping it lets go).
     sleep_block: Option<crate::keep_awake::SleepBlock>,
+    /// The Remote Control window (link and QR code) is open.
+    show_phone: bool,
 }
 
 impl KognitApp {
@@ -199,6 +201,7 @@ impl KognitApp {
             inspection_active: egui_inspection::bind_addr_from_env().is_some(),
             status: String::new(),
             sleep_block: None,
+            show_phone: false,
         };
         if app.settings.inspection && !app.inspection_active {
             app.start_inspection(&cc.egui_ctx);
@@ -226,7 +229,14 @@ impl KognitApp {
                     if ws.is_dir() {
                         app.open_folder(ws);
                         app.restore_tabs();
-                        app.reopen_last_chat(&cc.egui_ctx);
+                        if !app.reopen_last_chat(&cc.egui_ctx) && app.settings.remote_control {
+                            // Nothing to reopen, but the user wants to be
+                            // reachable from the phone: start the agent now,
+                            // and it turns Remote Control on.
+                            app.sync_chat_settings();
+                            let agent = app.agent_context();
+                            app.chat.start_agent(&cc.egui_ctx, &agent);
+                        }
                     }
                 }
             }
@@ -255,12 +265,13 @@ impl KognitApp {
     /// while the screen is locked (from the phone, with `restart_kognit`):
     /// the agent starts, loads the session and turns Remote Control on, all
     /// without the window.
-    fn reopen_last_chat(&mut self, ctx: &egui::Context) {
+    /// Returns whether there was a chat to reopen.
+    fn reopen_last_chat(&mut self, ctx: &egui::Context) -> bool {
         let Some(last) = self.settings.last_chat.clone() else {
-            return;
+            return false;
         };
         if self.files.root() != Some(last.workspace.as_path()) {
-            return;
+            return false;
         }
         self.sync_chat_settings();
         let agent = self.agent_context();
@@ -268,6 +279,62 @@ impl KognitApp {
         // Kognit's tools get the editor's state now rather than at the first
         // turn, which might come from the phone before the window has drawn.
         self.chat.set_tool_context(ctx, &agent);
+        true
+    }
+
+    /// Turn Remote Control on or off (the palette's commands, the phone
+    /// window's button). A reason it cannot goes to the status bar.
+    fn switch_remote_control(&mut self, ctx: &egui::Context, on: bool) {
+        let name = self.settings.remote_control_name(self.files.root());
+        let agent = self.agent_context();
+        if let Err(e) = self.chat.switch_remote_control(ctx, &agent, on, &name) {
+            self.status = e;
+        }
+    }
+
+    /// The Remote Control window, opened from the status bar's phone: the
+    /// link, a QR code to scan with the phone, and a way to turn it off.
+    fn phone_window(&mut self, ctx: &egui::Context) {
+        if !self.show_phone {
+            return;
+        }
+        let Some(link) = self.chat.remote_control_link().map(str::to_owned) else {
+            self.show_phone = false; // it went off meanwhile
+            return;
+        };
+        let mut open = true;
+        let mut turn_off = false;
+        egui::Window::new("Remote Control")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            // Just above the status bar's right end, where the phone is.
+            .anchor(egui::Align2::RIGHT_BOTTOM, [-12.0, -36.0])
+            .show(ctx, |ui| {
+                ui.label("Continue this conversation in the Claude app on your phone, or at claude.ai/code.");
+                if link.is_empty() {
+                    ui.weak("The agent gave no link: look for the session by its name in the Claude app.");
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.hyperlink(&link);
+                        if ui.button("Copy").clicked() {
+                            ui.ctx().copy_text(link.clone());
+                        }
+                    });
+                    ui.add_space(6.0);
+                    crate::phone::qr_code(ui, &link, 4.0);
+                    ui.weak("Scan it with the phone's camera.");
+                }
+                ui.add_space(6.0);
+                if ui.button("Turn off").clicked() {
+                    turn_off = true;
+                }
+            });
+        if turn_off {
+            self.switch_remote_control(ctx, false);
+            open = false;
+        }
+        self.show_phone = open;
     }
 
     /// Keep the settings' note of the open chat current (each frame), so
@@ -1603,6 +1670,23 @@ impl KognitApp {
                                 "The inspector port is open (Settings ▸ Inspection)",
                             );
                         }
+                        if self.chat.remote_control_link().is_some() {
+                            let phone = egui::RichText::new(format!(
+                                "{} Remote Control",
+                                crate::chat::PHONE
+                            ))
+                            .color(p.accent);
+                            if ui
+                                .add(egui::Label::new(phone).sense(egui::Sense::click()))
+                                .on_hover_text(
+                                    "Remote Control is on: click for the link, and a QR code \
+                                     to scan with your phone",
+                                )
+                                .clicked()
+                            {
+                                self.show_phone = !self.show_phone;
+                            }
+                        }
                         if let Some(name) = self.chat.acp_agent_name() {
                             ui.weak(format!("agent: {name}"));
                             // Right to left: this lands left of the agent.
@@ -2842,6 +2926,8 @@ impl KognitApp {
             C::LayoutCodeFirst => self.apply_preset(crate::layout::Preset::CodeFirst),
             C::LayoutAgentFirst => self.apply_preset(crate::layout::Preset::AgentFirst),
             C::NewChat => self.chat.clear(),
+            C::RemoteControlOn => self.switch_remote_control(ctx, true),
+            C::RemoteControlOff => self.switch_remote_control(ctx, false),
             C::AttachScreenshot => self.chat.request_screenshot(ctx),
             C::AttachImageFile => self.chat.pick_image_file(ctx),
             C::RefreshFolder => self.files.refresh(),
@@ -3247,6 +3333,14 @@ impl eframe::App for KognitApp {
             }
         }
         self.unsaved_changes_dialog(ctx);
+        self.phone_window(ctx);
+        // The palette offers whichever Remote Control switch applies.
+        self.palette
+            .set_hidden(vec![if self.chat.remote_control_link().is_some() {
+                crate::palette::CommandId::RemoteControlOn
+            } else {
+                crate::palette::CommandId::RemoteControlOff
+            }]);
         {
             let p = crate::theme::palette(ctx);
             let root = self.files.root().map(PathBuf::from);

@@ -22,7 +22,8 @@ Right after session/new and session/load it lists its slash commands
 (available_commands_update), remote-control among them, as Claude Code's
 adapter does when signed in with a claude.ai account; --no-commands leaves
 the list out. A prompt of `/remote-control <name>` (what Kognit sends by
-itself when the setting is on) answers like Claude Code's adapter does. A
+itself when the setting is on) or `/remote-control off` answers like Claude
+Code's adapter does. A
 bare `/remote-control` answers too, then plays a message typed on the
 user's phone: a turn Kognit did not start, with a permission request that
 is answered on the phone (and withdrawn from Kognit with $/cancel_request),
@@ -164,6 +165,10 @@ def handle_remote_control(req_id, sid, command):
     user_message_chunk starts it, a permission request is answered on the
     phone (withdrawn from Kognit with $/cancel_request), and a usage_update
     with the cost ends it (one without, sent midway, does not)."""
+    if command.strip() == "/remote-control off":
+        chunk(sid, "Remote Control is off. Run /remote-control to reconnect.")
+        respond(req_id, {"stopReason": "end_turn"})
+        return
     chunk(sid, "Remote Control is active. Continue this session from claude.ai/code "
                "or the Claude mobile app:\n\nhttps://claude.ai/code/session_fake")
     respond(req_id, {"stopReason": "end_turn"})

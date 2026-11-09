@@ -9,7 +9,29 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### Usage meter, and a phone-turn fix - commit: pending
+### Remote Control: phone in the status bar, QR code, palette switch - commit: pending
+- The rest of the design agreed with Brad. While Remote Control is on,
+  the status bar shows a phone and "Remote Control"; clicking it opens a
+  window with the link, Copy, a QR code for the phone's camera, and Turn
+  off. The palette offers "Remote Control: Turn On" or "…: Turn Off",
+  whichever applies (`CommandPalette::set_hidden` hides the other).
+- The chat knows the state from the agent's answers to `/remote-control`
+  (Kognit's own at start, or one the user sends): "is active … <link>"
+  or "is off".
+- With the setting on, Kognit starts the agent at launch even when there
+  is no chat to reopen, so a restart from an empty chat comes back
+  reachable from the phone too.
+- New `phone.rs` draws the QR code with egui's painter; new dependency
+  `qrcode` (pure Rust, no image features).
+- Tested: unit tests for reading the answers and the palette's hiding;
+  live in the gamescope copy: the window's QR code decodes to the link
+  (`zbarimg`), Turn Off from the palette turns it off and swaps the
+  palette's offer, Turn On brings it back, and a launch with no chat to
+  reopen starts the agent with Remote Control on.
+- Files: `phone.rs` (new), `chat.rs`, `app.rs`, `palette.rs`, `main.rs`,
+  `Cargo.toml`, `tools/fake-acp-agent.py`, docs.
+
+### Usage meter, and a phone-turn fix - commit: e995678
 - The status bar shows how full the agent's context window is ("context
   62%", amber from 80%), and a claude.ai plan limit once it is close
   ("5-hour limit 91%"). The tooltip has the token counts, the session's

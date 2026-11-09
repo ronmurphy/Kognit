@@ -181,17 +181,14 @@ the same rules:
     reopening the last chat at start, `restart_kognit` and Settings ▸ Sleep,
     a restart asked for from the phone comes back connected. Still to do
     from the design agreed with Brad (2026-11-08):
-    - A palette command worded by the state: "Remote Control: turn on" or
-      "…: turn off". The state comes from the agent's reply ("Remote
-      Control is active…", "Remote Control is off").
-    - A phone icon in the status bar while it is on. Clicking it shows the
-      link and a QR code to scan.
+    - ~~A palette command worded by the state~~ and ~~a phone in the
+      status bar with the link and a QR code~~, done 2026-11-09.
     - Test `restart_kognit` with the laptop really locked (the path that
       starts the new Kognit from the tools' thread). Tried so far only in
       a headless gamescope copy, whose window always draws.
-    - A Kognit whose chat was empty starts no agent, so after a restart
-      from an empty chat Remote Control is not back. Start the agent at
-      launch when the setting is on?
+    - ~~Start the agent at launch when the setting is on and there is no
+      chat to reopen~~, done 2026-11-09. New chat still waits for the first
+      message before it starts an agent (and Remote Control).
   - Answer Kognit's own cards from the phone too. They could go through
     Claude Code's permission prompt, which reaches the phone, instead of
     Kognit's card. Then `run_command` keeps its Tasks row and log while the

@@ -352,6 +352,9 @@ pub struct ChatPanel {
     /// The agent's latest usage report for this session (context, cost),
     /// for the status bar. Cleared with the session.
     acp_usage: Option<crate::usage::Usage>,
+    /// Remote Control's link while it is on for the running agent, as read
+    /// from the agent's answers to `/remote-control`. `None` while off.
+    remote_control_link: Option<String>,
     /// The newest report of each plan limit (claude.ai subscriptions).
     /// They belong to the account, so they outlive the session.
     plan_limits: Vec<crate::usage::PlanLimit>,
@@ -455,6 +458,7 @@ impl ChatPanel {
             acp_last_shown: String::new(),
             remote_control: None,
             acp_usage: None,
+            remote_control_link: None,
             plan_limits: Vec::new(),
             tool_started: HashMap::new(),
             linkified: HashMap::new(),
@@ -581,6 +585,73 @@ impl ChatPanel {
         }
     }
 
+    /// Remote Control's link while it is on, for the status bar's phone.
+    pub fn remote_control_link(&self) -> Option<&str> {
+        self.remote_control_link.as_deref()
+    }
+
+    /// Turn Claude Code's Remote Control on (under `name`) or off, as if the
+    /// user had typed the command, so the answer shows in the chat. When no
+    /// agent runs and the setting is on, starting one is enough: it sends
+    /// the command itself. An error says why nothing was sent.
+    pub fn switch_remote_control(
+        &mut self,
+        ctx: &egui::Context,
+        agent: &AgentContext,
+        on: bool,
+        name: &str,
+    ) -> Result<(), String> {
+        if self.backend != Backend::Acp {
+            return Err("Remote Control needs Claude Code as the agent (Settings ▸ \
+                        Backend ▸ ACP agent)."
+                .into());
+        }
+        if self.busy {
+            return Err("Remote Control can be switched when the current turn ends.".into());
+        }
+        if on && self.acp.is_none() && self.remote_control.is_some() {
+            // A new session; the guide goes with the user's first prompt.
+            self.acp_needs_preamble = true;
+            self.ensure_acp_started(agent);
+            self.set_tool_context(ctx, agent);
+            return Ok(());
+        }
+        let command = if on {
+            format!("/remote-control {name}")
+        } else {
+            "/remote-control off".to_owned()
+        };
+        self.submit_acp(ctx, agent, command.clone(), command);
+        Ok(())
+    }
+
+    /// Start the agent without a prompt (at launch, with the Remote Control
+    /// setting on and no chat to reopen), so it can turn Remote Control on
+    /// and the user can reach it from their phone.
+    pub fn start_agent(&mut self, ctx: &egui::Context, agent: &AgentContext) {
+        if self.backend != Backend::Acp || self.acp.is_some() {
+            return;
+        }
+        self.acp_needs_preamble = true;
+        if self.ensure_acp_started(agent) {
+            self.set_tool_context(ctx, agent);
+        }
+    }
+
+    /// Read the agent's answer to `/remote-control` (the last reply in the
+    /// transcript): whether Remote Control is on now, and its link.
+    fn note_remote_control_answer(&mut self) {
+        let answer = self.entries.iter().rev().find_map(|e| match e {
+            Entry::Assistant { text, .. } => Some(text.as_str()),
+            _ => None,
+        });
+        match answer.and_then(read_remote_control_answer) {
+            Some(RemoteControl::On(link)) => self.remote_control_link = Some(link),
+            Some(RemoteControl::Off) => self.remote_control_link = None,
+            None => {}
+        }
+    }
+
     /// The running agent's latest usage report, and the plan limits seen.
     pub fn usage(&self) -> (Option<&crate::usage::Usage>, &[crate::usage::PlanLimit]) {
         (self.acp_usage.as_ref(), &self.plan_limits)
@@ -602,6 +673,7 @@ impl ChatPanel {
         self.acp_ready = false;
         self.acp_session_id = None;
         self.acp_usage = None;
+        self.remote_control_link = None;
         self.acp_modes.clear();
         self.acp_configs.clear();
         self.acp_mode = None;
@@ -921,6 +993,11 @@ impl ChatPanel {
                 | AcpEvent::AgentCommand { .. }) => actions.acp_terminal.push(ev),
                 AcpEvent::PromptDone { stop_reason } => {
                     self.flush_streaming();
+                    // The user sent `/remote-control` themselves (or from
+                    // the palette): the answer says whether it is on now.
+                    if self.acp_last_shown.starts_with("/remote-control") {
+                        self.note_remote_control_answer();
+                    }
                     if stop_reason != "endturn" {
                         self.entries
                             .push(Entry::Info(format!("Turn ended: {stop_reason}.")));
@@ -947,6 +1024,9 @@ impl ChatPanel {
                 AcpEvent::RemoteControlDone(result) => {
                     // The answer, with the link for the phone.
                     self.flush_streaming();
+                    if result.is_ok() {
+                        self.note_remote_control_answer();
+                    }
                     if let Err(e) = result {
                         self.entries.push(Entry::Error(format!(
                             "Remote Control was not turned on: {e}"
@@ -1412,6 +1492,7 @@ impl ChatPanel {
         self.chat_created = None;
         self.chat_acp_session = None;
         self.acp_usage = None;
+        self.remote_control_link = None;
         if self.acp.is_some() {
             // A new chat means a fresh agent session too.
             self.acp = None;
@@ -3501,7 +3582,34 @@ fn pretty_tool_name(title: &str) -> String {
 /// Marks a message the user typed on their phone (Remote Control). Font
 /// Awesome's "mobile" icon from the embedded Nerd Font; the 📱 emoji is in
 /// none of Kognit's fonts and would show as a box.
-const PHONE: &str = "\u{f10b}";
+pub const PHONE: &str = "\u{f10b}";
+
+/// What an answer to `/remote-control` says.
+#[derive(Debug, PartialEq)]
+enum RemoteControl {
+    /// On, with the link to open on the phone (empty if none was given).
+    On(String),
+    Off,
+}
+
+/// Read Claude Code's answer to `/remote-control`: "Remote Control is
+/// active. Continue this session from ...:\n\n<link>\n\n..." or "Remote
+/// Control is off. ...". `None` for any other text (an error, say).
+fn read_remote_control_answer(text: &str) -> Option<RemoteControl> {
+    if text.contains("Remote Control is active") {
+        let link = text
+            .split_whitespace()
+            .find(|w| w.starts_with("https://"))
+            // A sentence's full stop or a bracket is not part of the link.
+            .map(|w| w.trim_end_matches(['.', ',', ')']).to_owned())
+            .unwrap_or_default();
+        Some(RemoteControl::On(link))
+    } else if text.contains("Remote Control is off") {
+        Some(RemoteControl::Off)
+    } else {
+        None
+    }
+}
 
 /// A message that is one slash command for the agent, like `/remote-control`
 /// or `/compact 20`: a single line whose first word is `/` and a name.
@@ -4098,6 +4206,23 @@ mod tests {
     }
 
     #[test]
+    fn remote_control_answers_are_read() {
+        assert_eq!(
+            read_remote_control_answer(
+                "Remote Control is active. Continue this session from claude.ai/code or the \
+                 Claude mobile app:\n\nhttps://claude.ai/code/session_x\n\nRun \
+                 /remote-control off to disconnect."
+            ),
+            Some(RemoteControl::On("https://claude.ai/code/session_x".into()))
+        );
+        assert_eq!(
+            read_remote_control_answer("Remote Control is off. Run /remote-control to reconnect."),
+            Some(RemoteControl::Off)
+        );
+        assert_eq!(read_remote_control_answer("Something else."), None);
+    }
+
+    #[test]
     fn remote_control_turned_on_at_start_shows_after_the_replay() {
         // What a reopened chat gets with the setting on: the replay, then
         // the command Kognit sent and the agent's answer, then `Ready`.
@@ -4143,6 +4268,10 @@ mod tests {
         assert!(!panel.is_busy() && !panel.in_phone_turn());
         assert!(!actions.acp_turn_started && !actions.acp_turn_done);
         assert_eq!(panel.open_chat(), (None, Some("s1".into())));
+        assert_eq!(
+            panel.remote_control_link(),
+            Some("https://claude.ai/code/x")
+        );
     }
 
     #[test]
