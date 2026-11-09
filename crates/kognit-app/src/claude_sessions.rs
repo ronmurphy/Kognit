@@ -284,19 +284,27 @@ fn read_tail(path: &Path) -> Tail {
 /// this every such session would be titled "[Note from Kognit…".
 const KOGNIT_NOTE: &str = "[Note from Kognit";
 
+/// `text` with Kognit's note taken off the front, if it starts with one
+/// (a replayed first prompt does). Empty if there is nothing after it.
+pub fn without_kognit_note(text: &str) -> &str {
+    let trimmed = text.trim_start();
+    if !trimmed.starts_with(KOGNIT_NOTE) {
+        return text;
+    }
+    // The note ends with a `---` line after its "This session" section
+    // (older notes have no such section; then the first `---` line).
+    let from = trimmed.find("## This session").unwrap_or(0);
+    match trimmed[from..].find("\n---\n") {
+        Some(end) => &trimmed[from + end + "\n---\n".len()..],
+        None => "",
+    }
+}
+
 /// What the user actually typed in a prompt: Kognit's note taken off, and
 /// `None` for user turns the user did not write (slash-command echoes,
 /// background-task notices, the summary that starts a compacted session).
-fn typed_text(text: &str) -> Option<String> {
-    let mut text = text.trim_start();
-    if text.starts_with(KOGNIT_NOTE) {
-        // The note ends with a `---` line after its "This session" section
-        // (older notes have no such section; then the first `---` line).
-        let from = text.find("## This session").unwrap_or(0);
-        let end = text[from..].find("\n---\n")?;
-        text = &text[from + end + "\n---\n".len()..];
-    }
-    let text = text.trim();
+pub fn typed_text(text: &str) -> Option<String> {
+    let text = without_kognit_note(text).trim();
     const NOT_TYPED: [&str; 7] = [
         "<command-",
         "<local-command-",

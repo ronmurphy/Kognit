@@ -41,16 +41,70 @@ pub struct SavedChat {
     /// The API conversation. Empty for ACP chats.
     #[serde(default)]
     pub history: Vec<Message>,
+    /// The ACP agent session this chat ran in, if any (for Claude Code, the
+    /// id of its session in `~/.claude`). Lets History show which Claude
+    /// Code row is the same conversation. Absent in older chats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_session: Option<String>,
 }
 
-/// Just enough of a saved chat to list it.
-#[derive(Debug, Clone, Deserialize)]
+/// What the History menu shows for a saved chat.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatMeta {
     pub id: String,
     pub title: String,
     pub updated: String,
-    #[serde(default)]
-    pub backend: String,
+    /// Who it was with: "Claude API", "Claude Code", "Copilot"...
+    pub via: String,
+    /// How many messages the user sent.
+    pub messages: usize,
+    /// The last thing the user said, shortened like the title.
+    pub last_prompt: String,
+    pub acp_session: Option<String>,
+}
+
+impl ChatMeta {
+    /// Worked out from the whole chat, so chats saved by older Kognits get
+    /// the same details as new ones.
+    fn of(chat: &SavedChat) -> Self {
+        // What the user typed. A resumed Claude Code session replays turns
+        // the user did not type (Kognit's note, a compaction summary);
+        // those are skipped, as in Claude Code's own list.
+        let prompts: Vec<String> = chat
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::User(t) => crate::claude_sessions::typed_text(t),
+                _ => None,
+            })
+            .collect();
+        // The newest reply that recorded its speaker (older chats did not).
+        let speaker = chat.entries.iter().rev().find_map(|e| match e {
+            Entry::Assistant { speaker, .. } if !speaker.is_empty() => Some(speaker.as_str()),
+            _ => None,
+        });
+        let via = match (chat.backend.as_str(), speaker) {
+            ("api", _) => "Claude API".to_owned(),
+            // Kognit names Claude Code's replies "Claude".
+            (_, Some("Claude")) => "Claude Code".to_owned(),
+            (_, Some(name)) => name.to_owned(),
+            (_, None) => "ACP agent".to_owned(),
+        };
+        ChatMeta {
+            id: chat.id.clone(),
+            // Worked out again rather than trusting the saved title, which
+            // older Kognits took from the first user turn of any kind.
+            title: prompts
+                .first()
+                .map(|t| title_from(t))
+                .unwrap_or_else(|| chat.title.clone()),
+            updated: chat.updated.clone(),
+            via,
+            messages: prompts.len(),
+            last_prompt: prompts.last().map(|t| title_from(t)).unwrap_or_default(),
+            acp_session: chat.acp_session.clone(),
+        }
+    }
 }
 
 /// The folder chats are saved in for this workspace (or the global fallback
@@ -109,15 +163,44 @@ pub fn save(dir: &Path, chat: &SavedChat) -> Result<(), String> {
 
 pub fn load(dir: &Path, id: &str) -> Result<SavedChat, String> {
     let text = std::fs::read_to_string(path_of(dir, id)).map_err(|e| e.to_string())?;
-    serde_json::from_str(&text).map_err(|e| format!("{id}.json is not a saved chat: {e}"))
+    let mut chat: SavedChat =
+        serde_json::from_str(&text).map_err(|e| format!("{id}.json is not a saved chat: {e}"))?;
+    fill_speakers(&mut chat);
+    Ok(chat)
+}
+
+/// Name the speaker of replies saved before replies recorded one. The
+/// transcript says which agent was connected ("Connected to Copilot.");
+/// replies after that line were that agent's. API chats are Claude's.
+fn fill_speakers(chat: &mut SavedChat) {
+    let mut current = if chat.backend == "api" {
+        "Claude".to_owned()
+    } else {
+        String::new()
+    };
+    for entry in &mut chat.entries {
+        match entry {
+            Entry::Info(text) => {
+                // `chat.rs` writes "Connected to {agent}. Offered: ...".
+                if let Some(rest) = text.strip_prefix("Connected to ") {
+                    let agent = rest.split(". ").next().unwrap_or(rest);
+                    current = crate::chat::speaker_name(agent);
+                }
+            }
+            Entry::Assistant { speaker, .. } if speaker.is_empty() => {
+                speaker.clone_from(&current);
+            }
+            _ => {}
+        }
+    }
 }
 
 pub fn delete(dir: &Path, id: &str) -> Result<(), String> {
     std::fs::remove_file(path_of(dir, id)).map_err(|e| e.to_string())
 }
 
-/// Every saved chat in `dir`, newest first. Files that do not parse are
-/// skipped rather than failing the whole list.
+/// Every saved chat in `dir`, most recently used first. Files that do not
+/// parse are skipped rather than failing the whole list.
 pub fn list(dir: &Path) -> Vec<ChatMeta> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -127,13 +210,15 @@ pub fn list(dir: &Path) -> Vec<ChatMeta> {
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
         .filter_map(|e| {
             let text = std::fs::read_to_string(e.path()).ok()?;
-            // serde ignores the fields `ChatMeta` does not declare, so this
-            // parses the whole file but only keeps the header.
-            serde_json::from_str::<ChatMeta>(&text).ok()
+            // The whole chat is parsed for its details, then dropped.
+            let mut chat = serde_json::from_str::<SavedChat>(&text).ok()?;
+            fill_speakers(&mut chat);
+            Some(ChatMeta::of(&chat))
         })
         .collect();
-    // Ids start with the time, so this is newest first.
-    out.sort_by(|a, b| b.id.cmp(&a.id));
+    // `updated` is `YYYY-MM-DD HH:MM`, which sorts as text; ids start with
+    // the creation time and break ties.
+    out.sort_by(|a, b| b.updated.cmp(&a.updated).then(b.id.cmp(&a.id)));
     out
 }
 
@@ -161,11 +246,13 @@ mod tests {
                 },
             ],
             history: vec![Message::user_text("hello")],
+            acp_session: None,
         };
         save(&dir, &chat).unwrap();
         let later = SavedChat {
             id: "20260102-120000-1".into(),
             title: "second".into(),
+            entries: vec![Entry::User("second".into())],
             ..chat.clone()
         };
         save(&dir, &later).unwrap();
@@ -175,6 +262,9 @@ mod tests {
         let listed = list(&dir);
         assert_eq!(listed.len(), 2);
         assert_eq!(listed[0].title, "second", "newest first");
+        assert_eq!(listed[1].via, "Claude API");
+        assert_eq!(listed[1].messages, 1);
+        assert_eq!(listed[1].last_prompt, "hello");
         let back = load(&dir, &chat.id).unwrap();
         assert_eq!(back.entries, chat.entries);
         assert_eq!(back.history, chat.history);
@@ -208,5 +298,76 @@ mod tests {
                 speaker: String::new(),
             }
         );
+    }
+
+    #[test]
+    fn list_details_name_the_agent_and_the_last_prompt() {
+        let reply = |speaker: &str| Entry::Assistant {
+            text: "ok".into(),
+            thinking: String::new(),
+            speaker: speaker.into(),
+        };
+        let chat = SavedChat {
+            id: "1".into(),
+            title: "Fix the parser".into(),
+            created: "2026-11-08 20:00".into(),
+            updated: "2026-11-08 20:30".into(),
+            backend: "acp".into(),
+            model: String::new(),
+            entries: vec![
+                Entry::User("Fix the parser".into()),
+                reply("Claude"),
+                Entry::User("now add a test\nwith details".into()),
+                reply("Claude"),
+            ],
+            history: vec![],
+            acp_session: Some("2c51a067-f155".into()),
+        };
+        let meta = ChatMeta::of(&chat);
+        assert_eq!(meta.via, "Claude Code");
+        assert_eq!(meta.messages, 2);
+        assert_eq!(meta.last_prompt, "now add a test");
+        assert_eq!(meta.acp_session.as_deref(), Some("2c51a067-f155"));
+
+        // Another agent by name; an old chat with no speakers says ACP agent.
+        let copilot = SavedChat {
+            entries: vec![Entry::User("hi".into()), reply("Copilot")],
+            ..chat.clone()
+        };
+        assert_eq!(ChatMeta::of(&copilot).via, "Copilot");
+        let old = SavedChat {
+            entries: vec![Entry::User("hi".into()), reply("")],
+            ..chat
+        };
+        assert_eq!(ChatMeta::of(&old).via, "ACP agent");
+        // ...unless its transcript says who was connected.
+        let mut connected = SavedChat {
+            entries: vec![
+                Entry::User("hi".into()),
+                Entry::Info("Connected to Copilot. Offered: file access.".into()),
+                reply(""),
+            ],
+            ..old.clone()
+        };
+        fill_speakers(&mut connected);
+        assert_eq!(ChatMeta::of(&connected).via, "Copilot");
+        assert!(
+            matches!(&connected.entries[2], Entry::Assistant { speaker, .. } if speaker == "Copilot")
+        );
+
+        // A resumed session's replay starts with turns the user did not
+        // type; the title and count skip them.
+        let resumed = SavedChat {
+            title: "This session is being continued from a previous…".into(),
+            entries: vec![
+                Entry::User("This session is being continued from a previous conversation".into()),
+                Entry::User("<command-name>/model</command-name>".into()),
+                Entry::User("Where were we?".into()),
+            ],
+            ..old
+        };
+        let meta = ChatMeta::of(&resumed);
+        assert_eq!(meta.title, "Where were we?");
+        assert_eq!(meta.messages, 1);
     }
 }

@@ -54,6 +54,15 @@ layer can be understood on its own.
   Code session switches the agent to Claude Code first; Connect an
   assistant switches back. Other agents that can store sessions get a
   list of their own above it.
+- Bookmark the conversations worth going back to. Every History row has a
+  ☆; a starred row moves to **★ Bookmarked** at the top of the menu, for
+  Claude Code sessions and Kognit chats alike. Bookmarks are kept per
+  folder in `.kognit/bookmarks.json`. Kognit chat rows show who the chat
+  was with, how many messages, and the last thing you said; a chat that
+  ran in a Claude Code session shows that session's short id, and its
+  tooltip says that the Claude Code row with that id resumes it with the
+  agent's full memory (the Kognit row reloads the transcript and gives a
+  fresh agent a recap).
 - Debug logging for whatever you are building: ask Claude to run your
   program with a log name and it saves the complete output, a timestamp on
   every line, under `.kognit/logs/`, even if the program hangs and has to be

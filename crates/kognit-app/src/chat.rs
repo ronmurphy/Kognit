@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::bookmarks::{self, Kind as BookmarkKind};
 use crate::chats::{self, ChatMeta, SavedChat};
 
 use crate::doc_tools::{CaretInfo, DocKey, FileChange, FsEvent, WorkspaceTools};
@@ -89,6 +90,18 @@ pub struct HeaderAction {
     /// Resuming a Claude Code session switched the agent to Claude Code;
     /// the app saves this as the agent command.
     pub acp_command: Option<String>,
+}
+
+/// What was clicked in the History menu, acted on once the menu is drawn.
+enum HistoryPick {
+    /// Resume an agent session (Claude Code's, or the running agent's own).
+    Resume(String, ResumeFrom),
+    /// Load a saved Kognit chat.
+    Load(String),
+    /// Delete a saved Kognit chat.
+    Delete(String),
+    /// Add or remove a bookmark.
+    Star(BookmarkKind, String),
 }
 
 /// Which History list a pick came from, which decides the agent that
@@ -336,6 +349,12 @@ pub struct ChatPanel {
     model_label: String,
     /// Cached listing for the History menu, refreshed when it opens.
     saved_chats: Vec<ChatMeta>,
+    /// Bookmarked sessions and chats for this folder, read when History
+    /// opens and written on each change.
+    bookmarks: crate::bookmarks::Bookmarks,
+    /// The agent session this chat runs in, kept with the chat when it is
+    /// saved (unlike `acp_session_id`, it outlives the agent process).
+    chat_acp_session: Option<String>,
     history_menu_open: bool,
 }
 
@@ -401,6 +420,8 @@ impl ChatPanel {
             chat_created: None,
             model_label: String::new(),
             saved_chats: Vec::new(),
+            bookmarks: Default::default(),
+            chat_acp_session: None,
             history_menu_open: false,
         }
     }
@@ -426,19 +447,7 @@ impl ChatPanel {
     /// Agents often report a package-like name; keep the readable part.
     pub fn speaker(&self) -> String {
         match &self.acp_agent_name {
-            // Claude Code's adapter calls itself "claude-agent-acp"; it is Claude.
-            Some(name) if self.backend == Backend::Acp && acp::is_claude_code(name) => {
-                "Claude".into()
-            }
-            Some(name) if self.backend == Backend::Acp => {
-                let short = name.rsplit('/').next().unwrap_or(name);
-                let short = short.strip_suffix("-acp").unwrap_or(short);
-                let mut chars = short.chars();
-                match chars.next() {
-                    Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
-                    None => "Agent".into(),
-                }
-            }
+            Some(name) if self.backend == Backend::Acp => speaker_name(name),
             _ => "Claude".into(),
         }
     }
@@ -518,6 +527,7 @@ impl ChatPanel {
                     if !self.own_sessions.contains(&session) {
                         self.own_sessions.push(session.clone());
                     }
+                    self.chat_acp_session = Some(session.clone());
                     self.acp_session_id = Some(session);
                     self.entries.push(Entry::Info(format!(
                         "Connected to {agent}. Offered: file access, terminal, command \
@@ -557,10 +567,13 @@ impl ChatPanel {
                     self.acp_configs = list;
                 }
                 AcpEvent::UserText(t) => {
-                    // A replayed turn from a loaded session.
+                    // A replayed turn from a loaded session. A session Kognit
+                    // started has Kognit's note at the front of its first
+                    // prompt; show only what the user typed.
                     self.flush_streaming();
-                    if !t.trim().is_empty() {
-                        self.entries.push(Entry::User(t));
+                    let t = crate::claude_sessions::without_kognit_note(&t).trim();
+                    if !t.is_empty() {
+                        self.entries.push(Entry::User(t.to_owned()));
                     }
                 }
                 AcpEvent::ModeChanged(id) => {
@@ -1055,6 +1068,7 @@ impl ChatPanel {
         self.autosave();
         self.chat_id = None;
         self.chat_created = None;
+        self.chat_acp_session = None;
         if self.acp.is_some() {
             // A new chat means a fresh agent session too.
             self.acp = None;
@@ -1244,9 +1258,19 @@ impl ChatPanel {
         let now = crate::workspace::now_utc();
         let id = self.chat_id.get_or_insert_with(chats::new_id).clone();
         let created = self.chat_created.get_or_insert_with(|| now.clone()).clone();
+        // The title is the first thing the user typed, skipping replayed
+        // turns they did not type (a compaction summary).
+        let title = self
+            .entries
+            .iter()
+            .find_map(|e| match e {
+                Entry::User(t) => crate::claude_sessions::typed_text(t),
+                _ => None,
+            })
+            .unwrap_or_else(|| first.to_owned());
         let chat = SavedChat {
             id,
-            title: chats::title_from(first),
+            title: chats::title_from(&title),
             created,
             updated: now,
             backend: match self.backend {
@@ -1256,6 +1280,7 @@ impl ChatPanel {
             model: self.model_label.clone(),
             entries: self.entries.clone(),
             history: self.history.clone(),
+            acp_session: self.chat_acp_session.clone(),
         };
         if let Err(e) = chats::save(&dir, &chat) {
             tracing::warn!("could not save chat: {e}");
@@ -1289,6 +1314,7 @@ impl ChatPanel {
         self.clear(); // saves the current chat and stops any ACP agent
         self.chat_id = Some(saved.id);
         self.chat_created = Some(saved.created);
+        self.chat_acp_session = saved.acp_session;
         self.entries = saved.entries;
         self.history = saved.history;
         // A chat whose API history is missing (it was an ACP chat), or any
@@ -1316,17 +1342,21 @@ impl ChatPanel {
         self.focus_input = true;
     }
 
-    /// The History menu: sessions this folder can go back to, newest first.
-    /// Three lists: the running agent's own sessions (when it is not Claude
-    /// Code), Claude Code's sessions from `~/.claude`, and Kognit's saved
-    /// chats. Each row shows a local time and a short id, so copies of one
-    /// conversation can be told apart.
+    /// The History menu: what this folder can go back to, most recently used
+    /// first. Bookmarked rows come first, under "★ Bookmarked"; then the
+    /// running agent's own sessions (when it is not Claude Code), Claude
+    /// Code's sessions from `~/.claude`, and Kognit's saved chats. Every row
+    /// shows a local time and enough detail (short id, who it was with, the
+    /// last thing said) to tell look-alikes apart.
     fn history_menu(&mut self, ui: &mut egui::Ui) {
         if !self.history_menu_open {
             // Read the folders when the menu opens, not every frame: fresh
             // each time it opens, free while it stays open.
             if let Some(dir) = &self.store_dir {
                 self.saved_chats = chats::list(dir);
+                self.bookmarks = bookmarks::path_for(dir)
+                    .map(|p| bookmarks::Bookmarks::load(&p))
+                    .unwrap_or_default();
             }
             self.cc_sessions = self
                 .workspace
@@ -1335,24 +1365,48 @@ impl ChatPanel {
                 .unwrap_or_default();
             self.history_menu_open = true;
         }
-        ui.set_min_width(440.0);
-        let mut resume: Option<(String, ResumeFrom)> = None;
-        let claude_set = acp::is_claude_code(&self.acp_command);
+        ui.set_min_width(460.0);
+        // Rows only report what was clicked; it is acted on at the end,
+        // once nothing is borrowing the lists any more.
+        let mut pick: Option<HistoryPick> = None;
+
+        // Bookmarked rows of both kinds, each tagged with its kind.
+        let marked_cc: Vec<&crate::claude_sessions::Session> = self
+            .cc_sessions
+            .iter()
+            .filter(|s| self.bookmarks.contains(BookmarkKind::ClaudeCode, &s.id))
+            .collect();
+        let marked_chats: Vec<&ChatMeta> = self
+            .saved_chats
+            .iter()
+            .filter(|m| self.bookmarks.contains(BookmarkKind::Kognit, &m.id))
+            .collect();
+        if !marked_cc.is_empty() || !marked_chats.is_empty() {
+            section_title(ui, "★ Bookmarked");
+            egui::ScrollArea::vertical()
+                .id_salt("bookmarked")
+                .max_height(240.0)
+                .show(ui, |ui| {
+                    for s in &marked_cc {
+                        pick = self.cc_row(ui, s, true).or(pick.take());
+                    }
+                    for m in &marked_chats {
+                        pick = self.chat_row(ui, m, true).or(pick.take());
+                    }
+                });
+            ui.separator();
+        }
 
         // The running agent's own sessions. Listed only while the agent
         // that sent them is still the one set, and not for Claude Code,
         // whose sessions the next list shows with more detail.
         let (agent_name, from_command) = &self.agent_sessions_from;
         if self.backend == Backend::Acp
-            && !claude_set
+            && !acp::is_claude_code(&self.acp_command)
             && *from_command == self.acp_command
             && !self.agent_sessions.is_empty()
         {
-            ui.label(
-                egui::RichText::new(format!("{agent_name} sessions"))
-                    .small()
-                    .strong(),
-            );
+            section_title(ui, &format!("{agent_name} sessions"));
             egui::ScrollArea::vertical()
                 .id_salt("agent_sessions")
                 .max_height(180.0)
@@ -1370,125 +1424,225 @@ impl ChatPanel {
                         let row = session_row(ui, here, title, &meta)
                             .on_hover_text(format!("Session {id}\nResumes with {agent_name}."));
                         if row.clicked() && !here {
-                            resume = Some((id.clone(), ResumeFrom::Agent));
+                            pick = Some(HistoryPick::Resume(id.clone(), ResumeFrom::Agent));
                         }
                     }
                 });
             ui.separator();
         }
 
-        if !self.cc_sessions.is_empty() {
-            ui.label(
-                egui::RichText::new("Claude Code sessions in this folder")
-                    .small()
-                    .strong(),
-            );
-            let hint = match self.backend {
-                Backend::Api => "Shows the transcript; switch to the ACP backend to resume it.",
-                Backend::Acp if claude_set => "Resumes with full context.",
-                Backend::Acp => {
-                    "Resumes with full context. Your agent is not Claude Code, so Kognit \
-                     switches to Claude Code first."
-                }
-            };
-            let now = crate::timefmt::unix_now();
+        let rest_cc: Vec<&crate::claude_sessions::Session> = self
+            .cc_sessions
+            .iter()
+            .filter(|s| !self.bookmarks.contains(BookmarkKind::ClaudeCode, &s.id))
+            .take(40)
+            .collect();
+        if !rest_cc.is_empty() {
+            section_title(ui, "Claude Code sessions in this folder");
             egui::ScrollArea::vertical()
                 .id_salt("cc_sessions")
                 .max_height(280.0)
                 .show(ui, |ui| {
-                    for s in self.cc_sessions.iter().take(40) {
-                        let here = self.acp_session_id.as_deref() == Some(s.id.as_str());
-                        // Written to in the last two minutes, and not by
-                        // Kognit: most likely open in a terminal or another
-                        // window right now.
-                        let elsewhere = !here
-                            && !self.own_sessions.contains(&s.id)
-                            && now.saturating_sub(s.modified) < 120;
-                        let mut meta = format!(
-                            "{} · {}",
-                            crate::timefmt::from_unix(s.modified),
-                            short_id(&s.id)
-                        );
-                        if here {
-                            meta.push_str(" · open here");
-                        } else if elsewhere {
-                            meta.push_str(" · ⚠ open elsewhere?");
-                        }
-                        if !s.last_prompt.is_empty() && s.last_prompt != s.title {
-                            meta.push_str(&format!("\nLast: {}", s.last_prompt));
-                        }
-                        let mut tip = format!("Session {}\n{hint}", s.id);
-                        if elsewhere {
-                            tip.push_str(
-                                "\n\nThis session was written to in the last two minutes, so \
-                                 it may be open in a terminal or another window. Resuming it \
-                                 here starts a second copy, and the two will not see each \
-                                 other's messages. Close the other one first.",
-                            );
-                        }
-                        let row = session_row(ui, here, &s.title, &meta).on_hover_text(tip);
-                        if row.clicked() && !here {
-                            resume = Some((s.id.clone(), ResumeFrom::ClaudeCode));
-                        }
+                    for s in &rest_cc {
+                        pick = self.cc_row(ui, s, false).or(pick.take());
                     }
                 });
             ui.separator();
         }
-        if let Some(pick) = resume {
-            ui.close();
-            self.pending_resume = Some(pick);
-            return;
-        }
+
+        let rest_chats: Vec<&ChatMeta> = self
+            .saved_chats
+            .iter()
+            .filter(|m| !self.bookmarks.contains(BookmarkKind::Kognit, &m.id))
+            .collect();
         if self.saved_chats.is_empty() {
             ui.label("No saved Kognit chats for this folder yet.");
             ui.small("Chats are saved after each reply.");
-            return;
+        } else if !rest_chats.is_empty() {
+            section_title(ui, "Kognit chats");
+            egui::ScrollArea::vertical()
+                .id_salt("kognit_chats")
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    for m in &rest_chats {
+                        pick = self.chat_row(ui, m, false).or(pick.take());
+                    }
+                });
         }
-        ui.label(egui::RichText::new("Kognit chats").small().strong());
-        let mut load: Option<String> = None;
-        let mut remove: Option<String> = None;
-        egui::ScrollArea::vertical()
-            .id_salt("kognit_chats")
-            .max_height(320.0)
-            .show(ui, |ui| {
-                for meta in &self.saved_chats {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .small_button("✕")
-                            .on_hover_text("Delete this saved chat")
-                            .clicked()
-                        {
-                            remove = Some(meta.id.clone());
-                        }
-                        let current = self.chat_id.as_deref() == Some(meta.id.as_str());
-                        let details = format!(
-                            "{} · {}",
-                            crate::timefmt::from_utc_text(&meta.updated),
-                            meta.backend
-                        );
-                        if session_row(ui, current, &meta.title, &details).clicked() {
-                            load = Some(meta.id.clone());
-                        }
-                    });
+
+        match pick {
+            None => {}
+            Some(HistoryPick::Resume(id, from)) => {
+                ui.close();
+                self.pending_resume = Some((id, from));
+            }
+            Some(HistoryPick::Load(id)) => {
+                ui.close();
+                self.load_saved(&id);
+            }
+            Some(HistoryPick::Star(kind, id)) => {
+                // The row moves between sections; the menu stays open.
+                self.bookmarks.toggle(kind, &id);
+                self.save_bookmarks();
+            }
+            Some(HistoryPick::Delete(id)) => {
+                if let Some(dir) = self.store_dir.clone() {
+                    if let Err(e) = chats::delete(&dir, &id) {
+                        tracing::warn!("could not delete chat: {e}");
+                    }
+                    if self.chat_id.as_deref() == Some(id.as_str()) {
+                        // Deleted the chat on screen: keep showing it, but
+                        // as a new, unsaved one.
+                        self.chat_id = None;
+                        self.chat_created = None;
+                    }
+                    self.saved_chats.retain(|m| m.id != id);
+                    if self.bookmarks.contains(BookmarkKind::Kognit, &id) {
+                        self.bookmarks.remove(BookmarkKind::Kognit, &id);
+                        self.save_bookmarks();
+                    }
                 }
-            });
-        if let Some(id) = remove {
-            if let Some(dir) = self.store_dir.clone() {
-                if let Err(e) = chats::delete(&dir, &id) {
-                    tracing::warn!("could not delete chat: {e}");
-                }
-                if self.chat_id.as_deref() == Some(id.as_str()) {
-                    // Deleted the chat on screen: keep showing it, but as a
-                    // new, unsaved one.
-                    self.chat_id = None;
-                    self.chat_created = None;
-                }
-                self.saved_chats.retain(|m| m.id != id);
             }
         }
-        if let Some(id) = load {
-            ui.close();
-            self.load_saved(&id);
+    }
+
+    /// One Claude Code session in History: a bookmark star, then the row.
+    /// `tagged` adds "Claude Code" to the details, for the mixed
+    /// Bookmarked section.
+    fn cc_row(
+        &self,
+        ui: &mut egui::Ui,
+        s: &crate::claude_sessions::Session,
+        tagged: bool,
+    ) -> Option<HistoryPick> {
+        let mut pick = None;
+        let hint = match self.backend {
+            Backend::Api => "Shows the transcript; switch to the ACP backend to resume it.",
+            Backend::Acp if acp::is_claude_code(&self.acp_command) => "Resumes with full context.",
+            Backend::Acp => {
+                "Resumes with full context. Your agent is not Claude Code, so Kognit \
+                 switches to Claude Code first."
+            }
+        };
+        ui.horizontal(|ui| {
+            let starred = self.bookmarks.contains(BookmarkKind::ClaudeCode, &s.id);
+            if star_button(ui, starred).clicked() {
+                pick = Some(HistoryPick::Star(BookmarkKind::ClaudeCode, s.id.clone()));
+            }
+            let here = self.acp_session_id.as_deref() == Some(s.id.as_str());
+            // Written to in the last two minutes, and not by Kognit: most
+            // likely open in a terminal or another window right now.
+            let elsewhere = !here
+                && !self.own_sessions.contains(&s.id)
+                && crate::timefmt::unix_now().saturating_sub(s.modified) < 120;
+            let mut meta = String::new();
+            if tagged {
+                meta.push_str("Claude Code · ");
+            }
+            meta.push_str(&format!(
+                "{} · {}",
+                crate::timefmt::from_unix(s.modified),
+                short_id(&s.id)
+            ));
+            if here {
+                meta.push_str(" · open here");
+            } else if elsewhere {
+                meta.push_str(" · ⚠ open elsewhere?");
+            }
+            if !s.last_prompt.is_empty() && s.last_prompt != s.title {
+                meta.push_str(&format!("\nLast: {}", s.last_prompt));
+            }
+            let mut tip = format!("Claude Code session {}\n{hint}", s.id);
+            if elsewhere {
+                tip.push_str(
+                    "\n\nThis session was written to in the last two minutes, so it may \
+                     be open in a terminal or another window. Resuming it here starts a \
+                     second copy, and the two will not see each other's messages. Close \
+                     the other one first.",
+                );
+            }
+            let row = session_row(ui, here, &s.title, &meta).on_hover_text(tip);
+            if row.clicked() && !here {
+                pick = Some(HistoryPick::Resume(s.id.clone(), ResumeFrom::ClaudeCode));
+            }
+        });
+        pick
+    }
+
+    /// One saved Kognit chat in History: a bookmark star, a delete button,
+    /// then the row. `tagged` adds "Kognit chat" to the details.
+    fn chat_row(&self, ui: &mut egui::Ui, m: &ChatMeta, tagged: bool) -> Option<HistoryPick> {
+        let mut pick = None;
+        ui.horizontal(|ui| {
+            let starred = self.bookmarks.contains(BookmarkKind::Kognit, &m.id);
+            if star_button(ui, starred).clicked() {
+                pick = Some(HistoryPick::Star(BookmarkKind::Kognit, m.id.clone()));
+            }
+            if ui
+                .small_button("✕")
+                .on_hover_text("Delete this saved chat")
+                .clicked()
+            {
+                pick = Some(HistoryPick::Delete(m.id.clone()));
+            }
+            let current = self.chat_id.as_deref() == Some(m.id.as_str());
+            let mut meta = String::new();
+            if tagged {
+                meta.push_str("Kognit chat · ");
+            }
+            let plural = if m.messages == 1 { "" } else { "s" };
+            meta.push_str(&format!(
+                "{} · {} · {} message{plural}",
+                crate::timefmt::from_utc_text(&m.updated),
+                m.via,
+                m.messages
+            ));
+            if let Some(sid) = &m.acp_session {
+                meta.push_str(&format!(" · session {}", short_id(sid)));
+            }
+            if current {
+                meta.push_str(" · open here");
+            }
+            if !m.last_prompt.is_empty() && m.last_prompt != m.title {
+                meta.push_str(&format!("\nLast: {}", m.last_prompt));
+            }
+            // What clicking does, which depends on the chat and the backend.
+            let full = self.backend == Backend::Api && m.via == "Claude API";
+            let mut tip = format!(
+                "Kognit chat {}\n{}",
+                m.id,
+                if full {
+                    "Reloads the conversation with its full history."
+                } else {
+                    "Reloads the transcript. The agent starts fresh, and your next \
+                     message carries a recap."
+                }
+            );
+            // The same conversation is also a Claude Code session: say which
+            // row resumes it with the agent's own memory.
+            let sid = m.acp_session.as_deref();
+            if let Some(sid) = sid.filter(|sid| self.cc_sessions.iter().any(|s| s.id == *sid)) {
+                tip.push_str(&format!(
+                    "\n\nThis chat ran in Claude Code session {}. The Claude Code row \
+                     with that id resumes it with the agent's full memory.",
+                    short_id(sid)
+                ));
+            }
+            let row = session_row(ui, current, &m.title, &meta).on_hover_text(tip);
+            if row.clicked() && !current {
+                pick = Some(HistoryPick::Load(m.id.clone()));
+            }
+        });
+        pick
+    }
+
+    /// Write the bookmarks beside the saved chats.
+    fn save_bookmarks(&self) {
+        let Some(path) = self.store_dir.as_deref().and_then(bookmarks::path_for) else {
+            return;
+        };
+        if let Err(e) = self.bookmarks.save(&path) {
+            tracing::warn!("could not save bookmarks: {e}");
         }
     }
 
@@ -1771,12 +1925,19 @@ impl ChatPanel {
         if reversed {
             new_chat(ui, self);
         }
+        // A menu normally closes on any click inside it. History stays open
+        // for clicks on its stars and delete buttons, and closes itself
+        // (`ui.close()`) when a row is opened.
+        let config = egui::containers::menu::MenuConfig::new()
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
         let menu = ui.add_enabled_ui(!self.busy, |ui| {
-            ui.menu_button("History", |ui| self.history_menu(ui))
+            egui::containers::menu::MenuButton::new("History")
+                .config(config)
+                .ui(ui, |ui| self.history_menu(ui))
         });
-        // `inner` is `None` whenever the menu is closed; use that to
+        // The menu's contents are `None` whenever it is closed; use that to
         // re-read the folder next time it opens.
-        if menu.inner.inner.is_none() {
+        if menu.inner.1.is_none() {
             self.history_menu_open = false;
         }
         if self.busy && self.backend == Backend::Acp {
@@ -2874,6 +3035,48 @@ fn truncate_to_last_user_text(history: &mut Vec<Message>) {
         }
         history.pop();
     }
+}
+
+/// How an ACP agent's name is shown above its replies: "copilot" is
+/// "Copilot", "@scope/foo-acp" is "Foo", and Claude Code's adapter
+/// ("@agentclientprotocol/claude-agent-acp") is "Claude".
+pub fn speaker_name(agent: &str) -> String {
+    if acp::is_claude_code(agent) {
+        return "Claude".into();
+    }
+    let short = agent.rsplit('/').next().unwrap_or(agent);
+    let short = short.strip_suffix("-acp").unwrap_or(short);
+    let mut chars = short.chars();
+    match chars.next() {
+        // Upper-casing one character can give several (ß -> SS), hence
+        // `collect` into a String.
+        Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
+        None => "Agent".into(),
+    }
+}
+
+/// A small bold heading over one of History's lists.
+fn section_title(ui: &mut egui::Ui, text: &str) {
+    ui.label(egui::RichText::new(text).small().strong());
+}
+
+/// The ☆ before a History row; ★ in the accent colour when bookmarked.
+fn star_button(ui: &mut egui::Ui, starred: bool) -> egui::Response {
+    let (glyph, color, tip) = if starred {
+        (
+            "★",
+            crate::theme::palette(ui.ctx()).accent,
+            "Bookmarked. Click to remove the bookmark.",
+        )
+    } else {
+        (
+            "☆",
+            ui.visuals().weak_text_color(),
+            "Bookmark this, to list it first in History",
+        )
+    };
+    ui.add(egui::Button::new(egui::RichText::new(glyph).color(color)).frame(false))
+        .on_hover_text(tip)
 }
 
 /// The first eight characters of a session id: enough to tell sessions

@@ -9,7 +9,29 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-08
 
-### The Open list's scroll bar no longer covers the close buttons - commit: pending
+### Bookmarks in History, and Kognit chat rows that say what they are - commit: pending
+- Brad's ask: a way to mark the right chat to resume, for Claude Code
+  sessions and Kognit chats alike, and Kognit chat rows as informative as
+  the Claude Code ones.
+- Every History row has a ☆. A starred row moves to "★ Bookmarked" at the
+  top (tagged "Claude Code" or "Kognit chat"); the menu stays open while
+  starring or deleting. Bookmarks are per folder in
+  `.kognit/bookmarks.json` (new `bookmarks.rs`); deleting a chat drops its
+  bookmark.
+- Kognit chat rows: local time, who it was with ("Claude Code",
+  "Copilot", "Claude API"), message count, the last thing typed, the
+  Claude Code session it ran in (`acp_session`, now saved with the chat),
+  "open here", and a tooltip saying what clicking does and which Claude
+  Code row resumes it with full memory. Sorted by last use.
+- Older chats get the same details: titles and prompts skip turns the user
+  did not type (a compaction summary), and replies saved without a speaker
+  are named from the transcript's "Connected to X." line, so an old
+  Copilot chat reads "Copilot" again. A replayed first prompt no longer
+  shows Kognit's note.
+- Files: `crates/kognit-app/src/bookmarks.rs`, `chats.rs`, `chat.rs`,
+  `claude_sessions.rs`, `main.rs`; README, ARCHITECTURE, ROADMAP.
+
+### The Open list's scroll bar no longer covers the close buttons - commit: d3fdc42
 - egui's default scroll bar floats over the content, and in the side bar's
   Open list that is exactly where each row's × sits, so with more tabs
   than fit the × was hard to hit (Brad's screenshot). That list now uses a

@@ -240,6 +240,21 @@ it opens. An ACP agent's memory lives in the agent process, so a resumed
 ACP chat (or an ACP chat resumed under the API backend) gets the last 8000
 characters of its transcript as the next prompt's pending note instead.
 
+A saved chat also records `acp_session`, the agent session it ran in (set
+from `AcpEvent::Ready`, kept in `chat_acp_session` so it outlives the agent
+process), so History can name the Claude Code session that is the same
+conversation. The list details (`ChatMeta`: who it was with, message count,
+last prompt) are worked out from the whole chat when the menu opens, which
+gives older chats the same details: their title and prompts skip turns the
+user did not type (`claude_sessions::typed_text`), and `fill_speakers`
+names their replies from the transcript's "Connected to X." line, since
+replies only record their speaker from 2026-11-08. Bookmarks
+(`bookmarks.rs`) are two id lists, Claude Code sessions and Kognit chats,
+in `.kognit/bookmarks.json` beside `chats/`; Claude Code's own files are
+never written. The History menu uses `MenuConfig` with
+`CloseOnClickOutside` so a star or delete click keeps it open; opening a
+row closes it with `ui.close()`.
+
 ### Snapshot editing and review
 
 The background task cannot touch the live `Document` (it is owned by the GUI

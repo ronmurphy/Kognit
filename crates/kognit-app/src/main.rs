@@ -4,6 +4,7 @@
 
 mod acp;
 mod app;
+mod bookmarks;
 mod bottom;
 mod changes;
 mod chat;

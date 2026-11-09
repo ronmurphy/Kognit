@@ -28,7 +28,12 @@ history. See `ARCHITECTURE.md` for how things are built.
   resumed with full context. ~~History you can read~~ done: Claude Code's
   titles, local times, short ids, last prompt, "open here" / "open
   elsewhere?" marks, other agents' own lists, and Claude Code rows always
-  resumed with Claude Code. Next: archive or delete a Claude Code session
+  resumed with Claude Code. ~~Bookmarks~~ done: a star on every row, a
+  Bookmarked section first, and Kognit chat rows with agent, message
+  count, last prompt and the Claude Code session they ran in. Next: open a
+  Kognit chat that ran in Claude Code by loading that session (full
+  memory) instead of a recap; a note or name on a bookmark; archive or
+  delete a Claude Code session
   from the menu (moved to `~/.claude/session-archive/`), and a "Resume a
   cloud session…" entry that wraps `claude --teleport`. Also: a `recall_chat` tool so the model can
   read an earlier conversation by itself; export a chat as Markdown.
