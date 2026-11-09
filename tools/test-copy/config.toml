@@ -1,0 +1,10 @@
+# Settings for the test copy of Kognit. `run.sh` copies this file to
+# home/kognit/config.toml the first time, filling in @REPO@ (the Kognit
+# repository) and @WS@ (the scratch workspace); change that copy, not this.
+# The fake agent costs nothing and plays scripted turns (see its header).
+backend = "acp"
+acp_command = "python3 @REPO@/tools/fake-acp-agent.py"
+last_workspace = "@WS@"
+inspection = true
+remote_control = true
+remote_control_name = "Test copy"

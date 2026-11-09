@@ -1,0 +1,4 @@
+# What run.sh makes: the test copy's settings and saved state, and its
+# scratch workspace (a git repository of its own).
+home/
+ws/

@@ -9,7 +9,19 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### New chat starts the agent when Remote Control is on - commit: pending
+### A test copy kept in tools/test-copy - commit: pending
+- The reboot this morning wiped `/tmp`, and with it the test copy's
+  scratch settings. Brad asked for temporary items that must survive a
+  reboot to live in a tools sub folder. `tools/test-copy/run.sh` builds
+  and starts the test copy in a headless gamescope (port 5720), making its
+  settings (from `config.toml`: fake agent, Remote Control on) and a small
+  git workspace there the first time; `run.sh stop` stops it by program
+  path. Both are git-ignored.
+- Tested: start, attach on 5720, the Remote Control link, stop; only the
+  script's three files show in git.
+- Files: `tools/test-copy/` (new), README.
+
+### New chat starts the agent when Remote Control is on - commit: 27cbc5a
 - Second agent-side item. New chat used to wait for the first message
   before starting an agent, so the phone could not reach a new chat until
   something was typed at the computer. With Remote Control on, New chat

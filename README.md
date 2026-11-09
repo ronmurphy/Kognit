@@ -465,6 +465,16 @@ cargo clippy          # lints
 RUST_LOG=kognit=debug,kognit_ai=debug cargo run -p kognit-app   # verbose logging (app + Claude client)
 ```
 
+### A test copy beside your Kognit
+
+`tools/test-copy/run.sh` builds the debug binary and starts a second
+Kognit inside a headless gamescope: invisible on the desktop, still drawing
+while the screen is locked, with the egui inspector on port 5720 (yours
+uses 5719). It has its own settings and a small scratch git workspace,
+kept in `tools/test-copy/home` and `ws` (git-ignored, so they survive a
+reboot), and starts with the fake ACP agent and Remote Control on.
+`run.sh stop` stops it. An agent drives it with the egui MCP server.
+
 ### Two agents, same prompt
 
 A way to get features built and reviewed: give Kognit's own agents the same
