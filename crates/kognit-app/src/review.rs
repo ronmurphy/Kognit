@@ -16,7 +16,17 @@ pub enum ReviewAction {
 
 /// `applied`: the changes are already in the file (an external agent wrote
 /// them); the review is about keeping or reverting rather than applying.
-pub fn review_ui(ui: &mut egui::Ui, review: &mut DiffReview, applied: bool) -> ReviewAction {
+/// `place`: (this file's number, how many files the run changed). Files are
+/// reviewed one at a time, so with more than one the header says where the
+/// user is and that Finish brings up the next.
+pub fn review_ui(
+    ui: &mut egui::Ui,
+    review: &mut DiffReview,
+    applied: bool,
+    place: (usize, usize),
+) -> ReviewAction {
+    let (file_nr, files) = place;
+    let more = files.saturating_sub(file_nr);
     let mut action = ReviewAction::None;
     let total = review.hunks.len();
     let plural = if total == 1 { "" } else { "s" };
@@ -66,11 +76,22 @@ pub fn review_ui(ui: &mut egui::Ui, review: &mut DiffReview, applied: bool) -> R
             }
         });
     });
+    // On a line of its own: beside the heading it ran under the buttons
+    // when the pane was narrow.
+    if files > 1 {
+        let palette = crate::theme::palette(ui.ctx());
+        ui.colored_label(palette.accent, queue_label(file_nr, files));
+    }
     ui.weak(format!(
-        "{} accepted, {} rejected, {} undecided. Mark each change, then Finish. {}",
+        "{} accepted, {} rejected, {} undecided. Mark each change, then Finish{}. {}",
         review.count(Decision::Accepted),
         review.count(Decision::Rejected),
         review.count(Decision::Pending),
+        if more > 0 {
+            " to go on to the next file"
+        } else {
+            ""
+        },
         if applied {
             "Changes are already in the file; rejected ones are reverted."
         } else {
@@ -186,4 +207,28 @@ pub fn review_ui(ui: &mut egui::Ui, review: &mut DiffReview, applied: bool) -> R
         });
 
     action
+}
+
+/// The header's "where am I" line when a run changed several files.
+fn queue_label(file_nr: usize, files: usize) -> String {
+    let more = files.saturating_sub(file_nr);
+    if more == 0 {
+        format!("Queued edits: file {file_nr} of {files} (the last)")
+    } else {
+        format!("Queued edits: file {file_nr} of {files} ({more} more after Finish)")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::queue_label;
+
+    #[test]
+    fn the_queue_line_counts_what_is_left() {
+        assert_eq!(
+            queue_label(1, 3),
+            "Queued edits: file 1 of 3 (2 more after Finish)"
+        );
+        assert_eq!(queue_label(3, 3), "Queued edits: file 3 of 3 (the last)");
+    }
 }

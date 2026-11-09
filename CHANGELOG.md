@@ -9,7 +9,23 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### Phone turns that piled up while the screen was locked are reviewed as one - commit: pending
+### The review says which file of how many it is showing - commit: pending
+- Brad's suggestion after the locked-screen test: with several changed
+  files the review showed one and gave no sign that more were waiting,
+  or that Finish was the step that brought up the next.
+- The review header now has a line "Queued edits: file 1 of 3 (2 more
+  after Finish)", in the accent colour, and the hint reads "Mark each
+  change, then Finish to go on to the next file". The last file says
+  "(the last)". A single changed file shows no such line.
+- `App::review_taken` counts the files that have left the queue;
+  `review_ui` takes the place as (file number, files).
+- Also: the locked-screen test passed on the laptop with c0d3ea0: two
+  turns, one review, each file once.
+- Tested: a unit test for the line's wording; seen live in the test copy
+  with the fake agent's two-file phone turn (1 of 2, then 2 of 2).
+- Files: `review.rs`, `app.rs`, `README.md`.
+
+### Phone turns that piled up while the screen was locked are reviewed as one - commit: c0d3ea0
 - Found by rerunning the locked-screen review test with Auto-apply off:
   the review now waited, and every file was in it, but the first turn's
   review also showed the second turn's edit to ROADMAP.md, because the

@@ -135,6 +135,10 @@ pub struct KognitApp {
     bottom: crate::bottom::BottomPanel,
     /// Further changed documents waiting their turn.
     review_queue: VecDeque<FileChange>,
+    /// How many files of this run have left the queue for review, the one
+    /// on screen included. With the queue's length it gives the review's
+    /// "File 2 of 3" line, so the user knows more are waiting.
+    review_taken: usize,
     /// Development aid: a prompt from `KOGNIT_DEV_PROMPT` to send on the
     /// first frame, so the chat pipeline can be exercised without typing
     /// (pair it with `tools/fake-claude.py`). Consumed once.
@@ -218,6 +222,7 @@ impl KognitApp {
             problems_rx,
             bottom: crate::bottom::BottomPanel::default(),
             review_queue: VecDeque::new(),
+            review_taken: 0,
             dev_prompt: std::env::var("KOGNIT_DEV_PROMPT")
                 .ok()
                 .filter(|p| !p.is_empty()),
@@ -1543,8 +1548,13 @@ impl KognitApp {
                             // (the inspector) must not keep its own edits,
                             // and a mid-turn misclick is no better.
                             let busy = self.chat.is_busy();
+                            // (this file's place, files in the run)
+                            let place = (
+                                self.review_taken,
+                                self.review_taken + self.review_queue.len(),
+                            );
                             let action = ui
-                                .add_enabled_ui(!busy, |ui| review_ui(ui, review, *applied))
+                                .add_enabled_ui(!busy, |ui| review_ui(ui, review, *applied, place))
                                 .inner;
                             if busy {
                                 ui.label(
@@ -1784,6 +1794,7 @@ impl KognitApp {
                 }
                 self.open_file(path);
                 self.review_queue.push_front(change);
+                self.review_taken = 0; // a run of one: no "file N of M" line
                 self.force_review = true;
                 self.advance_review();
             }
@@ -2520,6 +2531,7 @@ impl KognitApp {
             return;
         }
         self.review_queue = first.into();
+        self.review_taken = 0;
         if total > 1 {
             self.chat.info(format!(
                 "{} changed {total} files. Reviewing them one at a time.",
@@ -2538,6 +2550,7 @@ impl KognitApp {
                     // An untitled buffer that is no longer on screen can't be
                     // reviewed meaningfully; drop it.
                     self.review_queue.pop_front();
+                    self.review_taken += 1;
                     self.chat
                         .info("Skipped changes to the untitled buffer (it was replaced).");
                     self.changes
@@ -2550,6 +2563,7 @@ impl KognitApp {
                 continue; // re-check: the front now matches the editor
             }
             let change = self.review_queue.pop_front().expect("front exists");
+            self.review_taken += 1;
             if self.start_review(change) {
                 return;
             }

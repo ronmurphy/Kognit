@@ -171,7 +171,8 @@ layer can be understood on its own.
   left out.
 - Review Claude's changes as a diff before they land: accept or reject each
   hunk, then apply. Applied changes are one undo step. When several files
-  changed, they are reviewed one at a time. (Reviews can be turned off in
+  changed, they are reviewed one at a time: the header says which file of
+  how many is showing, and Finish brings up the next. (Reviews can be turned off in
   Settings if you prefer edits to land immediately.)
 - A bottom panel (View ▸ Show Panel, Ctrl+`) with three tabs. **Problems**
   lists the errors and warnings from Claude's last project check and the
