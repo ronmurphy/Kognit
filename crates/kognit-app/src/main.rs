@@ -22,6 +22,7 @@ mod gitwatch;
 mod layout;
 mod memory;
 mod palette;
+mod restart;
 mod review;
 mod screenshot;
 mod shell;
@@ -103,9 +104,15 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
 
-    eframe::run_native(
+    let result = eframe::run_native(
         "Kognit",
         options,
         Box::new(move |cc| Ok(Box::new(app::KognitApp::new(cc, start_path)))),
-    )
+    );
+    // File ▸ Restart Kognit: the window has closed and everything is saved
+    // (`on_exit` ran), so start a new Kognit before this one exits.
+    if restart::requested() {
+        restart::start_again();
+    }
+    result
 }

@@ -46,6 +46,7 @@ pub enum CommandId {
     ThemeDark,
     ThemeLight,
     ThemeSystem,
+    Restart,
     Quit,
 }
 
@@ -84,6 +85,7 @@ pub const COMMANDS: &[(CommandId, &str, &str)] = &[
     (CommandId::ThemeDark, "Theme: Dark", ""),
     (CommandId::ThemeLight, "Theme: Light", ""),
     (CommandId::ThemeSystem, "Theme: Follow System", ""),
+    (CommandId::Restart, "Restart Kognit", ""),
     (CommandId::Quit, "Quit", ""),
 ];
 

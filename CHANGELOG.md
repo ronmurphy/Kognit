@@ -9,7 +9,23 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-08
 
-### A To do pane: a checklist you and the agent share - commit: pending
+### File ▸ Restart Kognit - commit: pending
+- Brad's to-do item: quit and start again in one step, for after
+  `tools/install-desktop.sh` or a rebuild. Also in the command palette.
+- Quits the normal way (the unsaved-files question says "Save all and
+  restart" / "Restart without saving"; Cancel drops the restart), then
+  `main` starts a new Kognit once the window is gone. It reopens the
+  saved folder, tabs and layout.
+- Starts the new build: on Linux a replaced program's path reads
+  `…/kognit (deleted)`, and the suffix is dropped. If the program file is
+  gone outright, the status bar says so and the window stays open.
+- Tested in a test copy: restart after replacing the binary (new process
+  runs the new file, inspector port comes back), the restart and quit
+  wordings of the unsaved question, and a deleted binary.
+- Files: `crates/kognit-app/src/restart.rs` (new), `main.rs`, `app.rs`,
+  `palette.rs`; README, ARCHITECTURE, UI-DESIGN.
+
+### A To do pane: a checklist you and the agent share - commit: 9122114
 - Brad's ask: a list both the user and the agent can see, add to and tick
   off, since what the user has in mind may differ from what the agent
   thinks. Memory stays the agent's notebook (what is true); To do is the

@@ -550,6 +550,20 @@ restored from Settings, which sends `Decorations(true)` live and is read
 in `main.rs` before the window is built. egui 0.37 and winit implement the
 moves on X11 and Wayland.
 
+**Restart** (`restart.rs`). File ▸ Restart Kognit closes the window the way
+Quit does, so the unsaved-files question and `on_exit`'s saving (chat,
+tabs, layout, settings) all run unchanged; the question's buttons say
+"restart" instead of "quit", and Cancel drops the restart. `on_exit` sets
+a static flag, and `main` starts a new Kognit after `run_native` returns,
+with no arguments so it reopens the saved session, then exits. Spawning a
+new process rather than `exec`-ing in place keeps quitting exactly as it
+is: the old process's children (the ACP agent, terminal shells) see it
+exit and are reaped as on any quit. The program path needs one fix-up: on
+Linux, once the file is replaced while it runs (`cargo build`,
+`install-desktop.sh`), `current_exe()` reads `…/kognit (deleted)`, and the
+new build is at the path without the suffix. A program file that is gone
+altogether is reported in the status bar before the window closes.
+
 ## Fitting narrow panes
 
 Panes can be narrow (the chat pane in the Code first layout is about 400

@@ -47,6 +47,10 @@ pub struct KognitApp {
     pending_quit: bool,
     /// The user chose to quit anyway; let the next close request through.
     quit_confirmed: bool,
+    /// File ▸ Restart Kognit was chosen: the window is closing so that a
+    /// new Kognit can start (see `restart.rs`). Cleared if the user cancels
+    /// at the unsaved-changes question.
+    restarting: bool,
     /// Last logged border diagnostic, so each change is logged once.
     resize_debug: String,
     palette: crate::palette::CommandPalette,
@@ -145,6 +149,7 @@ impl KognitApp {
             pending_close: None,
             pending_quit: false,
             quit_confirmed: false,
+            restarting: false,
             resize_debug: String::new(),
             palette: crate::palette::CommandPalette::default(),
             review: None,
@@ -902,6 +907,17 @@ impl KognitApp {
                     ui.close();
                 }
                 ui.separator();
+                if ui
+                    .button("Restart Kognit")
+                    .on_hover_text(
+                        "Quit and start Kognit again, with the same folder and files. \
+                         After installing a new build, this starts the new one.",
+                    )
+                    .clicked()
+                {
+                    self.restart(ctx);
+                    ui.close();
+                }
                 if ui.button("Quit").clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
@@ -1289,6 +1305,20 @@ impl KognitApp {
                     }
                 }
             });
+    }
+
+    /// File ▸ Restart Kognit: close the window as Quit does (asking about
+    /// unsaved files first), and have a new Kognit started afterwards.
+    /// Checked first, so a missing program file is reported here rather
+    /// than by a window that closes and never comes back.
+    fn restart(&mut self, ctx: &egui::Context) {
+        match crate::restart::program() {
+            Ok(_) => {
+                self.restarting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(e) => self.status = e,
+        }
     }
 
     /// Open the inspector port, as `EGUI_INSPECTION=1` would at startup.
@@ -1797,6 +1827,8 @@ impl KognitApp {
                 .filter_map(|i| self.editor.pane_mut(i).map(|p| p.doc.title()))
                 .collect();
             let mut decision: Option<bool> = None; // Some(true)=quit, Some(false)=stay
+                                                   // The same question serves Quit and Restart; only the words differ.
+            let verb = if self.restarting { "restart" } else { "quit" };
             egui::Window::new("Unsaved changes")
                 .collapsible(false)
                 .resizable(false)
@@ -1804,7 +1836,7 @@ impl KognitApp {
                 .show(ctx, |ui| {
                     ui.label(format!("Unsaved: {}", names.join(", ")));
                     ui.horizontal(|ui| {
-                        if ui.button("Save all and quit").clicked() {
+                        if ui.button(format!("Save all and {verb}")).clicked() {
                             match self.editor.save_all() {
                                 Ok(()) if self.editor.dirty().is_empty() => decision = Some(true),
                                 Ok(()) => {
@@ -1813,7 +1845,12 @@ impl KognitApp {
                                 Err(e) => self.status = format!("Save failed: {e}"),
                             }
                         }
-                        if ui.button("Quit without saving").clicked() {
+                        let without = if self.restarting {
+                            "Restart without saving"
+                        } else {
+                            "Quit without saving"
+                        };
+                        if ui.button(without).clicked() {
                             decision = Some(true);
                         }
                         if ui.button("Cancel").clicked() {
@@ -1827,7 +1864,10 @@ impl KognitApp {
                     self.quit_confirmed = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                Some(false) => self.pending_quit = false,
+                Some(false) => {
+                    self.pending_quit = false;
+                    self.restarting = false;
+                }
                 None => {}
             }
         }
@@ -2556,6 +2596,7 @@ impl KognitApp {
             C::ThemeDark => ctx.set_theme(egui::ThemePreference::Dark),
             C::ThemeLight => ctx.set_theme(egui::ThemePreference::Light),
             C::ThemeSystem => ctx.set_theme(egui::ThemePreference::System),
+            C::Restart => self.restart(ctx),
             C::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
     }
@@ -2733,6 +2774,11 @@ impl eframe::App for KognitApp {
         self.settings.layout_json = crate::layout::save(&self.layout);
         if let Err(e) = self.settings.save() {
             tracing::warn!("could not save settings: {e}");
+        }
+        // Everything is saved; `main` starts the new Kognit once the
+        // window is gone.
+        if self.restarting {
+            crate::restart::request();
         }
     }
 
