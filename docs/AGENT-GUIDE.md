@@ -212,8 +212,8 @@ is the client. What it does around you:
   with their line counts and what the user kept or reverted, a Problems
   tab, a Logs tab, a Memory pane with the notes in `.kognit/memory.md`,
   a To do pane with the checklist in `TASKLIST.md`, a Git pane beside the
-  file tree (status, staging, commit, history, pull and push, which the
-  user drives; it only reads during your turn; the file tree marks
+  file tree (status, staging, commit, history, branches, pull and push,
+  which the user drives; it only reads during your turn; the file tree marks
   changed files M, new ones A or U and conflicts !), a Web pane beside the
   editor (pages read as Markdown: docs.rs, crates.io, web searches; the
   user may paste a page into the chat from there), and an MCP pane

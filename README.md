@@ -134,7 +134,11 @@ layer can be understood on its own.
   stage, − to unstage, the undo icon twice to discard a file's unstaged
   changes), the diff of whichever file or commit you click, a message box
   and Commit, the last 30 commits, and Fetch, Pull (fast-forward only) and
-  Push. Double-click a file to open it. Git runs in the background, so a
+  Push. Click the branch name for the branch menu: switch to another
+  branch, track a remote one (`origin/x` becomes your `x`), or type a name
+  to make a new branch here. Git carries uncommitted changes across a
+  switch when they don't clash, and refuses (saying which files) when they
+  do. Double-click a file to open it. Git runs in the background, so a
   slow push never stalls the window, and it never prompts: a push that
   needs a password reports git's message instead. While an agent works,
   the pane only reads, as the To do pane does. The file tree marks what

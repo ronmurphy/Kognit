@@ -9,7 +9,25 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### Git marks in the file tree - commit: pending
+### A branch menu in the Git pane - commit: pending
+- Clicking the branch name opens a menu: local branches (the current one
+  ticked) to switch to, remote branches with no local one yet (choosing
+  `origin/x` runs `git switch --track` and makes your `x`), and a box to
+  make a new branch here (`git switch -c`; Enter or Create). Names git
+  would refuse are caught before Create lights up. Nothing is offered
+  during an agent turn or while another git command runs.
+- The editor's header now shows the branch from the Git pane's status
+  read, so a switch or a new branch shows at once (it read `.git/HEAD`
+  only when the file tree was re-read).
+- Tested: `parse_branches` and the name check by unit test, and the
+  round-trip test lists `main`. In the test copy (with a bare remote in
+  `tools/test-copy/home/remote.git`): switched master to other, tracked
+  origin/topic, made try-1 and try-2 (the header followed each), "bad
+  name" kept Create grey, and a switch with a clashing uncommitted change
+  showed git's refusal, with the files on hover.
+- Files: `git_pane.rs`, `app.rs`.
+
+### Git marks in the file tree - commit: f053873
 - The Files tree shows what git sees: a changed file's name in the accent
   colour with M, a staged new file in green with A, an untracked one in
   green with U, a conflict in red with !, and a folder holding any of them

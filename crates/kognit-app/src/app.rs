@@ -1555,7 +1555,11 @@ impl KognitApp {
                                 _ => {}
                             }
                         } else {
-                            let branch = self.files.branch().map(str::to_owned);
+                            // The Git pane's status read is the fresher (it
+                            // sees a switch at once); the tree's `.git/HEAD`
+                            // read covers the moment before it arrives.
+                            let branch =
+                                self.git.branch().or(self.files.branch()).map(str::to_owned);
                             self.editor.ui(ui, self.chat.is_busy(), branch.as_deref());
                         }
                     }

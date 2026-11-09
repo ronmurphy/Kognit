@@ -185,6 +185,61 @@ fn parse_branch(head: &str, st: &mut Status) {
     }
 }
 
+/// The branches a repository has, for the branch menu.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Branches {
+    /// Local branches, e.g. `main`.
+    pub local: Vec<String>,
+    /// Remote branches with no local branch of the same name yet, e.g.
+    /// `origin/feature`. Switching to one makes that local branch.
+    pub remote: Vec<String>,
+}
+
+/// Parse `git for-each-ref --format=%(refname) refs/heads refs/remotes`:
+/// one full ref name a line. Full names, because a short name alone cannot
+/// tell a local branch called `origin/x` from a remote one.
+fn parse_branches(out: &str) -> Branches {
+    let mut b = Branches::default();
+    let mut remote = Vec::new();
+    for line in out.lines() {
+        if let Some(name) = line.strip_prefix("refs/heads/") {
+            b.local.push(name.to_owned());
+        } else if let Some(name) = line.strip_prefix("refs/remotes/") {
+            // `origin/HEAD` only points at the remote's default branch.
+            if !name.ends_with("/HEAD") {
+                remote.push(name.to_owned());
+            }
+        }
+    }
+    // `origin/main` is left out when `main` exists here already: switching
+    // to `main` is the way to it.
+    b.remote = remote
+        .into_iter()
+        .filter(|r| {
+            let local_part = r.split_once('/').map_or(r.as_str(), |(_, l)| l);
+            !b.local.iter().any(|l| l == local_part)
+        })
+        .collect();
+    b
+}
+
+/// Whether git would take `name` as a new branch's name. Git checks fully
+/// (`check-ref-format`) and says why it refuses; this catches what can be
+/// told at once, so the Create button can stay greyed out instead.
+fn plausible_branch_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-') // would read as an option
+        && !name.starts_with('/')
+        && !name.ends_with('/')
+        && !name.ends_with(".lock")
+        && !name.ends_with('.')
+        && !name.contains("..")
+        && !name.contains("@{")
+        && !name
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c))
+}
+
 /// One line of History.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Commit {
@@ -260,6 +315,7 @@ struct Snapshot {
     top: PathBuf,
     status: Status,
     commits: Vec<Commit>,
+    branches: Branches,
 }
 
 /// What a worker thread sends back.
@@ -300,6 +356,10 @@ enum Request {
     Init,
     Select(Selected),
     Open(String),
+    /// Switch to a local branch, or make a local one from a remote branch.
+    Switch(String),
+    /// Make a new branch here and switch to it.
+    NewBranch(String),
 }
 
 pub struct GitPane {
@@ -310,6 +370,9 @@ pub struct GitPane {
     status: Option<Status>,
     not_repo: bool,
     commits: Vec<Commit>,
+    branches: Branches,
+    /// The branch menu's "new branch" box.
+    new_branch: String,
     checked_at: Option<Instant>,
     /// A status read is out; another is not started meanwhile.
     loading: bool,
@@ -342,6 +405,8 @@ impl Default for GitPane {
             status: None,
             not_repo: false,
             commits: Vec::new(),
+            branches: Branches::default(),
+            new_branch: String::new(),
             checked_at: None,
             loading: false,
             running: None,
@@ -441,6 +506,7 @@ impl GitPane {
                     self.top = Some(snap.top);
                     self.status = Some(snap.status);
                     self.commits = snap.commits;
+                    self.branches = snap.branches;
                     if changed {
                         self.rebuild_marks();
                     }
@@ -489,6 +555,9 @@ impl GitPane {
                     if result.is_ok() && what == "Commit" {
                         self.message.clear();
                     }
+                    if result.is_ok() && what == "New branch" {
+                        self.new_branch.clear();
+                    }
                     // Git's answers run to several lines; the pane shows the
                     // one that says most (and the whole on hover). A commit
                     // says what it made on its first line ("[main 1a2b3c]
@@ -529,6 +598,12 @@ impl GitPane {
             ctx.request_repaint_after(REFRESH);
         }
         actions
+    }
+
+    /// The current branch, from the last status read (`None` before the
+    /// first, or outside a repository).
+    pub fn branch(&self) -> Option<&str> {
+        self.status.as_ref().map(|s| s.branch.as_str())
     }
 
     /// How the file tree should mark `path` (absolute), if at all. A folder
@@ -626,11 +701,31 @@ impl GitPane {
         // Branch line, and the network commands.
         ui.horizontal_wrapped(|ui| {
             // U+F126 is Font Awesome's branch icon, in the embedded Nerd Font.
-            ui.label(egui::RichText::new(format!("\u{f126} {}", status.branch)).strong())
-                .on_hover_text(match &status.upstream {
-                    Some(up) => format!("Tracks {up}"),
-                    None => "No upstream branch".to_owned(),
+            // The branch name opens the branch menu.
+            let title =
+                egui::RichText::new(format!("\u{f126} {} \u{f0d7}", status.branch)).strong();
+            // Built by hand rather than with `ui.menu_button`, which closes
+            // on any click: here a click into the new-branch box must not.
+            // Clicking a branch closes the menu itself (`ui.close()`).
+            let config = egui::containers::menu::MenuConfig::new()
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+            let (button, _) = egui::containers::menu::MenuButton::new(title)
+                .config(config)
+                .ui(ui, |ui| {
+                    branch_menu(
+                        ui,
+                        p,
+                        status,
+                        &self.branches,
+                        &mut self.new_branch,
+                        idle,
+                        &mut request,
+                    );
                 });
+            button.on_hover_text(match &status.upstream {
+                Some(up) => format!("Tracks {up}. Click to switch or make a branch."),
+                None => "No upstream branch. Click to switch or make a branch.".to_owned(),
+            });
             if status.ahead > 0 {
                 ui.label(egui::RichText::new(format!("↑{}", status.ahead)).color(p.accent))
                     .on_hover_text("Commits to push");
@@ -923,6 +1018,27 @@ impl GitPane {
                 let top = self.top.clone().unwrap_or_else(|| root.to_path_buf());
                 actions.push(Action::OpenFile(top.join(path)));
             }
+            Request::Switch(name) => {
+                // A remote branch (`origin/x`) is switched to with
+                // `--track`, which makes the local `x` following it. Git
+                // carries uncommitted changes across when they do not
+                // clash, and refuses (saying which files) when they do.
+                let args = if self.branches.remote.contains(&name) {
+                    vec!["switch".into(), "--track".into(), name]
+                } else {
+                    vec!["switch".into(), name]
+                };
+                self.selected = None;
+                self.run(ctx, "Switch", args, true);
+            }
+            Request::NewBranch(name) => {
+                self.run(
+                    ctx,
+                    "New branch",
+                    vec!["switch".into(), "-c".into(), name],
+                    false,
+                );
+            }
         }
     }
 
@@ -942,6 +1058,89 @@ impl GitPane {
     }
 }
 
+/// The branch menu: local branches (the current one ticked), remote
+/// branches not yet made local, and a box to make a new branch. Switching
+/// is offered only when `idle` (no agent turn, no command running).
+fn branch_menu(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    status: &Status,
+    branches: &Branches,
+    new_branch: &mut String,
+    idle: bool,
+    request: &mut Option<Request>,
+) {
+    ui.set_min_width(200.0);
+    if !idle {
+        ui.label(egui::RichText::new("Wait for the agent or the running command.").color(p.muted));
+    }
+    ui.add_enabled_ui(idle, |ui| {
+        // A long list scrolls rather than running off the screen.
+        egui::ScrollArea::vertical()
+            .max_height(320.0)
+            .show(ui, |ui| {
+                for b in &branches.local {
+                    let current = *b == status.branch;
+                    let text = if current {
+                        format!("\u{f00c} {b}") // Font Awesome's tick
+                    } else {
+                        format!("    {b}")
+                    };
+                    let r = ui
+                        .add_enabled(!current, egui::Button::new(text).frame(false))
+                        .on_hover_text(format!("git switch {b}"));
+                    if r.clicked() {
+                        *request = Some(Request::Switch(b.clone()));
+                        ui.close();
+                    }
+                }
+                if branches.local.is_empty() {
+                    ui.label(egui::RichText::new("No branches yet: commit first.").color(p.muted));
+                }
+                if !branches.remote.is_empty() {
+                    ui.separator();
+                    ui.label(egui::RichText::new("Remote").color(p.muted).small());
+                    for r in &branches.remote {
+                        let resp = ui
+                            .add(egui::Button::new(format!("    {r}")).frame(false))
+                            .on_hover_text(format!(
+                                "git switch --track {r}: make a local branch following it, \
+                                 and switch to it"
+                            ));
+                        if resp.clicked() {
+                            *request = Some(Request::Switch(r.clone()));
+                            ui.close();
+                        }
+                    }
+                }
+            });
+        ui.separator();
+        ui.horizontal(|ui| {
+            let field = ui.add(
+                egui::TextEdit::singleline(new_branch)
+                    .hint_text("New branch")
+                    .desired_width(130.0),
+            );
+            let name = new_branch.trim().to_owned();
+            let ok = plausible_branch_name(&name) && !branches.local.contains(&name);
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let create = ui
+                .add_enabled(ok, egui::Button::new("Create"))
+                .on_hover_text("git switch -c: a new branch from here, switched to at once")
+                .on_disabled_hover_text(if branches.local.contains(&name) {
+                    "There is a branch of that name already"
+                } else {
+                    "Type a name: no spaces, and none of ~ ^ : ? * [ \\"
+                })
+                .clicked();
+            if ok && (create || enter) {
+                *request = Some(Request::NewBranch(name));
+                ui.close();
+            }
+        });
+    });
+}
+
 /// Read the repository's top folder, status and recent commits. Runs on a
 /// worker thread.
 fn read_state(root: &Path) -> Result<Option<Snapshot>, String> {
@@ -952,6 +1151,17 @@ fn read_state(root: &Path) -> Result<Option<Snapshot>, String> {
     };
     let (out, _) = git(&top, &["status", "--porcelain=v1", "-z", "--branch"])?;
     let status = parse_status(&out);
+    let branches = git(
+        &top,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )
+    .map(|(out, _)| parse_branches(&out))
+    .unwrap_or_default();
     let commits = if status.no_commits {
         Vec::new()
     } else {
@@ -964,6 +1174,7 @@ fn read_state(root: &Path) -> Result<Option<Snapshot>, String> {
         top,
         status,
         commits,
+        branches,
     }))
 }
 
@@ -1233,6 +1444,24 @@ mod tests {
     }
 
     #[test]
+    fn branch_lists_and_names() {
+        let out = "refs/heads/main\nrefs/heads/feature/x\n\
+                   refs/remotes/origin/HEAD\nrefs/remotes/origin/main\n\
+                   refs/remotes/origin/topic\nrefs/remotes/up/feature/x\n";
+        let b = parse_branches(out);
+        assert_eq!(b.local, ["main", "feature/x"]);
+        // origin/main and up/feature/x have local branches already.
+        assert_eq!(b.remote, ["origin/topic"]);
+
+        assert!(plausible_branch_name("fix/login-2"));
+        for bad in [
+            "", "-x", "a b", "a..b", "a~1", "x.lock", "a/", "a:b", "a@{1}",
+        ] {
+            assert!(!plausible_branch_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
     fn a_real_repository_round_trip() {
         let dir = std::env::temp_dir().join(format!("kognit-git-pane-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1261,6 +1490,7 @@ mod tests {
         run(&["commit", "-qm", "First"]).unwrap();
         std::fs::write(dir.join("a.txt"), "two\n").unwrap();
         let snap = read_state(&dir).unwrap().unwrap();
+        assert_eq!(snap.branches.local, ["main"]);
         assert_eq!(snap.commits.len(), 1);
         assert_eq!(snap.commits[0].subject, "First");
         let e = &snap.status.entries[0];

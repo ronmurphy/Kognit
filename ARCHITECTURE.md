@@ -467,6 +467,18 @@ Changes; a file in both shows in both, each with its own diff. Conflicts
 (`UU`, `AA`, `DD`, ...) collapse to one marker, and staging one marks it
 resolved.
 
+The branch menu lists `git for-each-ref refs/heads refs/remotes`, read with
+each status. Full ref names are parsed, because a short name cannot tell a
+local branch called `origin/x` from a remote one; a remote branch is listed
+only when no local branch has its name, and choosing it runs `git switch
+--track`. A new branch is `git switch -c`. The name box greys out Create
+for names git would refuse outright (spaces, `..`, `~^:?*[\`, a leading
+`-`, which would read as an option); git's own check still has the last
+word. The menu is egui's `MenuButton` set to close only on a click
+outside, so clicking into the name box does not close it. The editor's
+header shows the branch from the pane's status read when there is one,
+since the file tree reads `.git/HEAD` only when the tree is re-read.
+
 Git is run with `GIT_TERMINAL_PROMPT=0` (there is no terminal, so a push
 that needs a password fails with git's message instead of hanging) and
 `GIT_EDITOR=true` (the message comes from the box). Paths follow `--`, and
