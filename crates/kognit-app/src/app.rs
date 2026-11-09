@@ -113,6 +113,11 @@ pub struct KognitApp {
     /// Git's view of the workspace when the current ACP turn began, so
     /// edits made with tools that name no file are still caught.
     acp_git_before: Option<crate::gitwatch::Snapshot>,
+    /// Phone turns that ended while the screen was locked with the next
+    /// turn's message already waiting (`ChatActions::acp_turn_queued`).
+    /// Their review is held and joins the next turn's, so `acp_git_before`
+    /// keeps the first of them until then. Zero otherwise.
+    acp_turns_held: usize,
     /// Agents waiting for a command to finish.
     acp_waiters: Vec<(
         u64,
@@ -203,6 +208,7 @@ impl KognitApp {
             acp_terminal_seq: 0,
             acp_native_before: std::collections::HashMap::new(),
             acp_git_before: None,
+            acp_turns_held: 0,
             acp_waiters: Vec::new(),
             output_log_tx,
             output_log_rx,
@@ -3085,11 +3091,15 @@ impl eframe::App for KognitApp {
         }
         if actions.acp_turn_started {
             // A phone turn brings the snapshot taken as its message arrived.
-            self.acp_git_before = actions.acp_baseline.or_else(|| {
-                self.files
-                    .root()
-                    .and_then(|r| crate::gitwatch::take(std::path::Path::new(r)))
-            });
+            // While earlier turns' reviews are held (below), theirs stays:
+            // the one review covers everything since the first of them.
+            if self.acp_turns_held == 0 {
+                self.acp_git_before = actions.acp_baseline.or_else(|| {
+                    self.files
+                        .root()
+                        .and_then(|r| crate::gitwatch::take(std::path::Path::new(r)))
+                });
+            }
             // A turn started from the user's phone: Kognit's own turns hand
             // the tools the editor's state when the prompt is sent, this one
             // gets it now.
@@ -3112,13 +3122,28 @@ impl eframe::App for KognitApp {
                 None => self.acp_changes.push(change),
             }
         }
-        if actions.acp_turn_done {
+        if actions.acp_turn_done && actions.acp_turn_queued {
+            // The next phone turn is already waiting: both ran while the
+            // screen was locked, and the disk holds its edits too. Hold this
+            // turn's review (its snapshot and announced files stay put) and
+            // review everything together when the last waiting turn ends.
+            self.acp_turns_held += 1;
+        } else if actions.acp_turn_done {
+            let turns = self.acp_turns_held + 1;
+            self.acp_turns_held = 0;
             self.collect_native_edits();
             // As for the API runs above: the tree is read again after every
             // turn, reviewed changes or not.
             self.files.refresh();
             let changes = std::mem::take(&mut self.acp_changes);
             if !changes.is_empty() {
+                if turns > 1 {
+                    self.chat.info(format!(
+                        "{turns} turns from your phone ended while the screen was locked; \
+                         their changes are reviewed together, from before the first turn \
+                         to after the last."
+                    ));
+                }
                 let active = self.current_doc_key();
                 self.on_agent_finished(changes, active);
             }

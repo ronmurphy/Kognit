@@ -839,11 +839,24 @@ bare, and cope with turns it did not start.
   the screen is locked, and the first frame after the unlock finds all
   their events at once. `poll_acp` stops draining at each turn's end and
   asks for another frame at once, so every turn reaches the app (start,
-  edits, end) in a frame of its own and is reviewed against its own
-  `TurnBaseline`. Drained in one go, the last turn's baseline replaced the
-  earlier ones before the app compared against them, and a file a shell
-  command changed in an earlier turn was left out of the review (found by
-  the locked-screen review test, 2026-11-09). Still lost: a turn whose
+  edits, end) in a frame of its own. Drained in one go, the last turn's
+  baseline replaced the earlier ones before the app compared against
+  them, and a file a shell command changed in an earlier turn was left
+  out of the review (found by the locked-screen review test, 2026-11-09).
+  The turns are still reviewed *together*, though: at a turn's end
+  `poll_acp` reads one event further, and if it is the next turn's
+  `TurnBaseline` (its message arrived while the screen was locked) it sets
+  `ChatActions::acp_turn_queued`. The app then holds the review
+  (`acp_turns_held`): it keeps the first turn's baseline and announced
+  files through the following turns' starts and collects everything when
+  the last waiting turn ends, with a note saying how many turns it
+  covers. Reviewing each turn alone would compare the first turn's
+  baseline with a disk that already holds the later turns' edits, so the
+  first review would show those as its own, and rejecting them would
+  bring back text the first turn removed on purpose, which the next
+  review would then show as an addition (seen in the rerun of the test).
+  An event read past the end that is not a snapshot is kept in
+  `held_event` and handled first next frame. Still lost: a turn whose
   events are queued when Kognit is restarted before the unlock (git has
   those).
 - **Testing.** The fake agent plays all of this on a `/remote-control`

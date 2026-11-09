@@ -9,7 +9,29 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### Phone turns that piled up while the screen was locked are reviewed one by one - commit: pending
+### Phone turns that piled up while the screen was locked are reviewed as one - commit: pending
+- Found by rerunning the locked-screen review test with Auto-apply off:
+  the review now waited, and every file was in it, but the first turn's
+  review also showed the second turn's edit to ROADMAP.md, because the
+  disk already held it. Rejecting that change would have brought back a
+  line the first turn had removed on purpose, and the second turn's
+  review would then have shown that line as an addition.
+- Now, when a turn ends and the next phone turn's snapshot is already
+  waiting in the channel (its message arrived while the screen was
+  locked), the chat flags it (`ChatActions::acp_turn_queued`) and the app
+  holds the review: the first turn's snapshot and announced files stay,
+  and the last waiting turn's end reviews everything since the first,
+  with a note saying how many turns it covers. A file both turns touched
+  is reviewed once, from before the first to after the last. An event
+  read past a turn's end that is not a snapshot is held for the next
+  frame (`held_event`).
+- Tested: the unit test for queued turns now checks the flag (set on the
+  first turn, clear on the second), and a new one checks that an event
+  between the turns is held and handled next frame. The locked-screen
+  test on the laptop is to rerun.
+- Files: `chat.rs`, `app.rs`, `ARCHITECTURE.md`, `README.md`.
+
+### Phone turns that piled up while the screen was locked are reviewed one by one - commit: 66033f3
 - Found by the locked-screen review test: four phone turns ran while the
   screen was locked, and Kognit (which handles no events until it can
   draw) took them in at once when it was unlocked. They became one

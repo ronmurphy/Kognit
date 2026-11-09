@@ -247,6 +247,12 @@ pub struct ChatActions {
     pub acp_baseline: Option<crate::gitwatch::Snapshot>,
     /// ACP backend: the agent finished a turn; time to review what it wrote.
     pub acp_turn_done: bool,
+    /// With `acp_turn_done`: the next turn from the phone was already
+    /// waiting behind this one (its message arrived while a locked screen
+    /// kept the window from drawing). The app holds this turn's review and
+    /// folds it into that turn's, so a file both turns touched is shown
+    /// once, from before the first turn to after the last.
+    pub acp_turn_queued: bool,
     /// ACP backend: terminal requests (create/output/wait/kill/release).
     pub acp_terminal: Vec<AcpEvent>,
 }
@@ -344,6 +350,10 @@ pub struct ChatPanel {
     /// The workspace as the phone's latest message found it, until the
     /// turn it starts takes it (see `ChatActions::acp_baseline`).
     phone_baseline: Option<crate::gitwatch::Snapshot>,
+    /// An event read while looking one past a turn's end for the next
+    /// turn's snapshot (see `poll_acp`). A channel can't give an event
+    /// back, so it is kept here and handled first on the next poll.
+    held_event: Option<AcpEvent>,
     /// New chat with Remote Control on: the app should start the agent now
     /// (see `take_agent_request`).
     agent_wanted: bool,
@@ -462,6 +472,7 @@ impl ChatPanel {
             phone_turn: false,
             phone_turn_stopped: false,
             phone_baseline: None,
+            held_event: None,
             agent_wanted: false,
             wake: None,
             acp_last_shown: String::new(),
@@ -684,6 +695,7 @@ impl ChatPanel {
         // then ends the connection and the child process is shut down.
         self.acp = None;
         self.acp_rx = None;
+        self.held_event = None; // from the agent that is gone
         self.acp_ready = false;
         self.acp_session_id = None;
         self.acp_usage = None;
@@ -786,7 +798,16 @@ impl ChatPanel {
             return;
         };
         let mut keep = true;
-        while let Ok(ev) = rx.try_recv() {
+        loop {
+            // An event held back last frame (see the end of this function)
+            // comes before anything new in the channel.
+            let ev = match self.held_event.take() {
+                Some(ev) => ev,
+                None => match rx.try_recv() {
+                    Ok(ev) => ev,
+                    Err(_) => break, // nothing waiting (or the agent is gone)
+                },
+            };
             match ev {
                 AcpEvent::Agent(name) => self.acp_agent_name = Some(name),
                 AcpEvent::Ready {
@@ -1119,6 +1140,23 @@ impl ChatPanel {
             if actions.acp_turn_done {
                 self.wake_soon();
                 break;
+            }
+        }
+        // Look one event past the turn's end. The next phone turn's
+        // snapshot there means its message arrived while this turn ran
+        // unseen (the screen was locked), and the disk already holds that
+        // turn's edits too: reviewing this turn alone would show them as
+        // this turn's, and rejecting them would bring back text this turn
+        // replaced on purpose. So the app is told to review both as one.
+        // Anything else read here is held for the next frame.
+        if actions.acp_turn_done && keep {
+            match rx.try_recv() {
+                Ok(AcpEvent::TurnBaseline(snapshot)) => {
+                    self.phone_baseline = Some(snapshot);
+                    actions.acp_turn_queued = true;
+                }
+                Ok(other) => self.held_event = Some(other),
+                Err(_) => {}
             }
         }
         if keep {
@@ -4319,11 +4357,18 @@ mod tests {
         assert!(first.acp_turn_started && first.acp_turn_done);
         let base = first.acp_baseline.expect("the first turn's snapshot");
         assert_eq!(base.paths(), [std::path::PathBuf::from("one.md")]);
+        // The second turn's snapshot was right behind: the app is told to
+        // hold this turn's review and fold it into the next.
+        assert!(first.acp_turn_queued);
 
         let second = panel.poll_events();
         assert!(second.acp_turn_started && second.acp_turn_done);
         let base = second.acp_baseline.expect("the second turn's snapshot");
         assert_eq!(base.paths(), [std::path::PathBuf::from("two.md")]);
+        assert!(
+            !second.acp_turn_queued,
+            "nothing waits behind the last turn"
+        );
 
         let after = panel.poll_events();
         assert!(!after.acp_turn_started && !after.acp_turn_done);
@@ -4338,6 +4383,45 @@ mod tests {
             .collect();
         assert_eq!(users.len(), 2);
         assert!(users[0].ends_with("first") && users[1].ends_with("second"));
+    }
+
+    /// Looking past a turn's end may read an event that is not the next
+    /// turn's snapshot. It must not be lost: it is held and handled first
+    /// on the next poll, and the turn after it is not taken as queued.
+    #[test]
+    fn an_event_read_past_a_turns_end_is_kept_for_the_next_frame() {
+        use crate::gitwatch::Snapshot;
+        let mut panel = ChatPanel::new();
+        panel.acp_ready = true;
+        let (tx, rx) = mpsc::unbounded_channel::<AcpEvent>();
+        panel.acp_rx = Some(rx);
+        for ev in [
+            AcpEvent::TurnBaseline(Snapshot::of(&["one.md"])),
+            AcpEvent::UserText("first".into()),
+            AcpEvent::CycleEnded,
+            AcpEvent::Note("between turns".into()),
+            AcpEvent::TurnBaseline(Snapshot::of(&["two.md"])),
+            AcpEvent::UserText("second".into()),
+            AcpEvent::CycleEnded,
+        ] {
+            tx.send(ev).unwrap();
+        }
+        let has_note = |panel: &ChatPanel| {
+            panel
+                .entries
+                .iter()
+                .any(|e| matches!(e, Entry::Info(t) if t == "between turns"))
+        };
+        let first = panel.poll_events();
+        assert!(first.acp_turn_done);
+        assert!(!first.acp_turn_queued, "a note, not a snapshot, came next");
+        assert!(!has_note(&panel), "the note is held, not shown yet");
+
+        let second = panel.poll_events();
+        assert!(has_note(&panel), "the held note comes first");
+        assert!(second.acp_turn_started && second.acp_turn_done);
+        let base = second.acp_baseline.expect("the second turn's snapshot");
+        assert_eq!(base.paths(), [std::path::PathBuf::from("two.md")]);
     }
 
     /// New chat starts the agent at once only with Remote Control on and an

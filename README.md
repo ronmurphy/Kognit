@@ -429,8 +429,9 @@ computer, with Kognit open:
   pauses while locked and catches up when you unlock. Meanwhile Kognit's
   card tools and screenshots answer at once that you're away, instead of
   waiting. Edits the agent made while it was locked are in the review when
-  you unlock, as usual (unless Kognit was restarted before you unlocked;
-  then check `git diff`).
+  you unlock, as usual; if several turns ran meanwhile, their changes are
+  reviewed together, with each file shown once (unless Kognit was
+  restarted before you unlocked; then check `git diff`).
 - While connected, the conversation is also stored on Anthropic's
   servers, as with any Remote Control session.
 
