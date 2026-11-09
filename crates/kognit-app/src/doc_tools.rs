@@ -3446,6 +3446,7 @@ mod tests {
             url: "https://docs.rs/x".into(),
             title: "x".into(),
             markdown: "é".repeat(MAX_PAGE_CHARS + 5),
+            forms: Vec::new(),
         };
         let text = page_for_model(&page);
         assert!(

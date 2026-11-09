@@ -248,7 +248,8 @@ checkbox was invisible.
   as coloured names with a small letter (M, A, U, !).
 - **Web** is a tab beside the Editor. A row of Back, Forward, Reload, a
   Web/Crates choice and the address box (which takes words to search);
-  under it the page's title with Browser and Copy; then the page as
+  under it the page's title with Open in browser and Copy, and one row
+  per search box the page has (a text box and Search); then the page as
   Markdown. Links open in the pane; Ctrl+click goes to the browser.
 - Icons come from Font Awesome code points in the embedded Nerd Font
   (refresh, undo, branch, arrows, tick, warning): the arrow characters

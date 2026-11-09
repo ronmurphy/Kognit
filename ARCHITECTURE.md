@@ -528,6 +528,18 @@ shows the chat. htmd parses with html5ever (pure Rust, about fifteen small
 crates); `markup5ever_rcdom` is its DOM, depended on directly at the same
 version so `web.rs` can walk the tree.
 
+Forms are skipped in the Markdown, but a site's search box is too useful
+to lose. `web::search_forms` walks the whole tree for `get` forms with a
+box for words (`<input type=text|search>` or a `<textarea>`), keeps each
+one's action, field name, hint and hidden fields as a `SearchForm` on the
+`Page`, and the pane draws up to three of them above the page.
+`SearchForm::url_for` builds the address a browser would have gone to.
+Forms that post, or hold a password field, are left out: those need the
+real browser, which is what **Open in browser** is for (also shown for a
+page that failed to load). duckduckgo.com's own box is sent to the
+plain-HTML results the address bar uses, since its normal results page is
+built by scripts.
+
 From the tree, the page's `<main>` (else `<article>`, else everything) is
 converted, with navigation, headers, footers, forms, scripts and pictures
 skipped. Two sites read badly as HTML and are special-cased:

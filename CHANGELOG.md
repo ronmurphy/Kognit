@@ -9,7 +9,26 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### View ▸ Layout stays open while a layout's name is typed - commit: pending
+### The Web pane shows a page's own search box, and "Open in browser" is clearer - commit: pending
+- Brad's report: sites you have to click into and type (search sites
+  and the like) could not be used, since the Markdown view has no forms.
+- A page's search boxes are now drawn above the page: every `get` form
+  with a box for words, up to three, each a text box and a Search
+  button. Enter or the button goes where the form would have. Forms that
+  post or ask for a password are left out. duckduckgo.com's own box goes
+  to the plain-HTML results.
+- The "Browser" button is now "Open in browser", says in its tip what it
+  is for, and is also there for a page that failed to load or is still
+  loading.
+- An embedded engine (WebKitGTK through `wry`) stays an idea: on Wayland
+  it wants a GTK window, so it would be a window of its own.
+- Tested: a unit test for finding forms and building their addresses;
+  live in the test copy, docs.rs showed "Find crate" and typing "egui"
+  went to its search.
+- Files: `web.rs`, `web_pane.rs`, `doc_tools.rs` (a test), `README.md`,
+  `ARCHITECTURE.md`, `docs/UI-DESIGN.md`.
+
+### View ▸ Layout stays open while a layout's name is typed - commit: c70eb8d
 - Brad's report: clicking the Name box in View ▸ Layout closed the menu
   (an egui menu closes on any click inside it), so a layout could never
   be saved by name.

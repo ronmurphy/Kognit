@@ -36,6 +36,147 @@ pub struct Page {
     pub url: String,
     pub title: String,
     pub markdown: String,
+    /// The page's search boxes (see `SearchForm`). The Markdown has no
+    /// forms, so the pane draws these itself, above the page.
+    pub forms: Vec<SearchForm>,
+}
+
+/// A form on a page that takes typed words and is sent in the address
+/// (`method="get"`): a site's search box, mostly. Enough to search a site
+/// from the pane without a browser engine. Forms that post, log in, or
+/// need scripts are left to the browser.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchForm {
+    /// Where the form goes, as an absolute URL.
+    pub action: String,
+    /// The name the typed words are sent under (`q`, mostly).
+    pub field: String,
+    /// What the box says while empty: the page's own hint, or "Search".
+    pub hint: String,
+    /// The form's hidden fields, sent along unchanged.
+    pub hidden: Vec<(String, String)>,
+}
+
+/// How many search boxes of one page are shown.
+const MAX_FORMS: usize = 3;
+
+impl SearchForm {
+    /// The site the form searches, for the button's tip.
+    pub fn host(&self) -> String {
+        Url::parse(&self.action)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .unwrap_or_default()
+    }
+
+    /// The address that sending the form with `words` leads to.
+    pub fn url_for(&self, words: &str) -> String {
+        // duckduckgo.com's own results page is built by scripts; the
+        // plain-HTML one the address bar uses is not.
+        let host_is_ddg = Url::parse(&self.action)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.ends_with("duckduckgo.com")))
+            .unwrap_or(false);
+        if host_is_ddg && self.field == "q" {
+            return search_url(words, Engine::Web);
+        }
+        let Ok(mut url) = Url::parse(&self.action) else {
+            return self.action.clone();
+        };
+        // A form replaces whatever query its action had, as browsers do.
+        url.set_query(None);
+        {
+            let mut q = url.query_pairs_mut();
+            for (k, v) in &self.hidden {
+                q.append_pair(k, v);
+            }
+            q.append_pair(&self.field, words);
+        }
+        url.to_string()
+    }
+}
+
+/// The search boxes of an HTML page at `url`: every `get` form with a box
+/// for words, the first few of them.
+pub fn search_forms(url: &str, html: &str) -> Vec<SearchForm> {
+    let converter = htmd::HtmlToMarkdown::builder().build();
+    let Ok(tree) = converter.html_to_tree(html) else {
+        return Vec::new();
+    };
+    let mut forms = Vec::new();
+    find_all(&tree, &|n| is_element(n, "form"), &mut forms);
+    let mut out: Vec<SearchForm> = Vec::new();
+    for form in &forms {
+        // No method means `get`.
+        let method = attr(form, "method").unwrap_or_default().to_lowercase();
+        if !(method.is_empty() || method == "get") {
+            continue;
+        }
+        // No action means the page itself.
+        let action = attr(form, "action").unwrap_or_default();
+        let Some(action) = resolve(url, &action) else {
+            continue;
+        };
+        let mut inputs = Vec::new();
+        find_all(
+            form,
+            &|n| is_element(n, "input") || is_element(n, "textarea"),
+            &mut inputs,
+        );
+        let mut field: Option<(String, String)> = None; // (name, hint)
+        let mut hidden = Vec::new();
+        let mut secret = false;
+        for input in &inputs {
+            let Some(name) = attr(input, "name").filter(|n| !n.is_empty()) else {
+                continue;
+            };
+            let kind = if is_element(input, "textarea") {
+                "text".to_owned()
+            } else {
+                attr(input, "type").unwrap_or_default().to_lowercase()
+            };
+            match kind.as_str() {
+                "" | "text" | "search" => {
+                    if field.is_none() {
+                        let hint = attr(input, "placeholder")
+                            .or_else(|| attr(input, "aria-label"))
+                            .or_else(|| attr(input, "title"))
+                            .map(|h| squash(&h))
+                            .filter(|h| !h.is_empty())
+                            .unwrap_or_else(|| "Search".to_owned());
+                        field = Some((name, hint));
+                    }
+                }
+                "hidden" => hidden.push((name, attr(input, "value").unwrap_or_default())),
+                // A form with a password is a login, not a search.
+                "password" => secret = true,
+                _ => {}
+            }
+        }
+        let Some((field, hint)) = field else {
+            continue;
+        };
+        if secret {
+            continue;
+        }
+        let found = SearchForm {
+            action,
+            field,
+            hint,
+            hidden,
+        };
+        // Sites repeat their search box (header and footer, say).
+        if !out
+            .iter()
+            .any(|f| f.action == found.action && f.field == found.field)
+        {
+            out.push(found);
+        }
+        if out.len() == MAX_FORMS {
+            break;
+        }
+    }
+    out
 }
 
 /// Where a search goes.
@@ -299,6 +440,7 @@ pub fn page_from(url: &str, content_type: &str, body: &str) -> Page {
         url: url.to_owned(),
         title,
         markdown,
+        forms: Vec::new(),
     };
     if content_type.contains("html") || (content_type.is_empty() && body.contains("<html")) {
         if is_ddg_results(url) {
@@ -308,7 +450,9 @@ pub fn page_from(url: &str, content_type: &str, body: &str) -> Page {
         }
         let (title, markdown) = html_to_markdown(body);
         let title = if title.is_empty() { name } else { title };
-        return page(title, markdown);
+        let mut page = page(title, markdown);
+        page.forms = search_forms(url, body);
+        return page;
     }
     if content_type.contains("markdown") || url.ends_with(".md") {
         return page(name, body.to_owned());
@@ -481,6 +625,7 @@ fn ddg_results(url: &str, html: &str) -> Option<Page> {
         url: url.to_owned(),
         title: format!("Search: {query}"),
         markdown: md,
+        forms: Vec::new(),
     })
 }
 
@@ -583,6 +728,7 @@ async fn crate_page(
         url: url.to_owned(),
         title: format!("{name} {version} - crates.io"),
         markdown: md,
+        forms: Vec::new(),
     })
 }
 
@@ -614,6 +760,7 @@ async fn crate_search(f: &Fetcher, url: &str, q: &str) -> Result<Page, String> {
         url: url.to_owned(),
         title: format!("Crates: {q}"),
         markdown: md,
+        forms: Vec::new(),
     })
 }
 
@@ -674,6 +821,47 @@ mod tests {
             .as_deref(),
             Some("https://example.com/a")
         );
+    }
+
+    #[test]
+    fn search_boxes_are_found_and_sent_in_the_address() {
+        let html = "<html><body>\
+            <header><form action='/search' role='search'>\
+              <input type='hidden' name='lang' value='en'>\
+              <input type='search' name='q' placeholder=' Search  the docs '>\
+              <button>Go</button></form></header>\
+            <form action='/search'><input name='q'></form>\
+            <form method='post' action='/comment'><input name='text'></form>\
+            <form action='/login'><input name='user'><input type='password' name='p'></form>\
+            <form action='/vote'><input type='checkbox' name='yes'></form>\
+            <form><textarea name='words' aria-label='Ask'></textarea></form>\
+            </body></html>";
+        let forms = search_forms("https://example.org/docs/page?x=1", html);
+        // The repeat, the post, the login and the checkbox are left out.
+        assert_eq!(forms.len(), 2, "{forms:?}");
+        assert_eq!(forms[0].hint, "Search the docs");
+        assert_eq!(
+            forms[0].url_for("two words"),
+            "https://example.org/search?lang=en&q=two+words"
+        );
+        // No action: the page itself, with its old query replaced.
+        assert_eq!(forms[1].hint, "Ask");
+        assert_eq!(
+            forms[1].url_for("hi"),
+            "https://example.org/docs/page?words=hi"
+        );
+        // The page keeps its forms; other kinds of page have none.
+        let page = page_from("https://example.org/", "text/html", html);
+        assert_eq!(page.forms.len(), 2);
+        assert!(page_from("https://example.org/a.txt", "text/plain", "x")
+            .forms
+            .is_empty());
+        // DuckDuckGo's own box goes to the plain-HTML results.
+        let ddg = search_forms(
+            "https://duckduckgo.com/",
+            "<form action='/'><input name='q' type='text'></form>",
+        );
+        assert_eq!(ddg[0].url_for("rust"), search_url("rust", Engine::Web));
     }
 
     #[test]

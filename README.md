@@ -165,8 +165,11 @@ layer can be understood on its own.
   (DuckDuckGo) or crates.io (the menu beside the address). A crate's page
   is built from crates.io's API: description, the `Cargo.toml` line,
   docs.rs and repository links, downloads, versions and the README.
-  docs.rs and other documentation read well; pages built by JavaScript do
-  not, and **Browser** opens those in your own. **Copy** puts the page on
+  A page's own search box (docs.rs's "Find crate", a wiki's search) is
+  shown above the page: type in it and press Enter to search that site.
+  docs.rs and other documentation read well; pages built by JavaScript,
+  logins and other forms do not, and **Open in browser** hands those to
+  your default browser. **Copy** puts the page on
   the clipboard as Markdown, ready to paste into the chat. Pictures are
   left out.
 - Review Claude's changes as a diff before they land: accept or reject each

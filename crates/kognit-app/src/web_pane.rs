@@ -27,6 +27,12 @@ const START: &[(&str, &str)] = &[
     ),
 ];
 
+/// The button that hands the page to the user's own browser, for pages
+/// that need what this pane has not: scripts, logins, forms that post.
+const OPEN_IN_BROWSER: &str = "Open in browser";
+const OPEN_IN_BROWSER_TIP: &str = "Open this page in your default web browser \
+     (for pages that need JavaScript, a login, or typing into the page)";
+
 /// A fetched page, or why not, tagged with the navigation it answers.
 type Reply = (u64, Result<Page, String>);
 
@@ -37,6 +43,8 @@ pub struct WebPane {
     history: Vec<String>,
     at: usize,
     page: Option<Page>,
+    /// What is typed in each of the page's search boxes (`Page::forms`).
+    form_words: Vec<String>,
     error: Option<String>,
     /// The address being fetched.
     loading: Option<String>,
@@ -60,6 +68,7 @@ impl Default for WebPane {
             history: Vec::new(),
             at: 0,
             page: None,
+            form_words: Vec::new(),
             error: None,
             loading: None,
             generation: 0,
@@ -109,6 +118,7 @@ impl WebPane {
                     // Show where the page ended up (after redirects), but
                     // keep the history entry the user asked for.
                     self.address = page.url.clone();
+                    self.form_words = vec![String::new(); page.forms.len()];
                     self.page = Some(page);
                 }
                 Err(e) => self.error = Some(e),
@@ -192,14 +202,25 @@ impl WebPane {
             }
         });
 
+        // A page that failed to load, or is still loading, can still go to
+        // the browser: that is often why it failed (it needs scripts).
+        if self.page.is_none() {
+            if let Some(url) = self.history.get(self.at) {
+                if ui
+                    .small_button(OPEN_IN_BROWSER)
+                    .on_hover_text(OPEN_IN_BROWSER_TIP)
+                    .clicked()
+                {
+                    ctx.open_url(egui::OpenUrl::new_tab(url));
+                }
+            }
+        }
         // The page's title, and what can be done with it.
         if let Some(page) = &self.page {
             ui.horizontal(|ui| {
                 if ui
-                    .small_button("Browser")
-                    .on_hover_text(
-                        "Open this page in your web browser (for pages that need JavaScript)",
-                    )
+                    .small_button(OPEN_IN_BROWSER)
+                    .on_hover_text(OPEN_IN_BROWSER_TIP)
                     .clicked()
                 {
                     ctx.open_url(egui::OpenUrl::new_tab(&page.url));
@@ -214,6 +235,32 @@ impl WebPane {
                 ui.add(egui::Label::new(egui::RichText::new(&page.title).strong()).truncate())
                     .on_hover_text(&page.url);
             });
+        }
+        // The page's search boxes. The Markdown view has no forms, so each
+        // is drawn here: words and Enter (or the button) go where the form
+        // would have sent them.
+        if let Some(page) = &self.page {
+            for (form, words) in page.forms.iter().zip(self.form_words.iter_mut()) {
+                ui.horizontal(|ui| {
+                    let field = ui.add(
+                        egui::TextEdit::singleline(words)
+                            .hint_text(&form.hint)
+                            .desired_width(240.0),
+                    );
+                    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let host = form.host();
+                    let button = ui
+                        .add_enabled(
+                            !words.trim().is_empty(),
+                            egui::Button::new("Search").small(),
+                        )
+                        .on_hover_text(format!("Search {host} (this page's own search box)"))
+                        .clicked();
+                    if (enter || button) && !words.trim().is_empty() {
+                        go = Some((form.url_for(words.trim()), true));
+                    }
+                });
+            }
         }
         if let Some(url) = &self.loading {
             ui.horizontal(|ui| {
