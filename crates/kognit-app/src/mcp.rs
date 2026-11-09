@@ -28,6 +28,7 @@ use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -318,7 +319,23 @@ struct Shared {
     tools: Value,
     context: Mutex<Option<ToolContext>>,
     activity: Activity,
+    /// The user is away from the computer: the turn running now came from
+    /// their phone (Remote Control), where Kognit's approval cards cannot
+    /// be answered. `AtomicBool` so the GUI thread can flip it while
+    /// connection tasks read it, without a lock.
+    away: AtomicBool,
 }
+
+/// The tools that show an approval card before they act. With the user away
+/// they are refused at once (see `AWAY`), rather than left waiting.
+const NEED_APPROVAL: [&str; 4] = ["run_command", "get_diagnostics", "run_tests", "git_commit"];
+
+/// What those tools answer while the user is away.
+const AWAY: &str = "Not run: the user is away from the computer, working from their \
+phone through Claude Code's Remote Control, and Kognit's approval card for this tool \
+can only be answered at the computer. Use your own tools instead (your Bash tool for \
+commands, checks, tests and git commits): their permission prompts reach the \
+user's phone.";
 
 /// The running server. It lives as long as Kognit: the thread it runs on
 /// is never stopped, like the inspector's.
@@ -343,6 +360,7 @@ impl Server {
             tools: tool_list(),
             context: Mutex::new(None),
             activity,
+            away: AtomicBool::new(false),
         });
         let endpoint = Endpoint {
             url: format!("http://{addr}/mcp"),
@@ -375,6 +393,12 @@ impl Server {
     /// Give the tools the GUI's current state (called at each turn).
     pub fn set_context(&self, context: ToolContext) {
         set_context(&self.shared, context);
+    }
+
+    /// Whether the user is away (a turn from their phone is running), so
+    /// that the tools needing an approval card say so instead of waiting.
+    pub fn set_away(&self, away: bool) {
+        self.shared.away.store(away, Ordering::Relaxed);
     }
 }
 
@@ -659,7 +683,9 @@ async fn call_tool(shared: &Shared, name: &str, args: &Value) -> Value {
     let id = shared.activity.call_started(name, args);
     // Wake the GUI so the MCP pane shows the call now, and again when it ends.
     context.egui.request_repaint();
+    let away = shared.away.load(Ordering::Relaxed);
     let outcome = match name {
+        _ if away && NEED_APPROVAL.contains(&name) => ToolOutcome::Err(AWAY.into()),
         UNSAVED_FILES => unsaved_files(&context),
         "insert_at_cursor" => insert_at_cursor(shared, &context, args).await,
         _ => context.tools().execute(name, args).await,
@@ -818,6 +844,7 @@ mod tests {
             tools: tool_list(),
             context: Mutex::new(None),
             activity: Activity::default(),
+            away: AtomicBool::new(false),
         };
         if let Some(root) = root {
             let (interact, _) = kognit_ai::interact::channel();
@@ -920,6 +947,54 @@ mod tests {
         )
         .await;
         assert_eq!(run["result"]["isError"], true);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn while_the_user_is_away_card_tools_say_so_instead_of_asking() {
+        let root = std::env::temp_dir().join(format!("kognit-mcp-away-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let shared = shared_with(None);
+        // Keep the card channel's receiving end, to see whether anything asks.
+        let (interact, mut cards) = kognit_ai::interact::channel();
+        set_context(
+            &shared,
+            ToolContext {
+                root: Some(root.clone()),
+                doc_path: None,
+                doc_text: String::new(),
+                caret: CaretInfo::default(),
+                interact,
+                output_log: None,
+                tasks: None,
+                problems: None,
+                egui: egui::Context::default(),
+                open_buffers: Vec::new(),
+                edits: None,
+            },
+        );
+        shared.away.store(true, Ordering::Relaxed);
+        for (tool, args) in [
+            ("run_command", json!({ "command": "true" })),
+            ("git_commit", json!({ "message": "m", "paths": ["a"] })),
+        ] {
+            let call = answer(
+                &shared,
+                &request("tools/call", json!({ "name": tool, "arguments": args })),
+            )
+            .await;
+            assert_eq!(call["result"]["isError"], true, "{tool}");
+            let text = call["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("Use your own tools"), "{tool}: {text}");
+        }
+        assert!(cards.try_recv().is_err(), "no approval card was shown");
+        // Tools without a card carry on as usual.
+        let call = answer(
+            &shared,
+            &request("tools/call", json!({ "name": "unsaved_files" })),
+        )
+        .await;
+        assert_eq!(call["result"]["isError"], false);
         let _ = std::fs::remove_dir_all(&root);
     }
 

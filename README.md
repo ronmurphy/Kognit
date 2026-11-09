@@ -321,6 +321,24 @@ call it makes, newest first, with its arguments, a clock while it runs,
 how it ended and how long it took. Click a call to see the arguments and
 the result the agent got back.
 
+**Working from your phone.** Claude Code's Remote Control works inside
+Kognit. Send `/remote-control` in the chat (with Claude Code as the
+agent, signed in with your claude.ai subscription). The reply is a link
+that opens the same conversation in the Claude app or at claude.ai/code.
+Messages you type there run on this computer, with Kognit open:
+- In Kognit's chat, the message shows with a phone icon, and the reply
+  appears as it comes.
+- Commands show in the Tasks pane, and files Claude changes wait in the
+  review for when you are back.
+- Claude Code's own permission prompts appear on your phone. Answer them
+  there, and the card in Kognit closes by itself.
+- Kognit's own tools that ask on a card (`run_command`, `git_commit` and
+  the checks) can't be answered from the phone. During a phone turn they
+  tell Claude to use its own Bash instead.
+- `/remote-control off` disconnects. The computer has to stay awake.
+- While connected, the conversation is also stored on Anthropic's
+  servers, as with any Remote Control session.
+
 ```bash
 npm install -g @anthropic-ai/claude-code @agentclientprotocol/claude-agent-acp
 ```

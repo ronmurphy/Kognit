@@ -200,6 +200,7 @@ impl KognitApp {
             app.start_inspection(&cc.egui_ctx);
         }
         app.rebuild_provider();
+        app.chat.set_wake(cc.egui_ctx.clone());
         // A first start with nothing set up opens the connect window, once.
         if !app.settings.connect_seen && app.provider.is_none() {
             app.connect.show(&app.rt);
@@ -2334,6 +2335,26 @@ impl KognitApp {
         let (mut first, rest): (Vec<_>, Vec<_>) =
             changes.into_iter().partition(|c| c.path == current);
         first.extend(rest);
+        if self.review.is_some() {
+            // A review is still open: the user is away, and another turn
+            // from their phone has ended. Queue these behind it, one entry
+            // per file, so the review shows the file's whole change.
+            for change in first {
+                match self
+                    .review_queue
+                    .iter_mut()
+                    .find(|c| c.path == change.path && c.applied && change.applied)
+                {
+                    Some(c) => c.after = change.after,
+                    None => self.review_queue.push_back(change),
+                }
+            }
+            self.chat.info(format!(
+                "{} changed {total} more file(s); they are reviewed after this one.",
+                self.chat.speaker()
+            ));
+            return;
+        }
         self.review_queue = first.into();
         if total > 1 {
             self.chat.info(format!(
@@ -2447,6 +2468,31 @@ impl KognitApp {
         let Some((key, review, applied)) = self.review.take() else {
             return;
         };
+        // The agent wrote this file itself, and it may have written it
+        // again while the review sat open (a turn from the user's phone).
+        // Writing the reviewed text now would wipe that out, so leave the
+        // file as it is; the newer change is reviewed next.
+        if applied {
+            if let Some(path) = &key {
+                let disk = std::fs::read_to_string(path).unwrap_or_default();
+                // Compared with `\n` line ends, so a file saved with
+                // Windows ones is not taken for a changed one.
+                if disk.replace("\r\n", "\n") != review.after().replace("\r\n", "\n") {
+                    let title = self.editor.doc.title();
+                    self.chat.info(format!(
+                        "{title} changed again while you were reviewing it, so it was left \
+                         as it is now. Its newer change comes next."
+                    ));
+                    self.changes
+                        .note_skipped(&key, "changed again during the review");
+                    if let Ok(doc) = Document::open(path) {
+                        self.editor.set_document(doc);
+                    }
+                    self.advance_review();
+                    return;
+                }
+            }
+        }
         let accepted = if apply {
             review.count(Decision::Accepted)
         } else {
@@ -2864,6 +2910,13 @@ impl eframe::App for KognitApp {
                 .files
                 .root()
                 .and_then(|r| crate::gitwatch::take(std::path::Path::new(r)));
+            // A turn started from the user's phone: Kognit's own turns hand
+            // the tools the editor's state when the prompt is sent, this one
+            // gets it now.
+            if self.chat.in_phone_turn() {
+                let agent = self.agent_context();
+                self.chat.set_tool_context(ctx, &agent);
+            }
         }
         // Proposed edits from Kognit's tools arrive before the turn's end
         // (the agent waits for each tool's answer), so they join this

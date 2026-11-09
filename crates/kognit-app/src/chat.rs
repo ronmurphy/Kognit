@@ -328,9 +328,23 @@ pub struct ChatPanel {
     acp_queued_prompt: Option<acp::Prompt>,
     /// Set by `submit_acp`, read once by `poll_events`.
     acp_turn_started: bool,
+    /// The turn running now was started from another device: the user
+    /// typed a message on their phone (the Claude app, with Claude Code's
+    /// Remote Control on). Kognit sent no prompt for it, so it ends when
+    /// the agent reports the cycle over (`AcpEvent::CycleEnded`).
+    phone_turn: bool,
+    /// The user pressed Stop during a phone turn: end it here even if the
+    /// agent never reports the cycle over.
+    phone_turn_stopped: bool,
+    /// The window, so events from the agent can wake it. A message from the
+    /// phone arrives while Kognit is idle, when nothing else redraws.
+    wake: Option<egui::Context>,
     /// The next ACP prompt must carry the Kognit guide: the agent was
     /// started without one (a resumed session).
     acp_needs_preamble: bool,
+    /// The user's words in the last prompt Kognit sent, to tell an agent
+    /// that echoes the prompt back from a message typed on the phone.
+    acp_last_shown: String,
     /// When each still-running tool row started, by entry index.
     tool_started: HashMap<usize, Instant>,
     /// Per assistant entry: the reply with `path:line` mentions turned into
@@ -424,7 +438,11 @@ impl ChatPanel {
             workspace: None,
             acp_queued_prompt: None,
             acp_turn_started: false,
+            phone_turn: false,
+            phone_turn_stopped: false,
+            wake: None,
             acp_needs_preamble: false,
+            acp_last_shown: String::new(),
             tool_started: HashMap::new(),
             linkified: HashMap::new(),
             pending_open: None,
@@ -491,6 +509,17 @@ impl ChatPanel {
         self.acp_command = acp_command.to_owned();
     }
 
+    /// Let events from an ACP agent wake the window (see `wake`). Called
+    /// once, when the app starts.
+    pub fn set_wake(&mut self, ctx: egui::Context) {
+        self.wake = Some(ctx);
+    }
+
+    /// A turn started on the user's phone is running (see `phone_turn`).
+    pub fn in_phone_turn(&self) -> bool {
+        self.phone_turn
+    }
+
     pub fn acp_agent_name(&self) -> Option<&str> {
         self.acp_agent_name.as_deref()
     }
@@ -514,6 +543,11 @@ impl ChatPanel {
         if self.busy {
             self.busy = false;
         }
+        self.phone_turn = false;
+        self.phone_turn_stopped = false;
+        if let Some(server) = &self.mcp {
+            server.set_away(false);
+        }
         self.entries.push(Entry::Info(note.to_owned()));
     }
 
@@ -530,8 +564,53 @@ impl ChatPanel {
         self.streaming_text.clear();
     }
 
+    /// A message from the user's phone started a turn while Kognit was idle.
+    /// Run it like one of Kognit's own: the chat shows the reply as it comes
+    /// and locks as usual, the Tasks pane and the end-of-turn review work.
+    fn start_phone_turn(&mut self, actions: &mut ChatActions) {
+        self.busy = true;
+        self.phone_turn = true;
+        self.phone_turn_stopped = false;
+        // The app snapshots the workspace so it can show what this turn
+        // changed, and gives Kognit's tools the editor's current state.
+        actions.acp_turn_started = true;
+        if let Some(server) = &self.mcp {
+            // Kognit's approval cards cannot be answered from the phone, so
+            // the tools that would show one say so instead of waiting. With
+            // auto-approve on there is no card, and they run as usual.
+            server.set_away(!self.auto_approve);
+        }
+        self.entries.push(Entry::Info(
+            "From your phone (Remote Control). Kognit's tools that need an approval \
+             card are paused for this turn; Claude Code's own prompts go to your phone."
+                .into(),
+        ));
+    }
+
+    /// The phone turn is over: what `PromptDone` does for Kognit's own.
+    /// `note` is a line for the transcript (why it ended, if not normally).
+    fn end_phone_turn(&mut self, actions: &mut ChatActions, note: Option<&str>) {
+        self.flush_streaming();
+        if let Some(note) = note {
+            self.entries.push(Entry::Info(note.to_owned()));
+        }
+        self.phone_turn = false;
+        self.phone_turn_stopped = false;
+        if let Some(server) = &self.mcp {
+            server.set_away(false);
+        }
+        self.busy = false;
+        actions.acp_turn_done = true;
+        self.autosave();
+    }
+
     /// Drain events from a running ACP agent.
     fn poll_acp(&mut self, actions: &mut ChatActions) {
+        // Stop during a phone turn: the agent was asked to cancel, but no
+        // prompt of Kognit's will come back to say the turn is over.
+        if self.phone_turn && self.phone_turn_stopped {
+            self.end_phone_turn(actions, Some("Stopped the turn from your phone."));
+        }
         let Some(mut rx) = self.acp_rx.take() else {
             return;
         };
@@ -589,13 +668,38 @@ impl ChatPanel {
                     self.acp_configs = list;
                 }
                 AcpEvent::UserText(t) => {
-                    // A replayed turn from a loaded session. A session Kognit
-                    // started has Kognit's note at the front of its first
-                    // prompt; show only what the user typed.
                     self.flush_streaming();
-                    let t = crate::claude_sessions::without_kognit_note(&t).trim();
-                    if !t.is_empty() {
-                        self.entries.push(Entry::User(t.to_owned()));
+                    // Some agents repeat the prompt Kognit just sent; that
+                    // is already in the transcript. (Claude Code does not.)
+                    let echo = self.busy
+                        && !self.phone_turn
+                        && !self.acp_last_shown.is_empty()
+                        && t.trim().ends_with(&self.acp_last_shown);
+                    if echo {
+                        // Nothing to add.
+                    } else if self.acp_ready {
+                        // The session is up, so this is not a replay: the
+                        // user typed it on another device (Remote Control).
+                        self.entries
+                            .push(Entry::User(format!("{PHONE} {}", t.trim())));
+                        if !self.busy {
+                            self.start_phone_turn(actions);
+                        }
+                    } else {
+                        // A replayed turn from a loaded session. A session
+                        // Kognit started has Kognit's note at the front of
+                        // its first prompt; show only what the user typed.
+                        let t = crate::claude_sessions::without_kognit_note(&t).trim();
+                        if !t.is_empty() {
+                            self.entries.push(Entry::User(t.to_owned()));
+                        }
+                    }
+                }
+                AcpEvent::CycleEnded => {
+                    // Kognit's own turns end with `PromptDone`, which comes
+                    // after this; only a phone turn ends here.
+                    if self.phone_turn {
+                        self.end_phone_turn(actions, None);
                     }
                 }
                 AcpEvent::ModeChanged(id) => {
@@ -876,6 +980,28 @@ impl ChatPanel {
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
         let (tx, rx) = mpsc::unbounded_channel();
+        // Pass the agent's events on through a small thread that wakes the
+        // window for each one. During a turn the chat redraws often anyway,
+        // but a message typed on the user's phone arrives while Kognit is
+        // idle, and egui only redraws on input or when asked to.
+        let rx = match self.wake.clone() {
+            Some(wake) => {
+                let (to_chat, from_thread) = mpsc::unbounded_channel();
+                let mut from_agent = rx;
+                std::thread::spawn(move || {
+                    // Ends when the agent's side closes or the chat drops
+                    // its receiver (the agent was stopped).
+                    while let Some(ev) = from_agent.blocking_recv() {
+                        if to_chat.send(ev).is_err() {
+                            break;
+                        }
+                        wake.request_repaint();
+                    }
+                });
+                from_thread
+            }
+            None => rx,
+        };
         let resume = self.acp_resume.take();
         self.ensure_mcp_started();
         let tools = self.mcp.as_ref().map(|m| m.endpoint().clone());
@@ -900,6 +1026,7 @@ impl ChatPanel {
         self.show_thinking = agent.show_thinking;
         // Anything still in the streaming buffer came before this message.
         self.flush_streaming();
+        self.acp_last_shown = shown.trim().to_owned();
         self.entries.push(Entry::User(shown));
         // Started before the guide is written, so it can say whether
         // Kognit's tools will be offered to the agent about to start.
@@ -908,7 +1035,13 @@ impl ChatPanel {
         }
         // A new agent session knows nothing about Kognit: its first prompt
         // carries the guide (the transcript shows only the user's words).
-        let prompt = if self.acp.is_none() || self.acp_needs_preamble {
+        // A slash command must reach the agent bare, so the guide waits for
+        // the next prompt.
+        let new_session = self.acp.is_none() || self.acp_needs_preamble;
+        let prompt = if new_session && is_slash_command(&prompt) {
+            self.acp_needs_preamble = true;
+            prompt
+        } else if new_session {
             self.acp_needs_preamble = false;
             format!("{}{prompt}", acp_preamble(agent, self.mcp.is_some()))
         } else {
@@ -935,6 +1068,22 @@ impl ChatPanel {
         }
     }
 
+    /// Close the card if nobody waits for its answer any more: the agent
+    /// withdrew the question, most often because the user answered it on
+    /// their phone (Remote Control shows Claude Code's prompts there too).
+    fn close_withdrawn_card(&mut self) {
+        if self
+            .pending_request
+            .as_ref()
+            .is_some_and(UserRequest::is_withdrawn)
+        {
+            if let Some(req) = self.pending_request.take() {
+                self.flush_streaming();
+                self.entries.push(Entry::Info(withdrawn_note(&req.prompt)));
+            }
+        }
+    }
+
     /// Start Kognit's MCP server (`mcp.rs`) if it is not running, so the
     /// next agent can be offered Kognit's tools. A failure is noted in the
     /// transcript and tried again with the next agent.
@@ -958,7 +1107,7 @@ impl ChatPanel {
     /// Hand the MCP tools this turn's state: the workspace, the editor's
     /// caret, and the channels to the approval cards, terminal, Tasks pane
     /// and Problems tab.
-    fn set_tool_context(&self, ctx: &egui::Context, agent: &AgentContext) {
+    pub fn set_tool_context(&self, ctx: &egui::Context, agent: &AgentContext) {
         let (Some(server), Some(interact)) = (&self.mcp, &self.acp_interact_tx) else {
             return;
         };
@@ -987,6 +1136,7 @@ impl ChatPanel {
     /// Pull the next tool question off the channel, auto-answering approvals
     /// the user has already said "always" to.
     fn poll_requests(&mut self) {
+        self.close_withdrawn_card();
         if self.pending_request.is_some() {
             return;
         }
@@ -994,6 +1144,9 @@ impl ChatPanel {
             return;
         };
         while let Ok(req) = rx.try_recv() {
+            if req.is_withdrawn() {
+                continue;
+            }
             if let UserPrompt::Approve {
                 remember_key,
                 detail,
@@ -1808,6 +1961,9 @@ impl ChatPanel {
             open_at: self.pending_open.take(),
             ..Default::default()
         };
+        // Before the agent's news, so the note about a card answered on the
+        // phone lands where it happened, ahead of what the agent did next.
+        self.close_withdrawn_card();
         // Temporarily take the receiver out of `self` so we can call other
         // `&mut self` methods inside the loop without a double borrow.
         self.poll_acp(&mut actions);
@@ -1947,6 +2103,13 @@ impl ChatPanel {
             return;
         }
         if self.backend == Backend::Acp {
+            // A slash command (`/remote-control`, `/compact`...) is for the
+            // agent itself, which only recognises it when it is the whole
+            // message: send it bare, with nothing in front.
+            if is_slash_command(&prompt) {
+                self.submit_acp(ctx, agent, prompt.clone(), prompt);
+                return;
+            }
             // Same extras as the API path: review note and selection.
             let mut full = String::new();
             if let Some(note) = self.pending_note.take() {
@@ -2103,6 +2266,9 @@ impl ChatPanel {
             self.stop_button_width = stop.rect.width();
             if stop.clicked() {
                 self.cancel_acp();
+                if self.phone_turn {
+                    self.phone_turn_stopped = true;
+                }
             }
         }
         if !reversed {
@@ -3219,6 +3385,48 @@ fn pretty_tool_name(title: &str) -> String {
     }
 }
 
+/// Marks a message the user typed on their phone (Remote Control). Font
+/// Awesome's "mobile" icon from the embedded Nerd Font; the 📱 emoji is in
+/// none of Kognit's fonts and would show as a box.
+const PHONE: &str = "\u{f10b}";
+
+/// A message that is one slash command for the agent, like `/remote-control`
+/// or `/compact 20`: a single line whose first word is `/` and a name.
+fn is_slash_command(prompt: &str) -> bool {
+    let p = prompt.trim();
+    if p.contains('\n') {
+        return false;
+    }
+    let Some(name) = p
+        .split_whitespace()
+        .next()
+        .and_then(|w| w.strip_prefix('/'))
+    else {
+        return false;
+    };
+    // `/home/brad/notes.md` is a path, not a command: a command's name is
+    // letters, digits and `-`, `_` or `:` (plugin commands), no more slashes.
+    name.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'))
+}
+
+/// The transcript line left when a card closes because its question was
+/// withdrawn rather than answered here.
+fn withdrawn_note(prompt: &UserPrompt) -> String {
+    match prompt {
+        UserPrompt::Approve { detail, .. } => format!(
+            "Answered on another device, or no longer needed: {}",
+            truncate(detail, 160)
+        ),
+        UserPrompt::Ask { question, .. } => format!(
+            "No longer waiting for an answer: {}",
+            truncate(question, 160)
+        ),
+    }
+}
+
 fn truncate(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         s.to_owned()
@@ -3774,5 +3982,123 @@ mod tests {
             .collect();
         assert_eq!(texts, ["earlier question", "earlier answer", "(info)"]);
         assert_eq!(panel.acp_session_id.as_deref(), Some("s1"));
+    }
+
+    #[test]
+    fn a_message_from_the_phone_runs_as_a_turn_until_the_cycle_ends() {
+        // What Claude Code's adapter sends when the user types on their
+        // phone with Remote Control on: the message, the reply, and the
+        // usage report that ends the model cycle. Kognit sent no prompt.
+        let mut panel = ChatPanel::new();
+        let (tx, rx) = mpsc::unbounded_channel::<AcpEvent>();
+        panel.acp_rx = Some(rx);
+        panel.acp_ready = true;
+        tx.send(AcpEvent::UserText("what's in TASKLIST.md?".into()))
+            .unwrap();
+        tx.send(AcpEvent::Text("Five open items.".into())).unwrap();
+        let actions = panel.poll_events();
+        assert!(actions.acp_turn_started, "the app snapshots the workspace");
+        assert!(!actions.acp_turn_done);
+        assert!(panel.is_busy() && panel.in_phone_turn());
+        assert!(
+            matches!(&panel.entries[0], Entry::User(t) if *t == format!("{PHONE} what's in TASKLIST.md?")),
+            "the message is marked as typed on the phone"
+        );
+        // The reply streams like one to Kognit's own prompt.
+        assert_eq!(panel.streaming_text, "Five open items.");
+
+        tx.send(AcpEvent::CycleEnded).unwrap();
+        let actions = panel.poll_events();
+        assert!(actions.acp_turn_done, "the end-of-turn review runs");
+        assert!(!panel.is_busy() && !panel.in_phone_turn());
+        assert!(panel
+            .entries
+            .iter()
+            .any(|e| matches!(e, Entry::Assistant { text, .. } if text == "Five open items.")));
+    }
+
+    #[test]
+    fn usage_reports_and_replays_do_not_start_or_end_turns() {
+        let mut panel = ChatPanel::new();
+        let (tx, rx) = mpsc::unbounded_channel::<AcpEvent>();
+        panel.acp_rx = Some(rx);
+        // Before `Ready`, a user message is a replayed one.
+        tx.send(AcpEvent::UserText("earlier question".into()))
+            .unwrap();
+        let actions = panel.poll_events();
+        assert!(!actions.acp_turn_started && !panel.is_busy());
+        assert!(matches!(&panel.entries[0], Entry::User(t) if t == "earlier question"));
+        // Kognit's own turn reports usage before its prompt is answered;
+        // only `PromptDone` ends it.
+        panel.acp_ready = true;
+        panel.busy = true;
+        tx.send(AcpEvent::CycleEnded).unwrap();
+        let actions = panel.poll_events();
+        assert!(!actions.acp_turn_done && panel.is_busy());
+        // An agent that echoes Kognit's prompt (guide and all) adds nothing.
+        panel.acp_last_shown = "fix the build".into();
+        let before = panel.entries.len();
+        tx.send(AcpEvent::UserText(
+            "# Kognit's guide\n---\nfix the build".into(),
+        ))
+        .unwrap();
+        panel.poll_events();
+        assert_eq!(
+            panel.entries.len(),
+            before,
+            "an echo is not a phone message"
+        );
+    }
+
+    #[test]
+    fn stop_ends_a_phone_turn_here_too() {
+        let mut panel = ChatPanel::new();
+        let (tx, rx) = mpsc::unbounded_channel::<AcpEvent>();
+        panel.acp_rx = Some(rx);
+        panel.acp_ready = true;
+        tx.send(AcpEvent::UserText("run the tests".into())).unwrap();
+        panel.poll_events();
+        assert!(panel.in_phone_turn());
+        // What the Stop button does besides asking the agent to cancel.
+        panel.phone_turn_stopped = true;
+        let actions = panel.poll_events();
+        assert!(actions.acp_turn_done);
+        assert!(!panel.is_busy() && !panel.in_phone_turn());
+    }
+
+    #[test]
+    fn a_card_answered_on_another_device_closes() {
+        let mut panel = ChatPanel::new();
+        let (tx, rx) = interact::channel();
+        panel.interact_rx = Some(rx);
+        let (request, answer) = UserRequest::new(UserPrompt::Approve {
+            action: "the agent wants to run".into(),
+            detail: "touch /tmp/x".into(),
+            remember_key: "acp:run".into(),
+        });
+        tx.send(request).unwrap();
+        panel.poll_events();
+        assert!(panel.pending_request.is_some(), "the card is up");
+        // The agent withdrew the question: the user answered on the phone.
+        drop(answer);
+        panel.poll_events();
+        assert!(panel.pending_request.is_none(), "the card went");
+        assert!(panel
+            .entries
+            .iter()
+            .any(|e| matches!(e, Entry::Info(t) if t.starts_with("Answered on another device"))));
+    }
+
+    #[test]
+    fn slash_commands_are_told_from_paths_and_prose() {
+        assert!(is_slash_command("/remote-control"));
+        assert!(is_slash_command("  /remote-control Kognit  "));
+        assert!(is_slash_command("/compact keep the plan"));
+        assert!(is_slash_command("/plugin:command"));
+        assert!(!is_slash_command("/home/brad/notes.md"));
+        assert!(!is_slash_command("/remote-control\nand more"));
+        assert!(!is_slash_command("please run /remote-control"));
+        assert!(!is_slash_command("/"));
+        assert!(!is_slash_command("/2fast"));
     }
 }

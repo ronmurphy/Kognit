@@ -240,6 +240,15 @@ is the client. What it does around you:
   image, or as a path under `.kognit/screenshots/`), and read logs under
   `.kognit/logs/` and memory in `.kognit/memory.md` yourself (append one
   dated bullet per fact).
+- The user can turn on Claude Code's Remote Control (`/remote-control`)
+  and write to you from their phone. Kognit then shows their messages in
+  its chat and your replies as usual. Your permission prompts reach the
+  phone. Kognit's own approval cards can't, so during a turn from the phone
+  `run_command`, `get_diagnostics`, `run_tests` and `git_commit` answer
+  "Not run: the user is away"; use your own Bash for those then. Edits
+  wait in Kognit's review until the user is back. The user may be reading
+  on a small screen, so keep replies to a phone message brief and say
+  what to check when they are back at the computer.
 - Keep chat replies short; the user reads them in a narrow panel beside the
   editor. The editor shows one file at a time; name files by workspace
   path.

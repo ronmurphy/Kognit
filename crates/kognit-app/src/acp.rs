@@ -63,7 +63,9 @@ pub enum AcpEvent {
         agent: String,
         list: Vec<(String, String, String)>,
     },
-    /// A past user turn, replayed when a session is loaded.
+    /// A user message Kognit did not send: a past turn, replayed when a
+    /// session is loaded, or one typed on another device (the Claude app or
+    /// claude.ai with Remote Control on), which starts a turn of its own.
     UserText(String),
     /// The modes the agent offers for this session (Claude Code: ask before
     /// edits, accept edits, plan, ...), with the current one. `(id, name,
@@ -158,6 +160,10 @@ pub enum AcpEvent {
     PromptDone {
         stop_reason: String,
     },
+    /// The agent finished a model cycle (it sent its token usage). A turn
+    /// Kognit started ends with `PromptDone`; a turn started from another
+    /// device has no prompt of Kognit's to answer, so this marks its end.
+    CycleEnded,
     Error(String),
     /// Something worth a quiet line in the transcript (signing in, say).
     Note(String),
@@ -680,7 +686,8 @@ async fn run(
                 let mut extra = Vec::new();
                 let ev = match n.update {
                     SessionUpdate::AgentMessageChunk(c) => AcpEvent::Text(text_of(&c.content)),
-                    // Only seen when a stored session is replayed on load.
+                    // A stored session replayed on load, or a message the
+                    // user typed on another device (Remote Control).
                     SessionUpdate::UserMessageChunk(c) => AcpEvent::UserText(text_of(&c.content)),
                     SessionUpdate::AgentThoughtChunk(c) => AcpEvent::Thought(text_of(&c.content)),
                     SessionUpdate::ToolCall(t) => {
@@ -723,6 +730,11 @@ async fn run(
                     SessionUpdate::CurrentModeUpdate(m) => {
                         AcpEvent::ModeChanged(m.current_mode_id.0.to_string())
                     }
+                    // Claude Code's adapter reports usage once per model
+                    // cycle, at its end. For a turn Kognit did not start (a
+                    // message from the user's phone) it is the only sign
+                    // that the turn is over.
+                    SessionUpdate::UsageUpdate(_) => AcpEvent::CycleEnded,
                     _ => return Ok(()),
                 };
                 let _ = ev_notify.send(ev);
@@ -736,7 +748,7 @@ async fn run(
         // The agent asks before a risky tool call. We show the usual card and
         // answer with the agent's own "allow once" / "reject once" option.
         .on_receive_request(
-            async move |req: RequestPermissionRequest, responder, _cx| {
+            async move |req: RequestPermissionRequest, responder, cx| {
                 // Snapshot the files this call will touch *before* answering,
                 // so the agent cannot write them first.
                 let paths = touched_paths(
@@ -769,33 +781,56 @@ async fn run(
                     remember_key: format!("acp:{title}"),
                 });
                 let _ = ev_perm.send(AcpEvent::Interact(request));
-                let allowed = matches!(rx.await, Ok(UserReply::Approved(true)));
-                let (first, second) = if allowed {
-                    (
-                        PermissionOptionKind::AllowOnce,
-                        PermissionOptionKind::AllowAlways,
-                    )
-                } else {
-                    (
-                        PermissionOptionKind::RejectOnce,
-                        PermissionOptionKind::RejectAlways,
-                    )
-                };
-                let pick = req
-                    .options
-                    .iter()
-                    .find(|o| o.kind == first)
-                    .or_else(|| req.options.iter().find(|o| o.kind == second));
-                match pick {
-                    Some(o) => responder.respond(RequestPermissionResponse::new(
-                        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
-                            o.option_id.clone(),
+                // Wait for the click in a task of its own. This callback
+                // holds the connection's message loop until it returns, so
+                // waiting here would stop every update from the agent while
+                // the card is open, including the one that says the question
+                // has been answered on another device.
+                let cancellation = responder.cancellation();
+                cx.spawn(async move {
+                    // Whichever comes first: the user's click, or the agent
+                    // withdrawing the request (`$/cancel_request`), which it
+                    // does when the user answered on their phone (Remote
+                    // Control) or the turn was cancelled.
+                    let reply = tokio::select! {
+                        reply = rx => reply.ok(),
+                        () = cancellation.cancelled() => None,
+                    };
+                    // `rx` is gone now either way. When the agent withdrew
+                    // the request, that is what tells the card to close.
+                    let Some(reply) = reply else {
+                        return responder.respond(RequestPermissionResponse::new(
+                            RequestPermissionOutcome::Cancelled,
+                        ));
+                    };
+                    let allowed = matches!(reply, UserReply::Approved(true));
+                    let (first, second) = if allowed {
+                        (
+                            PermissionOptionKind::AllowOnce,
+                            PermissionOptionKind::AllowAlways,
+                        )
+                    } else {
+                        (
+                            PermissionOptionKind::RejectOnce,
+                            PermissionOptionKind::RejectAlways,
+                        )
+                    };
+                    let pick = req
+                        .options
+                        .iter()
+                        .find(|o| o.kind == first)
+                        .or_else(|| req.options.iter().find(|o| o.kind == second));
+                    match pick {
+                        Some(o) => responder.respond(RequestPermissionResponse::new(
+                            RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+                                o.option_id.clone(),
+                            )),
                         )),
-                    )),
-                    None => responder.respond(RequestPermissionResponse::new(
-                        RequestPermissionOutcome::Cancelled,
-                    )),
-                }
+                        None => responder.respond(RequestPermissionResponse::new(
+                            RequestPermissionOutcome::Cancelled,
+                        )),
+                    }
+                })
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -1231,6 +1266,82 @@ mod tests {
         assert_eq!(slice_lines(t, Some(4), None), "d\n");
         assert_eq!(slice_lines(t, None, Some(1)), "a\n");
         assert_eq!(slice_lines(t, Some(9), Some(3)), "");
+    }
+
+    /// A turn typed on the user's phone (Remote Control), as the fake agent
+    /// plays it: the user's message, a permission request that the phone
+    /// answers (so the agent withdraws it from Kognit), and the usage report
+    /// that ends the turn. The card's request must see the withdrawal while
+    /// it waits, which only works if waiting does not block the connection.
+    #[test]
+    fn a_phone_turn_withdraws_the_permission_it_asked_for() {
+        if std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("python3 not found; skipping");
+            return;
+        }
+        let ws = std::env::temp_dir().join(format!("kognit-acp-phone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&ws);
+        std::fs::create_dir_all(&ws).unwrap();
+        let script =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/fake-acp-agent.py");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let handle = start(
+            &format!("python3 {}", script.display()),
+            ws.clone(),
+            tx,
+            None,
+            None,
+        );
+        assert!(handle.prompt(Prompt::text("/remote-control")));
+
+        let mut seen = Vec::new();
+        // The card's request, kept unanswered, as an away user would leave it.
+        let mut card: Option<UserRequest> = None;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
+            let Ok(ev) = rx.try_recv() else {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                continue;
+            };
+            match ev {
+                AcpEvent::Text(t) if t.contains("Remote Control is active") => {
+                    seen.push("link".to_owned());
+                }
+                AcpEvent::PromptDone { .. } => seen.push("prompt done".into()),
+                AcpEvent::UserText(t) => seen.push(format!("user: {t}")),
+                AcpEvent::Interact(req) => {
+                    assert!(!req.is_withdrawn(), "fresh card");
+                    seen.push("card".into());
+                    card = Some(req);
+                }
+                AcpEvent::CycleEnded => {
+                    seen.push("cycle ended".into());
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
+            seen,
+            [
+                "link",
+                "prompt done",
+                "user: hello from the phone",
+                "card",
+                "cycle ended"
+            ]
+        );
+        let card = card.expect("a card was shown");
+        assert!(
+            card.is_withdrawn(),
+            "answered on the phone, so the card knows it can close"
+        );
+        drop(handle);
+        let _ = std::fs::remove_dir_all(&ws);
     }
 
     /// Kognit's MCP server is offered in `session/new`, and the agent can

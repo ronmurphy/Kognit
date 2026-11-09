@@ -18,6 +18,11 @@ if any) instead calls that tool on the MCP server Kognit offered in
 session/new, the way Claude Code calls Kognit's tools, and replies with
 the result:  mcp recall   or   mcp run_command {"command": "ls"}
 
+A prompt of `/remote-control` answers like Claude Code's adapter does, then
+plays a message typed on the user's phone: a turn Kognit did not start,
+with a permission request that is answered on the phone (and withdrawn
+from Kognit with $/cancel_request), ended by a usage_update.
+
 Use it from Kognit by setting the ACP agent command to:
     python3 /full/path/to/tools/fake-acp-agent.py
 
@@ -147,6 +152,46 @@ def handle_mcp_prompt(req_id, sid, command):
     respond(req_id, {"stopReason": "end_turn"})
 
 
+def handle_remote_control(req_id, sid):
+    """Act like Claude Code's adapter with Remote Control: answer the
+    command at once, then play a message the user types on their phone.
+    That turn has no prompt of Kognit's: a user_message_chunk starts it, a
+    permission request is answered on the phone (withdrawn from Kognit
+    with $/cancel_request), and a usage_update ends it."""
+    chunk(sid, "Remote Control is active. Continue this session from claude.ai/code "
+               "or the Claude mobile app:\n\nhttps://claude.ai/code/session_fake")
+    respond(req_id, {"stopReason": "end_turn"})
+    time.sleep(0.3)
+    chunk(sid, "hello from the phone", kind="user_message_chunk")
+    chunk(sid, "Running it now. ")
+    tool_call = {"toolCallId": "call_phone", "title": "touch /tmp/fake", "kind": "execute",
+                 "status": "pending"}
+    notify("session/update", {"sessionId": sid, "update": dict(tool_call, sessionUpdate="tool_call")})
+    global next_id
+    perm_id = next_id
+    next_id += 1
+    send({"jsonrpc": "2.0", "id": perm_id, "method": "session/request_permission", "params": {
+        "sessionId": sid, "toolCall": tool_call,
+        "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                    {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]}})
+    # The user taps Allow on the phone a second later.
+    time.sleep(1.0)
+    notify("$/cancel_request", {"requestId": perm_id})
+    # Kognit answers the withdrawn request with "cancelled"; wait for it.
+    while True:
+        msg = read_message()
+        if msg is None:
+            raise SystemExit(0)
+        if msg.get("id") == perm_id:
+            LOG.write(f"fake-acp-agent: withdrawn permission answered: {msg.get('result')}\n")
+            break
+    notify("session/update", {"sessionId": sid, "update": {
+        "sessionUpdate": "tool_call_update", "toolCallId": "call_phone", "status": "completed"}})
+    chunk(sid, "Done.")
+    notify("session/update", {"sessionId": sid, "update": {
+        "sessionUpdate": "usage_update", "used": 1000, "size": 200000}})
+
+
 def chunk(session_id, text, kind="agent_message_chunk"):
     notify("session/update", {
         "sessionId": session_id,
@@ -163,6 +208,9 @@ def handle_prompt(req_id, params):
     command = user_text.rsplit("---\n", 1)[-1].strip()
     if command.startswith("mcp ") or command == "mcp":
         handle_mcp_prompt(req_id, sid, command)
+        return
+    if command.startswith("/remote-control"):
+        handle_remote_control(req_id, sid)
         return
 
     chunk(sid, "Thinking about notes.md...", kind="agent_thought_chunk")

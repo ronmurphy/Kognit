@@ -585,6 +585,68 @@ one inside Kognit and `acp.rs` puts it in that list. Claude Code then has
   preamble says whether they were offered. `tools/fake-acp-agent.py` calls
   them on a prompt like `mcp recall`, which `acp.rs`'s test uses end to end.
 
+### Remote Control: turns from the user's phone
+
+Claude Code's Remote Control connects a running session to the Claude
+app and claude.ai/code. claude-agent-acp turns it on when a prompt is
+exactly `/remote-control` (the SDK's `enableRemoteControl`) and replies
+with the session's link. Kognit only has to get that prompt through
+bare, and cope with turns it did not start.
+
+- **Slash commands go bare.** `is_slash_command` spots a one-line
+  `/name ...` message. Kognit then sends it without the review note or
+  selection, and on a new session it holds the guide back for the next
+  prompt. Otherwise the adapter would not recognise the command.
+- **A phone turn.** A message typed on the phone reaches the adapter's
+  client as a `user_message_chunk`. Kognit already showed those, as the
+  replay of a loaded session. A replay comes before `Ready`, so one
+  arriving after it is a phone message (`AcpEvent::UserText` with
+  `acp_ready`). If Kognit is idle, it starts a phone turn
+  (`start_phone_turn`):
+  - `busy` is set, so the reply streams, the chat locks and Stop shows.
+  - `acp_turn_started` gives the app its git snapshot.
+  - The app gives Kognit's tools the editor's current state.
+  - The MCP server is told the user is away (below).
+- **Its end.** ACP v1 has no notice that a turn the client did not start
+  is over. The adapter reports `usage_update` once per model cycle, at
+  its result, so Kognit ends a phone turn on that (`AcpEvent::CycleEnded`).
+  Kognit's own turns report usage too, just before their `PromptDone`,
+  so it is ignored outside a phone turn. Stop also ends a phone turn at
+  once, in case the cancelled cycle never reports.
+- **Permission prompts go to both.** Claude Code shows its own
+  permission prompt on the phone and still asks Kognit over ACP. When the
+  phone answers, the adapter withdraws Kognit's request with
+  `$/cancel_request`. The request handler now waits for the click in a
+  task of its own (`cx.spawn`), racing it against
+  `responder.cancellation()`. A callback holds the connection's message
+  loop until it returns, so the old inline wait blocked every update
+  (and the withdrawal itself) while a card was open. On a withdrawal it
+  answers `cancelled` and drops its end of the one-shot channel, and the
+  chat closes any card whose `UserRequest::is_withdrawn()`, with a note.
+- **Kognit's own cards** can't be answered from the phone. While a phone
+  turn runs (and auto-approve is off), the MCP server's `away` flag makes
+  `run_command`, `get_diagnostics`, `run_tests` and `git_commit` return at
+  once, telling the agent to use its own Bash, whose prompts do reach the
+  phone.
+- **Waking the window.** egui redraws on input, or when asked. A phone
+  message arrives while Kognit is idle, so the agent's events now pass
+  through a small thread that calls `request_repaint` for each one
+  (`ensure_acp_started`; the app hands the chat its `egui::Context` at
+  start).
+- **Reviews while away.** Several phone turns can end while one review
+  sits open:
+  - `on_agent_finished` queues the new changes behind the open review,
+    merging changes to the same file, instead of replacing the queue.
+  - Finishing a review of an agent's on-disk change first checks that the
+    disk still holds what was reviewed. If a later turn wrote the file
+    again, it is left alone and the newer change is reviewed next. Writing
+    the reviewed text would have wiped that turn out.
+- **Testing.** The fake agent plays all of this on a `/remote-control`
+  prompt: the link, then a phone message, a permission request it
+  withdraws a second later, and the usage report.
+  `a_phone_turn_withdraws_the_permission_it_asked_for` runs it through
+  the real connection; it hangs if the handler blocks the loop.
+
 ## Open documents
 
 `tabs.rs` holds the open documents: a `Vec<EditorPane>` and the active

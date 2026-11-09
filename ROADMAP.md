@@ -168,6 +168,26 @@ the same rules:
     as it already is for the document on screen (`acp_read`). Only helps
     agents that read through ACP; Claude Code reads the disk itself,
     hence `unsaved_files`.
+- ~~**Remote Control: work from the phone**~~ done for Claude Code
+  (ACP). `/remote-control` in the chat links the session to the Claude
+  app, and a message typed there runs as a turn in Kognit. Claude Code's
+  own prompts are answered on the phone and close Kognit's card. Kognit's
+  card-only tools step aside during a phone turn. Reviews wait for the
+  user. Brad's idea, for a day of using Kognit as his IDE away from the
+  desk. Next:
+  - A Remote Control button in the chat header: shows the link as a QR
+    code to scan, and a phone marker while it is on.
+  - Answer Kognit's own cards from the phone too. They could go through
+    Claude Code's permission prompt, which reaches the phone, instead of
+    Kognit's card. Then `run_command` keeps its Tasks row and log while the
+    user is away.
+  - A phone message sent while a turn of Kognit's runs: Claude Code
+    queues it, and its reply arrives after `PromptDone` with no turn
+    open, so it shows only with the next message.
+  - The API backend has no Remote Control. It would need a phone page
+    served by Kognit itself, reachable from the phone. That is a much
+    bigger and riskier piece (a port open to the network, its own
+    sign-in).
 
 ### Talking to the user and remembering
 

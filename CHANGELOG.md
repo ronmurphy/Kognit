@@ -9,7 +9,46 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-08
 
-### unsaved_files, insert_at_cursor and git_commit for ACP agents - commit: pending
+### Remote Control: working from the phone - commit: pending
+- Brad's idea for a day of using Kognit as his IDE: Claude Code's Remote
+  Control lets him write to the session from the Claude app on his phone.
+  Sending `/remote-control` in Kognit's chat already turned it on, so we
+  tested it live, found what went wrong, and fixed that.
+- A message from the phone now runs as a proper turn in Kognit:
+  - It shows with a phone icon, and the reply streams.
+  - The chat locks, and Stop shows.
+  - Tasks rows, and the end-of-turn review.
+  It ends when the agent reports its usage (`usage_update`), the only
+  end-of-turn sign ACP gives for a turn Kognit did not start. Stop ends
+  it too. Agent events now wake the window, since a phone message
+  arrives while Kognit is idle.
+- Claude Code's permission prompts appear on the phone and on Kognit's
+  card at once. Answering on the phone used to leave Kognit's card open,
+  and Kognit froze its view of the agent until it was clicked: the
+  handler waited for the click inside the connection's message loop. It
+  now waits in a task of its own, watches for the agent withdrawing the
+  request (`$/cancel_request`), and closes the card with a note.
+- Kognit's own approval cards can't be answered from the phone. During a
+  phone turn (with auto-approve off), `run_command`, `get_diagnostics`,
+  `run_tests` and `git_commit` over MCP answer at once that the user is
+  away, and point the agent at its own Bash.
+- Reviews while away: changes from a later phone turn queue behind an
+  open review instead of replacing it, merged per file. Finishing a review
+  no longer writes over a file that a later turn changed again.
+- A slash command (`/remote-control`, `/compact`) is sent to the agent
+  bare: no review note, no selection, and not behind the guide on a new
+  session, which kept the adapter from recognising it.
+- Tested:
+  - live with Brad's phone (permission prompts reach it)
+  - unit tests for the phone turn, a withdrawn card, the away refusal and
+    slash commands
+  - an end-to-end test through the fake agent, which now plays a Remote
+    Control turn on `/remote-control`
+  - a test copy of Kognit with the fake agent
+- Files: `crates/kognit-app/src/acp.rs`, `chat.rs`, `app.rs`, `mcp.rs`,
+  `crates/kognit-ai/src/interact.rs`, `tools/fake-acp-agent.py`, docs.
+
+### unsaved_files, insert_at_cursor and git_commit for ACP agents - commit: 077c5ad
 - After the MCP tools landed, the gaps against the API backend: Claude
   Code could not see unsaved editor text, add text at the cursor, or
   make Kognit's careful commit. Kognit's MCP server now serves all three.

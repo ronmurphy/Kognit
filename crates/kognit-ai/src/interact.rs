@@ -53,6 +53,14 @@ impl UserRequest {
         // The tool may have been cancelled meanwhile; nothing to do then.
         let _ = self.reply.send(reply);
     }
+
+    /// Whether the asker has stopped waiting: the tool was cancelled, or an
+    /// ACP agent withdrew the question because the user answered it on
+    /// another device. The card for it can go. (The asker holds the other
+    /// end of the one-shot channel; dropping it closes this end.)
+    pub fn is_withdrawn(&self) -> bool {
+        self.reply.is_closed()
+    }
 }
 
 pub type InteractSender = mpsc::UnboundedSender<UserRequest>;
