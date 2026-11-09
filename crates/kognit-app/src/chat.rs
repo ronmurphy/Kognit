@@ -240,6 +240,11 @@ pub struct ChatActions {
     /// ACP backend: a prompt just went to the agent; note the workspace
     /// state so edits made with any tool can be found afterwards.
     pub acp_turn_started: bool,
+    /// With `acp_turn_started` for a turn from the phone: the workspace as
+    /// it was when the phone's message arrived (`AcpEvent::TurnBaseline`),
+    /// to use instead of noting it now, which may be long after (a locked
+    /// screen pauses the window until it is unlocked).
+    pub acp_baseline: Option<crate::gitwatch::Snapshot>,
     /// ACP backend: the agent finished a turn; time to review what it wrote.
     pub acp_turn_done: bool,
     /// ACP backend: terminal requests (create/output/wait/kill/release).
@@ -336,6 +341,9 @@ pub struct ChatPanel {
     /// The user pressed Stop during a phone turn: end it here even if the
     /// agent never reports the cycle over.
     phone_turn_stopped: bool,
+    /// The workspace as the phone's latest message found it, until the
+    /// turn it starts takes it (see `ChatActions::acp_baseline`).
+    phone_baseline: Option<crate::gitwatch::Snapshot>,
     /// The window, so events from the agent can wake it. A message from the
     /// phone arrives while Kognit is idle, when nothing else redraws.
     wake: Option<egui::Context>,
@@ -450,6 +458,7 @@ impl ChatPanel {
             acp_turn_started: false,
             phone_turn: false,
             phone_turn_stopped: false,
+            phone_baseline: None,
             wake: None,
             acp_last_shown: String::new(),
             remote_control: None,
@@ -709,8 +718,10 @@ impl ChatPanel {
         self.phone_turn = true;
         self.phone_turn_stopped = false;
         // The app snapshots the workspace so it can show what this turn
-        // changed, and gives Kognit's tools the editor's current state.
+        // changed (or uses the snapshot taken as the message arrived), and
+        // gives Kognit's tools the editor's current state.
         actions.acp_turn_started = true;
+        actions.acp_baseline = self.phone_baseline.take();
         if let Some(server) = &self.mcp {
             // Kognit's approval cards cannot be answered from the phone, so
             // the tools that would show one say so instead of waiting. With
@@ -878,6 +889,7 @@ impl ChatPanel {
                     }
                     self.acp_mode = Some(id);
                 }
+                AcpEvent::TurnBaseline(snapshot) => self.phone_baseline = Some(snapshot),
                 AcpEvent::Text(t) => self.streaming_text.push_str(&t),
                 AcpEvent::Thought(t) => self.streaming_thinking.push_str(&t),
                 AcpEvent::ToolCall {
@@ -1252,6 +1264,8 @@ impl ChatPanel {
         self.flush_streaming();
         self.acp_last_shown = shown.trim().to_owned();
         self.entries.push(Entry::User(shown));
+        // This turn is Kognit's; the app notes the workspace as it starts.
+        self.phone_baseline = None;
         // Kognit's guide reached the agent as it started (`ensure_acp_started`
         // and `acp::Setup::guide`), so the prompt is the user's words alone.
         let prompt = acp::Prompt {

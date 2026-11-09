@@ -262,10 +262,11 @@ is the client. What it does around you:
   draws nothing and handles nothing until it is unlocked. Kognit's tools
   that need a card, and `screenshot`, then answer at once with the reason
   ("the screen is locked"). Don't retry them until the user says they
-  are back. Edits you make while it is locked do not reach Kognit's
-  review (it copies files before an edit only when it is running); git
-  still shows them, so tell the user to check `git diff` when they are
-  back.
+  are back. Edits you make while it is locked are reviewed as usual once
+  it is unlocked (Kognit notes each file's text when your tool call names
+  it, and the workspace when the phone's message arrives), unless Kognit
+  is restarted before then; after a restart, tell the user to check
+  `git diff`.
 - Keep chat replies short; the user reads them in a narrow panel beside the
   editor. The editor shows one file at a time; name files by workspace
   path.

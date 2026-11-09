@@ -2430,8 +2430,8 @@ impl KognitApp {
                 self.terminal.log_agent_output(&data);
                 self.settings.terminal_open = true;
             }
-            AcpEvent::FilesMayChange(paths) => {
-                for p in paths {
+            AcpEvent::FilesMayChange(files) => {
+                for (p, text) in files {
                     // Only files inside the workspace; the first sighting in
                     // a turn wins, so a second edit does not erase the original.
                     let Ok(resolved) = self.acp_path_allowed(&p) else {
@@ -2440,10 +2440,17 @@ impl KognitApp {
                     if self.acp_native_before.contains_key(&resolved) {
                         continue;
                     }
-                    let before = if self.current_doc_key().as_deref() == Some(resolved.as_path()) {
+                    // The text as the agent's thread read it when the call was
+                    // announced (none: a new file), not the disk now, which a
+                    // locked screen can make much later. An open document with
+                    // unsaved changes is the user's text, so that is "before".
+                    let open_unsaved = self.current_doc_key().as_deref()
+                        == Some(resolved.as_path())
+                        && self.editor.doc.is_dirty();
+                    let before = if open_unsaved {
                         self.editor.doc.text().to_owned()
                     } else {
-                        std::fs::read_to_string(&resolved).unwrap_or_default()
+                        text.unwrap_or_default()
                     };
                     self.acp_native_before.insert(resolved, before);
                 }
@@ -3271,10 +3278,12 @@ impl eframe::App for KognitApp {
             self.editor.goto_line(ctx, line);
         }
         if actions.acp_turn_started {
-            self.acp_git_before = self
-                .files
-                .root()
-                .and_then(|r| crate::gitwatch::take(std::path::Path::new(r)));
+            // A phone turn brings the snapshot taken as its message arrived.
+            self.acp_git_before = actions.acp_baseline.or_else(|| {
+                self.files
+                    .root()
+                    .and_then(|r| crate::gitwatch::take(std::path::Path::new(r)))
+            });
             // A turn started from the user's phone: Kognit's own turns hand
             // the tools the editor's state when the prompt is sent, this one
             // gets it now.

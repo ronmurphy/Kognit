@@ -22,6 +22,7 @@
 
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
@@ -157,9 +158,17 @@ pub enum AcpEvent {
         code: Option<i64>,
     },
     /// The agent is about to touch these files with its *own* tools (seen in
-    /// a tool call's locations or a permission request's diff). Kognit
-    /// snapshots them so it can review the result after the turn.
-    FilesMayChange(Vec<PathBuf>),
+    /// a tool call's locations or a permission request's diff), each with
+    /// its text at that moment (`None`: no such file yet). Read here, on the
+    /// agent's thread, as the call is announced: while the screen is locked
+    /// the window handles nothing until it is unlocked, and by then the
+    /// files have changed. Kognit reviews the result after the turn.
+    FilesMayChange(Vec<(PathBuf, Option<String>)>),
+    /// A message typed on the phone is starting a turn Kognit did not: the
+    /// workspace's dirty files as it arrives (`gitwatch`), taken here for
+    /// the same reason, so the review can catch what the turn changed with
+    /// tools that name no file. Sent just before that message's `UserText`.
+    TurnBaseline(crate::gitwatch::Snapshot),
     PromptDone {
         stop_reason: String,
     },
@@ -723,6 +732,32 @@ fn text_of(block: &ContentBlock) -> String {
 /// Paths a tool call names: its `locations`, plus any `Diff` content paths.
 /// Claude Code reports the file it is about to edit this way even though it
 /// writes the file with its own tools rather than through Kognit.
+/// `paths` with each file's text now, read from the session's folder `cwd`
+/// for a relative path. See `AcpEvent::FilesMayChange`.
+fn with_texts(paths: Vec<PathBuf>, cwd: &Path) -> Vec<(PathBuf, Option<String>)> {
+    paths
+        .into_iter()
+        .map(|p| {
+            let text = std::fs::read_to_string(cwd.join(&p)).ok();
+            (p, text)
+        })
+        .collect()
+}
+
+/// What the notification handler needs to tell a message typed on the
+/// phone from a replayed one or Kognit's own prompt, shared with the code
+/// that sends the prompts. Atomics, so both can read and set them without a
+/// lock; `Ordering::Relaxed` is enough because each flag stands alone.
+#[derive(Default)]
+struct TurnWatch {
+    /// `Ready` was sent: a user message from now on was typed elsewhere.
+    ready: AtomicBool,
+    /// One of Kognit's prompts is with the agent.
+    kognit_turn: AtomicBool,
+    /// The phone's turn has its `TurnBaseline` (until the turn ends).
+    baseline_taken: AtomicBool,
+}
+
 fn touched_paths(
     locations: &[agent_client_protocol::v1::schema::ToolCallLocation],
     content: &[ToolCallContent],
@@ -847,6 +882,12 @@ async fn run(
     let ev_tkill = events.clone();
     let ev_trel = events.clone();
     let ev_main = events;
+    // Shared by the notification handler and the prompt loop (`Arc`: both
+    // closures own a handle to the same flags).
+    let watch = std::sync::Arc::new(TurnWatch::default());
+    let watch_notify = watch.clone();
+    let cwd_notify = cwd.clone();
+    let cwd_perm = cwd.clone();
     // The agent's slash commands, each time it lists them, from the
     // notification handler to the code below that turns on Remote Control.
     let (commands_tx, mut commands_rx) = mpsc::unbounded_channel::<Vec<String>>();
@@ -862,13 +903,28 @@ async fn run(
                     SessionUpdate::AgentMessageChunk(c) => AcpEvent::Text(text_of(&c.content)),
                     // A stored session replayed on load, or a message the
                     // user typed on another device (Remote Control).
-                    SessionUpdate::UserMessageChunk(c) => AcpEvent::UserText(text_of(&c.content)),
+                    SessionUpdate::UserMessageChunk(c) => {
+                        // Typed on the phone: note the dirty files before
+                        // the agent can touch any (`TurnBaseline`). `swap`
+                        // sets the flag and says whether it was set, so
+                        // only a turn's first chunk takes one.
+                        let w = &watch_notify;
+                        if w.ready.load(Ordering::Relaxed)
+                            && !w.kognit_turn.load(Ordering::Relaxed)
+                            && !w.baseline_taken.swap(true, Ordering::Relaxed)
+                        {
+                            if let Some(snapshot) = crate::gitwatch::take(&cwd_notify) {
+                                let _ = ev_notify.send(AcpEvent::TurnBaseline(snapshot));
+                            }
+                        }
+                        AcpEvent::UserText(text_of(&c.content))
+                    }
                     SessionUpdate::AgentThoughtChunk(c) => AcpEvent::Thought(text_of(&c.content)),
                     SessionUpdate::ToolCall(t) => {
                         terminal_meta_events(t.meta.as_ref(), Some(&t.title), &mut extra);
                         let paths = touched_paths(&t.locations, &t.content);
                         if !paths.is_empty() {
-                            extra.push(AcpEvent::FilesMayChange(paths));
+                            extra.push(AcpEvent::FilesMayChange(with_texts(paths, &cwd_notify)));
                         }
                         AcpEvent::ToolCall {
                             id: t.tool_call_id.0.to_string(),
@@ -889,7 +945,7 @@ async fn run(
                             u.fields.content.as_deref().unwrap_or(&[]),
                         );
                         if !paths.is_empty() {
-                            extra.push(AcpEvent::FilesMayChange(paths));
+                            extra.push(AcpEvent::FilesMayChange(with_texts(paths, &cwd_notify)));
                         }
                         AcpEvent::ToolUpdate {
                             id: u.tool_call_id.0.to_string(),
@@ -914,6 +970,8 @@ async fn run(
                         let cost = u.cost.map(|c| c.amount);
                         if cost.is_some() {
                             extra.push(AcpEvent::CycleEnded);
+                            // A phone turn is over; the next takes its own.
+                            watch_notify.baseline_taken.store(false, Ordering::Relaxed);
                         }
                         // `_meta` is a JSON object; wrap it as a `Value` to read it.
                         let meta = u.meta.map(serde_json::Value::Object);
@@ -952,7 +1010,7 @@ async fn run(
                     req.tool_call.fields.content.as_deref().unwrap_or(&[]),
                 );
                 if !paths.is_empty() {
-                    let _ = ev_perm.send(AcpEvent::FilesMayChange(paths));
+                    let _ = ev_perm.send(AcpEvent::FilesMayChange(with_texts(paths, &cwd_perm)));
                 }
                 let title = req
                     .tool_call
@@ -1320,6 +1378,7 @@ async fn run(
             if let Some(rc_name) = &remote_control {
                 turn_on_remote_control(&cx, &sid, &name, rc_name, &mut commands_rx, &ev_main).await;
             }
+            watch.ready.store(true, Ordering::Relaxed);
             let _ = ev_main.send(AcpEvent::Ready {
                 agent: name,
                 session: sid.0.to_string(),
@@ -1408,6 +1467,7 @@ async fn run(
                         prompt.text = with_guide(&guide, &prompt.text);
                     }
                 }
+                watch.kognit_turn.store(true, Ordering::Relaxed);
                 let fut = cx
                     .send_request(PromptRequest::new(
                         sid.clone(),
@@ -1425,6 +1485,8 @@ async fn run(
                         }
                     }
                 };
+                watch.kognit_turn.store(false, Ordering::Relaxed);
+                watch.baseline_taken.store(false, Ordering::Relaxed);
                 let ev = match resp {
                     Ok(r) => AcpEvent::PromptDone {
                         stop_reason: lower_debug(r.stop_reason),
@@ -1550,6 +1612,27 @@ mod tests {
         let ws = std::env::temp_dir().join(format!("kognit-acp-phone-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&ws);
         std::fs::create_dir_all(&ws).unwrap();
+        // A git repository with one committed file, which the phone's turn
+        // edits, so the turn's "before" can be checked.
+        std::fs::write(ws.join("notes.md"), "# Notes\n").unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&ws)
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        let have_git = git(&["init", "-q"])
+            && git(&["add", "notes.md"])
+            && git(&[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "start",
+            ]);
         let script =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/fake-acp-agent.py");
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -1564,6 +1647,8 @@ mod tests {
         let mut seen = Vec::new();
         // The card's request, kept unanswered, as an away user would leave it.
         let mut card: Option<UserRequest> = None;
+        let mut baseline = None;
+        let mut notes_before = None;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while std::time::Instant::now() < deadline {
             let Ok(ev) = rx.try_recv() else {
@@ -1576,6 +1661,17 @@ mod tests {
                 }
                 AcpEvent::PromptDone { .. } => seen.push("prompt done".into()),
                 AcpEvent::UserText(t) => seen.push(format!("user: {t}")),
+                AcpEvent::TurnBaseline(b) => {
+                    seen.push("baseline".into());
+                    baseline = Some(b);
+                }
+                AcpEvent::FilesMayChange(files) => {
+                    for (path, text) in files {
+                        if path.ends_with("notes.md") {
+                            notes_before.get_or_insert(text);
+                        }
+                    }
+                }
                 AcpEvent::Interact(req) => {
                     assert!(!req.is_withdrawn(), "fresh card");
                     seen.push("card".into());
@@ -1588,16 +1684,35 @@ mod tests {
                 _ => {}
             }
         }
-        assert_eq!(
-            seen,
-            [
-                "link",
-                "prompt done",
-                "user: hello from the phone",
-                "card",
-                "cycle ended"
-            ]
-        );
+        // Without git there is no baseline; everything else is the same.
+        let mut expected = vec!["link", "prompt done"];
+        if have_git {
+            expected.push("baseline");
+        }
+        expected.extend(["user: hello from the phone", "card", "cycle ended"]);
+        assert_eq!(seen, expected);
+        // The edited file's text was read as the call was announced, before
+        // the agent wrote it: what the review needs, however late the
+        // window gets to it (a locked screen).
+        assert_eq!(notes_before, Some(Some("# Notes\n".to_owned())));
+        if let Some(baseline) = baseline {
+            // The baseline finds both edits, the one no tool call named too.
+            let mut changed: Vec<(String, String)> = crate::gitwatch::changes_since(&ws, &baseline)
+                .into_iter()
+                .map(|c| {
+                    let name = c.path.file_name().unwrap().to_string_lossy().into_owned();
+                    (name, c.before)
+                })
+                .collect();
+            changed.sort();
+            assert_eq!(
+                changed,
+                [
+                    ("notes.md".to_owned(), "# Notes\n".to_owned()),
+                    ("shell-edit.txt".to_owned(), String::new())
+                ]
+            );
+        }
         let card = card.expect("a card was shown");
         assert!(
             card.is_withdrawn(),

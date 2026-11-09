@@ -27,6 +27,7 @@ Code's adapter does. A
 bare `/remote-control` answers too, then plays a message typed on the
 user's phone: a turn Kognit did not start, with a permission request that
 is answered on the phone (and withdrawn from Kognit with $/cancel_request),
+edits to notes.md (announced) and shell-edit.txt (not),
 ended by a usage_update with the cost (one without, sent midway, does not).
 
 It takes a system prompt on session/new and session/load, as Claude Code's
@@ -190,6 +191,26 @@ def handle_remote_control(req_id, sid, command):
         "_meta": {"_claude/rateLimit": {"status": "allowed_warning",
                                         "rateLimitType": "five_hour",
                                         "utilization": 0.91}}}})
+    # The phone asks for edits: one the agent announces first (Claude
+    # Code's Edit names its file in the tool call) and one a shell command
+    # makes, named nowhere. Each is written a moment after the call is
+    # announced, as a real agent does.
+    cwd = SESSION_CWD.get(sid, ".")
+    notes = f"{cwd}/notes.md"
+    notify("session/update", {"sessionId": sid, "update": {
+        "sessionUpdate": "tool_call", "toolCallId": "call_phone_edit", "title": "Edit notes.md",
+        "kind": "edit", "status": "in_progress", "locations": [{"path": notes}]}})
+    time.sleep(0.2)
+    try:
+        old = open(notes).read()
+    except OSError:
+        old = ""
+    with open(notes, "w") as f:
+        f.write(old + "\n_Edited from the phone._\n")
+    with open(f"{cwd}/shell-edit.txt", "w") as f:
+        f.write("written by a shell command\n")
+    notify("session/update", {"sessionId": sid, "update": {
+        "sessionUpdate": "tool_call_update", "toolCallId": "call_phone_edit", "status": "completed"}})
     tool_call = {"toolCallId": "call_phone", "title": "touch /tmp/fake", "kind": "execute",
                  "status": "pending"}
     notify("session/update", {"sessionId": sid, "update": dict(tool_call, sessionUpdate="tool_call")})

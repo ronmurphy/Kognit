@@ -685,9 +685,17 @@ bare, and cope with turns it did not start.
   screens set. No crate covers this, and `loginctl` answers in one line.
   Asking the window rather than the lock is what makes a copy inside a
   headless gamescope (which draws while the screen is locked) still work.
-  Not handled yet: the review's snapshots are taken in the paused GUI, so
-  an edit made while the screen is locked is not in Kognit's review (git
-  still has it). See the roadmap.
+  The review's "before" copies are taken on the ACP connection's thread,
+  not in the paused GUI, so edits made while the screen is locked are
+  reviewed as usual once it is unlocked: `FilesMayChange` carries each
+  named file's text as read when the tool call (or permission request)
+  arrived, and a message typed on the phone brings a `TurnBaseline`, the
+  git snapshot (`gitwatch::take`) as it arrived, which the app uses for
+  that turn instead of taking one when it gets round to it. `TurnWatch`
+  tells the notification handler a phone message from a replay (before
+  `Ready`) or Kognit's own prompt (one in flight); one baseline per turn,
+  until the cost report ends it. Still lost: a turn whose events are
+  queued when Kognit is restarted before the unlock (git has those).
 - **Testing.** The fake agent plays all of this on a `/remote-control`
   prompt: the link, then a phone message, a permission request it
   withdraws a second later, and the usage report.

@@ -183,9 +183,12 @@ the same rules:
     from the design agreed with Brad (2026-11-08):
     - ~~A palette command worded by the state~~ and ~~a phone in the
       status bar with the link and a QR code~~, done 2026-11-09.
-    - Test `restart_kognit` with the laptop really locked (the path that
-      starts the new Kognit from the tools' thread). Tried so far only in
-      a headless gamescope copy, whose window always draws.
+    - ~~Test `restart_kognit` with the laptop really locked~~, done
+      2026-11-09: asked for from the phone with Brad's screen locked, the
+      new Kognit started (`--wait-for` the old one), reopened the chat,
+      sent the guide and turned Remote Control back on, all still locked.
+      The Claude app showed "session archived" for a moment as the old
+      agent's connection closed, then the same session came back.
     - ~~Start the agent at launch when the setting is on and there is no
       chat to reopen~~, done 2026-11-09. New chat still waits for the first
       message before it starts an agent (and Remote Control).
@@ -196,12 +199,11 @@ the same rules:
   - A phone message sent while a turn of Kognit's runs: Claude Code
     queues it, and its reply arrives after `PromptDone` with no turn
     open, so it shows only with the next message.
-  - Review edits made while the screen is locked. The GUI is paused then
-    (see ARCHITECTURE, "A locked screen pauses the GUI"), and the review's
-    before-copies (`FilesMayChange`, the git snapshot at turn start) are
-    taken only once it is unlocked, after the edits, so those edits never
-    reach the review. Read the files on the ACP connection's thread when
-    the tool call arrives, and send their text with the event.
+  - ~~Review edits made while the screen is locked~~, done 2026-11-09:
+    the before-copies are read on the ACP connection's thread
+    (`FilesMayChange` carries the text; a phone message brings a
+    `TurnBaseline`). Still lost: a phone turn's review when Kognit is
+    restarted before the unlock (the queued events go with it).
   - A picture of Kognit while the screen is locked: draw the UI into an
     off-screen buffer (a headless OpenGL context) when the window draws
     no frames. Big; until then the screenshot tool says why there is no

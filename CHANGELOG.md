@@ -9,7 +9,25 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### Kognit's guide in Claude Code's system prompt - commit: pending
+### Reviews of edits made while the screen is locked - commit: pending
+- First of the agent-side items Brad and I listed. A locked screen pauses
+  Kognit's window, and the review's "before" copies were taken there, so
+  by the time the window caught up (after the unlock) the files had
+  already changed and the review showed nothing.
+- Now taken on the ACP connection's thread: `FilesMayChange` carries each
+  named file's text as read when the tool call or permission request
+  arrives, and a message typed on the phone brings a `TurnBaseline` (the
+  git snapshot as it arrived) for the edits no tool call names. A
+  `TurnWatch` tells a phone message from a replay or Kognit's own prompt.
+- An open document's text is the "before" only when it has unsaved
+  changes; otherwise the text read on the thread.
+- Also: the locked-screen test of `restart_kognit` passed (roadmap).
+- Tested: the phone-turn test now runs in a small git repository, and the
+  fake agent's phone turn edits `notes.md` (announced) and writes
+  `shell-edit.txt` (not); both are found with the right "before".
+- Files: `acp.rs`, `app.rs`, `chat.rs`, `tools/fake-acp-agent.py`, docs.
+
+### Kognit's guide in Claude Code's system prompt - commit: 23531c7
 - Brad saw on claude.ai that Kognit's long note to the agent was stuck to
   the front of his first message in every resumed chat with Remote
   Control. claude-agent-acp 0.101 takes a system prompt from the client

@@ -10,3 +10,4 @@
 - [x] Remote Control in Settings (turn on with each new Claude Code session)
 - [x] Remote Control in the palette (on/off), with a phone marker while it is on
 - [x] add in a 'save layout' option in the view > layout menu, and restore it when it is clicke din the menu
+- [ ] possible settings ui layout overhaul, everything is just in one modal, not really organized.
