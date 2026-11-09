@@ -282,6 +282,30 @@ the same rules:
 
 ## Editor and UI
 
+- **A GUI designer, VB style** (Brad's to-do: "add in egui-rad-builder").
+  Looked into 2026-11-09. [egui-rad-builder](https://github.com/timschmidt/egui-rad-builder)
+  (MIT, 0.2.2, about 7,600 lines, active) has what Brad means: a widget
+  palette, a canvas where widgets are dropped and placed freely (plus
+  top/bottom/left/right panels), an inspector, multi-select and alignment,
+  undo, JSON `.rad` projects, and Rust code generation. But:
+  - It is built on egui and eframe **0.33**; Kognit is on 0.37. Two egui
+    versions cannot share one window, so it cannot be used as a library
+    inside Kognit, and its GitHub main is still on 0.33.
+  - Its generated code targets the 0.33 API (`TopBottomPanel`, the old
+    `App::update`), so it would need updating for a 0.37 project.
+  Options, cheapest first:
+  1. **Launch it as a separate program** (`cargo install egui-rad-builder`;
+     Tools ▸ GUI Designer runs it in the project, and Kognit opens the
+     `.rs` it writes). No code to port; a second window; 0.33-style output.
+  2. **Port it into Kognit** (the MIT licence allows it, keeping the
+     notice): a `.rad` file opens as a Designer in the editor area, with
+     the palette and inspector as panes, and the generator updated to
+     egui 0.37 (`egui::Panel`, `App::ui`). Several sessions of work.
+  3. **Write Kognit's own**, using it as a reference.
+  The agent angle makes 2 or 3 more than a copy: the `.rad` format is plain
+  JSON, so an agent can draft a window ("a settings dialog with these
+  fields") as a `.rad` file, the user adjusts it on the canvas, and the
+  code is generated from that. Waiting on Brad's choice.
 - **UI overhaul** (see `docs/UI-DESIGN.md`): ~~1. theme and spacing~~ done;
   ~~2. open documents (Open list + header line)~~ done; ~~3a. custom title
   bar~~ done; ~~3b. command palette~~ done; ~~3c. theme file~~ done; ~~3d.
