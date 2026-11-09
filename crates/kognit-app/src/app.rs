@@ -404,6 +404,7 @@ impl KognitApp {
     /// the chat is reopened at start-up.
     fn sync_chat_settings(&mut self) {
         self.chat.set_auto_approve(self.settings.auto_approve_tools);
+        self.chat.set_saved_options(&self.settings.agent_options);
         self.chat.set_max_turns(self.settings.max_turns);
         self.chat.set_backend(
             Backend::from_setting(&self.settings.backend),
@@ -3179,6 +3180,14 @@ impl eframe::App for KognitApp {
         if let Some((path, line)) = actions.open_at {
             self.open_file(path);
             self.editor.goto_line(ctx, line);
+        }
+        // A model or other option picked in the chat header: keep it, so
+        // the next session (after a restart, or New chat) starts on it.
+        if let Some((id, value)) = actions.acp_option_picked.clone() {
+            crate::config::remember_option(&mut self.settings.agent_options, id, value);
+            if let Err(e) = self.settings.save() {
+                tracing::warn!("could not save settings: {e}");
+            }
         }
         if actions.acp_turn_started {
             // A phone turn brings the snapshot taken as its message arrived.

@@ -639,6 +639,18 @@ changes while idle, so a change never races a running prompt). The agent
 confirms with a `current_mode_update` notification, surfaced as
 `AcpEvent::ModeChanged`, which also catches changes the agent makes itself.
 
+The agent's other options (model, effort, toggles) are announced as
+`configOptions` and shown as header dropdowns; a pick is sent with
+`session/set_config_option`. A session starts on the agent's defaults, so
+the model the user chose was lost at every restart. Now a pick is also
+saved (`Settings::agent_options`, pairs of option id and value id, through
+`ChatActions::acp_option_picked`) and handed to the next session in
+`acp::Setup::options`. `apply_saved_options` sets them right after the
+session is created or loaded and before the guide and Remote Control, so
+the phone's session and the first prompt run on them. A value the agent no
+longer offers is skipped (`wants_change`), and each answer's list replaces
+the current one, since one option can change another's choices.
+
 Claude Code's adapter goes one step further: it never calls `fs/*` at all.
 Its Read, Edit and Write tools touch the disk directly, and Kognit only hears
 about it through tool-call notifications and permission requests, which name

@@ -480,6 +480,52 @@ pub struct Setup {
     /// own instead (`send_guide`). `claude_sessions::guide_in_system_prompt`
     /// tells.
     pub guide_in_session: bool,
+    /// Options the user picked in the chat header in an earlier session,
+    /// as `(option id, value id)`: set again before the session counts as
+    /// ready, since a session starts on the agent's defaults.
+    pub options: Vec<(String, String)>,
+}
+
+/// Set the saved options (`Setup::options`) on a session that has just
+/// started, and return the agent's list as it is afterwards. An option the
+/// agent no longer has, or a value it no longer offers (a retired model),
+/// is skipped; one already at the saved value is left alone.
+async fn apply_saved_options(
+    cx: &ConnectionTo<Agent>,
+    sid: &SessionId,
+    mut current: Vec<SessionConfigOption>,
+    saved: &[(String, String)],
+) -> Vec<SessionConfigOption> {
+    for (id, value) in saved {
+        // What the header would show for this option right now.
+        let shown = config_options_of(&current);
+        let Some(opt) = shown.iter().find(|o| o.id == *id) else {
+            continue;
+        };
+        if !wants_change(opt, value) {
+            continue;
+        }
+        let v: SessionConfigOptionValue = if opt.boolean {
+            SessionConfigOptionValue::from(value == "true")
+        } else {
+            SessionConfigOptionValue::from(value.as_str())
+        };
+        let req =
+            SetSessionConfigOptionRequest::new(sid.clone(), SessionConfigId::new(id.as_str()), v);
+        match cx.send_request(req).block_task().await {
+            // The answer is the whole list, with anything that changed
+            // along with it (a model with other effort levels, say).
+            Ok(resp) => current = resp.config_options,
+            Err(e) => tracing::warn!("could not restore option {id}: {e}"),
+        }
+    }
+    current
+}
+
+/// Should the saved `value` be sent for `opt`? Only when the agent offers
+/// it and it is not what the option holds already.
+fn wants_change(opt: &ConfigOption, value: &str) -> bool {
+    opt.current != value && opt.choices.iter().any(|(v, _, _)| v == value)
 }
 
 /// Where Kognit's guide reached the agent, for the chat to say.
@@ -869,6 +915,7 @@ async fn run(
         remote_control,
         guide,
         guide_in_session,
+        options: saved_options,
     } = setup;
     let agent = AcpAgent::from_str(&command)?;
     // Each handler closure owns its own sender (closures are `move`).
@@ -1375,6 +1422,15 @@ async fn run(
                     (session.session_id, session.modes, session.config_options)
                 }
             };
+            // The user's saved model and other options first, so the guide,
+            // Remote Control's phone session and the first prompt all run
+            // on them.
+            let config_options = match config_options {
+                Some(opts) if !saved_options.is_empty() => {
+                    Some(apply_saved_options(&cx, &sid, opts, &saved_options).await)
+                }
+                other => other,
+            };
             // The guide, then Remote Control, before the session counts as
             // ready, so no prompt of the user's can get in ahead of them.
             if let Some(text) = guide_alone {
@@ -1508,6 +1564,25 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A saved option is sent only when the agent offers that value and
+    /// the option is not on it already.
+    #[test]
+    fn a_saved_option_is_set_only_when_offered_and_different() {
+        let opt = ConfigOption {
+            id: "model".into(),
+            name: "Model".into(),
+            current: "opus".into(),
+            choices: vec![
+                ("opus".into(), "Opus".into(), String::new()),
+                ("fable".into(), "Fable".into(), String::new()),
+            ],
+            boolean: false,
+        };
+        assert!(wants_change(&opt, "fable"));
+        assert!(!wants_change(&opt, "opus"), "already on it");
+        assert!(!wants_change(&opt, "retired-model"), "no longer offered");
+    }
 
     #[test]
     fn claude_code_is_recognised_however_it_is_started() {

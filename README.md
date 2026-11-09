@@ -477,7 +477,10 @@ nothing configured) is the one place to pick what Kognit talks to:
 
 An agent's own options (its model, a thinking level, toggles) appear as
 dropdowns in the chat header next to the Mode picker, when it offers any;
-Claude Code and most registry agents do.
+Claude Code and most registry agents do. Kognit remembers what you pick
+there and sets it again whenever a session starts (after a restart, or
+New chat), before Remote Control comes on, so the agent does not fall
+back to its own default model.
 
 Each agent signs you in its own way the first time; when it asks, Kognit
 tells it to and says so in the chat, and a browser window or terminal

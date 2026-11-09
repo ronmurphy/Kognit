@@ -245,6 +245,9 @@ pub struct ChatActions {
     /// to use instead of noting it now, which may be long after (a locked
     /// screen pauses the window until it is unlocked).
     pub acp_baseline: Option<crate::gitwatch::Snapshot>,
+    /// The user picked an agent option in the header (`(option id, value
+    /// id)`): the app saves it, to set it again when a session starts.
+    pub acp_option_picked: Option<(String, String)>,
     /// ACP backend: the agent finished a turn; time to review what it wrote.
     pub acp_turn_done: bool,
     /// With `acp_turn_done`: the next turn from the phone was already
@@ -354,6 +357,10 @@ pub struct ChatPanel {
     /// turn's snapshot (see `poll_acp`). A channel can't give an event
     /// back, so it is kept here and handled first on the next poll.
     held_event: Option<AcpEvent>,
+    /// Mirror of the `agent_options` setting, handed to each new session.
+    saved_options: Vec<(String, String)>,
+    /// A header option the user just changed, for the app to save.
+    option_picked: Option<(String, String)>,
     /// New chat with Remote Control on: the app should start the agent now
     /// (see `take_agent_request`).
     agent_wanted: bool,
@@ -473,6 +480,8 @@ impl ChatPanel {
             phone_turn_stopped: false,
             phone_baseline: None,
             held_event: None,
+            saved_options: Vec::new(),
+            option_picked: None,
             agent_wanted: false,
             wake: None,
             acp_last_shown: String::new(),
@@ -521,6 +530,13 @@ impl ChatPanel {
     /// Called by the app each frame so the panel knows the current setting.
     pub fn set_auto_approve(&mut self, on: bool) {
         self.auto_approve = on;
+    }
+
+    /// The agent options saved in Settings, for the next session to start.
+    pub fn set_saved_options(&mut self, options: &[(String, String)]) {
+        if self.saved_options != options {
+            self.saved_options = options.to_vec();
+        }
     }
 
     pub fn set_max_turns(&mut self, n: usize) {
@@ -1312,6 +1328,7 @@ impl ChatPanel {
             remote_control: self.remote_control.clone(),
             guide: Some(acp_preamble(agent, self.mcp.is_some())),
             guide_in_session,
+            options: self.saved_options.clone(),
         };
         self.acp = Some(acp::start(&command, cwd, tx, setup));
         self.acp_rx = Some(rx);
@@ -2268,6 +2285,7 @@ impl ChatPanel {
     pub fn poll_events(&mut self) -> ChatActions {
         let mut actions = ChatActions {
             acp_turn_started: std::mem::take(&mut self.acp_turn_started),
+            acp_option_picked: self.option_picked.take(),
             open_at: self.pending_open.take(),
             ..Default::default()
         };
@@ -2753,6 +2771,8 @@ impl ChatPanel {
                     }
                 }
                 if let (Some((id, value, boolean)), Some(h)) = (change, &self.acp) {
+                    // Remembered for the next session too (see `poll_events`).
+                    self.option_picked = Some((id.clone(), value.clone()));
                     h.set_config(id, value, boolean);
                 }
                 // Backend picker.

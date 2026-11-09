@@ -102,6 +102,13 @@ pub struct Settings {
     /// locks), so an agent and Remote Control keep working. Off by default.
     #[serde(default)]
     pub keep_awake: bool,
+    /// The agent options the user picked in the chat header (model,
+    /// effort, toggles), as `(option id, value id)`. A new session starts
+    /// on the agent's own defaults, so Kognit sets these again each time
+    /// one starts. A list of pairs, not a table, so it stays a plain key
+    /// (see `saved_layouts` for why that matters in TOML).
+    #[serde(default)]
+    pub agent_options: Vec<(String, String)>,
     /// Pane arrangements the user saved by name (View ▸ Layout), each an
     /// `egui_tiles` tree as JSON, like `layout_json`. Near the end because
     /// TOML writes a list of tables after the plain keys.
@@ -134,6 +141,15 @@ pub struct LastChat {
     /// sessions, like Claude Code, picks up with its full memory.
     #[serde(default)]
     pub acp_session: Option<String>,
+}
+
+/// Note that the user set agent option `id` to `value`: replace the pair
+/// for that option, or add one.
+pub fn remember_option(options: &mut Vec<(String, String)>, id: String, value: String) {
+    match options.iter_mut().find(|(k, _)| *k == id) {
+        Some(pair) => pair.1 = value,
+        None => options.push((id, value)),
+    }
 }
 
 fn default_code_colors() -> String {
@@ -182,6 +198,7 @@ impl Default for Settings {
             remote_control: false,
             remote_control_name: String::new(),
             keep_awake: false,
+            agent_options: Vec::new(),
             saved_layouts: Vec::new(),
             last_chat: None,
         }
@@ -368,6 +385,20 @@ mod tests {
         let back: Settings = toml::from_str(&text).unwrap();
         assert_eq!(back.last_chat, settings.last_chat);
         assert_eq!(back.saved_layouts, settings.saved_layouts);
+        // The agent options picked in the header: a new pick replaces the
+        // old one for that option, and the pairs survive the file.
+        remember_option(&mut settings.agent_options, "model".into(), "opus".into());
+        remember_option(&mut settings.agent_options, "effort".into(), "high".into());
+        remember_option(&mut settings.agent_options, "model".into(), "fable".into());
+        assert_eq!(
+            settings.agent_options,
+            [
+                ("model".to_owned(), "fable".to_owned()),
+                ("effort".to_owned(), "high".to_owned())
+            ]
+        );
+        let back: Settings = toml::from_str(&toml::to_string_pretty(&settings).unwrap()).unwrap();
+        assert_eq!(back.agent_options, settings.agent_options);
         // A chat not saved yet has no file name, only its agent session.
         settings.last_chat.as_mut().unwrap().chat_id = None;
         let back: Settings = toml::from_str(&toml::to_string_pretty(&settings).unwrap()).unwrap();

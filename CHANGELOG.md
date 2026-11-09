@@ -9,7 +9,23 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### The Web pane shows a page's own search box, and "Open in browser" is clearer - commit: pending
+### The agent's model and other header options are remembered - commit: pending
+- Brad's report: he picked Fable in the chat header's Model dropdown,
+  and after every restart the agent was back on Opus. A new session
+  starts on the agent's own defaults and Kognit did not keep the pick.
+- A pick in any of the header's option dropdowns (model, effort, fast
+  mode, toggles) is now saved in the settings file as `agent_options`,
+  and set again each time a session starts or is loaded: before Kognit's
+  guide and before Remote Control, so the phone's session is on it too.
+  A value the agent no longer offers is skipped.
+- Tested: unit tests for when a saved value is sent and for the setting
+  surviving the file; live in the test copy, a saved "opus" put the fake
+  agent's new session on Opus (its default is Sonnet), and picking
+  Sonnet in the header wrote it to the config.
+- Files: `acp.rs`, `chat.rs`, `app.rs`, `config.rs`, `README.md`,
+  `ARCHITECTURE.md`.
+
+### The Web pane shows a page's own search box, and "Open in browser" is clearer - commit: 1e7c5bd
 - Brad's report: sites you have to click into and type (search sites
   and the like) could not be used, since the Markdown view has no forms.
 - A page's search boxes are now drawn above the page: every `get` form
