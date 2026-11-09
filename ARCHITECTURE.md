@@ -369,6 +369,19 @@ the document before rendering.
 Plain TOML in the platform config directory. `#[serde(default)]` on the struct
 means new fields can be added without breaking old config files.
 
+The Settings window is in `src/app/settings_ui.rs`, a child module of `app`
+(declared with `mod settings_ui;` inside `app.rs`), so it can use the app's
+private fields without making them public. It is a resizable window holding
+panels, as the main window does: Save along the bottom, the page list on the
+left (`settings_ui::Page`), and the chosen page's grid in the middle. Every
+control edits `Settings` in place, so most changes show at once. Two kinds of
+saving: Save writes the file, rebuilds the API client and closes; a switch
+that acts on the system straight away (title bar, inspector, sleep, Remote
+Control) sets a `persist` flag that writes the file and leaves the window
+open, so a toggle never closes it. The theme gives idle widgets the window's
+own fill, which would hide an empty checkbox there, so this window alone
+gives them the text fields' fill.
+
 ### Testing without the real API
 
 `tools/fake-claude.py` speaks the same SSE format as the real API and replays

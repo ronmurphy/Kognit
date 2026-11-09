@@ -9,7 +9,28 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### todo_add and todo_done tools - commit: pending
+### Settings in pages - commit: pending
+- The settings were one long grid in a fixed window, and ticking a switch
+  such as the title bar closed the window. Now the window lists its pages
+  down the left (Assistant, Claude API, Remote, Appearance, Terminal,
+  Advanced), each with a one-line note under its heading, and it can be
+  resized; a page that is too tall scrolls.
+- Switches that act on the system at once (title bar, inspector, sleep,
+  Remote Control, and the phone name when you leave the field) are saved as
+  they change and the window stays open. Save still writes everything,
+  rebuilds the API client and closes.
+- Empty checkboxes, radio buttons and number fields were invisible in
+  windows (the theme gives idle widgets the window's own fill); in Settings
+  they now take the text fields' fill.
+- Advanced shows the inspector's real address (EGUI_INSPECTION may set
+  another) and wraps the settings file's path.
+- The code moved out of `app.rs` into `src/app/settings_ui.rs`, a child
+  module that can reach the app's private fields.
+- Tested: every page and Save in the test copy; a switch saved without
+  closing.
+- Files: `app.rs`, `app/settings_ui.rs`, README, ARCHITECTURE.
+
+### todo_add and todo_done tools - commit: 958e4f4
 - Third agent-side item. Agents ticked and added to-do items by editing
   `TASKLIST.md`, which put every tick through the review, and the API
   assistant had to open the file and propose an edit. Now `todo_add(text,

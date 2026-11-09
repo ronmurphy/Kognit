@@ -142,12 +142,17 @@ layer can be understood on its own.
   credits. Kognit stays the editor and the safety layer: the agent reads and
   writes files through Kognit, its permission requests show on the same
   approval card, and what it wrote is reviewable hunk by hunk afterwards.
-- Autonomy is your call, in Settings and saved: "Auto-apply edits" skips the
+- Autonomy is your call, in Settings ▸ Assistant and saved: "Auto-apply edits" skips the
   diff review, and "Auto-approve commands and file operations" skips the
   Allow/Deny cards. Both are off by default, and a badge shows when
   auto-approve is on.
-- Settings window for API key, model, effort level, thinking display, review
-  mode, and API base URL.
+- A Settings window with its pages listed down the left: Assistant (backend,
+  agent command, thinking, autonomy, turn cap), Claude API (key, model,
+  effort, output tokens, base URL), Remote (Remote Control, keeping the
+  computer awake), Appearance (theme, title bar, fonts), Terminal (shell) and
+  Advanced (inspection, where the file is). Changes show at once. Switches
+  that act on the system (title bar, Remote Control, sleep, inspection) are
+  saved as you flip them, without closing the window; Save keeps the rest.
 
 ### Themes
 
@@ -163,7 +168,7 @@ the full-colour tokens in a `[dark.syntax]` / `[light.syntax]` table
 are derived from the palette.
 *Palette* is the colour set: Kognit's own, or Nord, Catppuccin, Gruvbox,
 Tokyo Night and Rosé Pine, which ship as plain files under `assets/themes/`
-(each with a dark and a light side). Themes are data: Settings ▸ Theme file ▸ **Create
+(each with a dark and a light side). Themes are data: Settings ▸ Appearance ▸ **Create
 theme.toml** writes the built-in colours to `~/.config/kognit/theme.toml`,
 it then appears in the Palette list, and anything you change in it applies
 the moment you save, no restart. A `[dark]` and a `[light]` table, twelve
@@ -192,7 +197,7 @@ in the middle, minimise / maximise / close on the right. Drag the empty
 part of the bar to move the window, double-click it to maximise, and drag
 any window edge to resize. If your desktop handles windows better with its
 own decorations (some tiling window managers do), turn on **Settings ▸
-Window ▸ Use the system title bar**; it applies at once and is remembered.
+Appearance ▸ Use the system title bar**; it applies at once and is remembered.
 The window size is remembered too, and is never larger than the screen.
 
 **View ▸ Panels** lists the parts of the window with a tick each: Files
@@ -342,7 +347,7 @@ the result the agent got back.
 **Working from your phone.** Claude Code's Remote Control works inside
 Kognit. Send `/remote-control` in the chat (with Claude Code as the
 agent, signed in with your claude.ai subscription), or tick **Settings ▸
-Remote Control** to have Kognit send it as the first message of every
+Remote ▸ Remote Control** to have Kognit send it as the first message of every
 Claude Code chat, under a name you choose (blank means "Kognit: <folder>").
 The reply is a link that opens the same conversation in the Claude app or
 at claude.ai/code. While it is on, the status bar shows a phone and
@@ -362,7 +367,7 @@ computer, with Kognit open:
   the checks) can't be answered from the phone. During a phone turn they
   tell Claude to use its own Bash instead.
 - `/remote-control off` disconnects. The computer has to stay awake:
-  **Settings ▸ Sleep ▸ Keep the computer awake while Kognit runs** stops
+  **Settings ▸ Remote ▸ Keep the computer awake while Kognit runs** stops
   it sleeping (the screen still locks). Closing a laptop's lid may still
   put it to sleep, by your desktop's power settings.
 - Ask Claude to build or install a new Kognit and restart it: it calls
@@ -424,7 +429,7 @@ opens and cached; a built-in copy covers a first start offline.
 
 ## Letting an agent drive Kognit (egui-mcp)
 
-Kognit compiles in egui's inspection plugin. Tick **Settings ▸ Inspection**
+Kognit compiles in egui's inspection plugin. Tick **Settings ▸ Advanced ▸ Inspection**
 and it listens on `127.0.0.1:5719` for an inspector from then on (turning
 it on works at once; turning it off applies at the next start), or start
 it with the variable set for one run:
@@ -495,7 +500,7 @@ done after a batch of improvements rather than after every change.
 scripted conversation: two edits to the open document, an `open_file` of
 `main.rs`, an edit there, and a closing message. The whole chat, tool, and
 multi-file review pipeline runs for real with no network. Start it, then point
-Kognit at it in **File ▸ Settings ▸ API base URL** (`http://127.0.0.1:8787`,
+Kognit at it in **File ▸ Settings ▸ Claude API ▸ Base URL** (`http://127.0.0.1:8787`,
 any key). `tools/demo-workspace.sh` creates a folder with the files the script
 expects:
 
