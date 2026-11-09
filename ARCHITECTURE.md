@@ -835,8 +835,17 @@ bare, and cope with turns it did not start.
   that turn instead of taking one when it gets round to it. `TurnWatch`
   tells the notification handler a phone message from a replay (before
   `Ready`) or Kognit's own prompt (one in flight); one baseline per turn,
-  until the cost report ends it. Still lost: a turn whose events are
-  queued when Kognit is restarted before the unlock (git has those).
+  until the cost report ends it. Several phone turns can pile up while
+  the screen is locked, and the first frame after the unlock finds all
+  their events at once. `poll_acp` stops draining at each turn's end and
+  asks for another frame at once, so every turn reaches the app (start,
+  edits, end) in a frame of its own and is reviewed against its own
+  `TurnBaseline`. Drained in one go, the last turn's baseline replaced the
+  earlier ones before the app compared against them, and a file a shell
+  command changed in an earlier turn was left out of the review (found by
+  the locked-screen review test, 2026-11-09). Still lost: a turn whose
+  events are queued when Kognit is restarted before the unlock (git has
+  those).
 - **Testing.** The fake agent plays all of this on a `/remote-control`
   prompt: the link, then a phone message, a permission request it
   withdraws a second later, and the usage report.

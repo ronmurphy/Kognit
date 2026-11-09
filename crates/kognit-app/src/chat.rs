@@ -763,12 +763,24 @@ impl ChatPanel {
         self.autosave();
     }
 
-    /// Drain events from a running ACP agent.
+    /// Ask for another frame straight away (events are still waiting).
+    fn wake_soon(&self) {
+        if let Some(ctx) = &self.wake {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Drain events from a running ACP agent, up to the end of a turn.
     fn poll_acp(&mut self, actions: &mut ChatActions) {
         // Stop during a phone turn: the agent was asked to cancel, but no
         // prompt of Kognit's will come back to say the turn is over.
         if self.phone_turn && self.phone_turn_stopped {
             self.end_phone_turn(actions, Some("Stopped the turn from your phone."));
+        }
+        // One turn's end per frame (see below): this one has it already.
+        if actions.acp_turn_done {
+            self.wake_soon();
+            return;
         }
         let Some(mut rx) = self.acp_rx.take() else {
             return;
@@ -1096,6 +1108,17 @@ impl ChatPanel {
                     actions.acp_turn_done = true;
                     break;
                 }
+            }
+            // A turn has ended: leave whatever came after it (the next
+            // turn) in the channel for the next frame. While the screen is
+            // locked the window draws no frames, so several phone turns
+            // can be waiting here at once. Handled in one frame, the next
+            // turn's start would replace this turn's snapshot before the
+            // app compared against it, and changes made by shell commands
+            // would be missing from the review.
+            if actions.acp_turn_done {
+                self.wake_soon();
+                break;
             }
         }
         if keep {
@@ -4265,6 +4288,56 @@ mod tests {
             .collect();
         assert_eq!(texts, ["earlier question", "earlier answer", "(info)"]);
         assert_eq!(panel.acp_session_id.as_deref(), Some("s1"));
+    }
+
+    /// While the screen is locked the window draws no frames, so two phone
+    /// turns' events can be waiting at once. Each turn must reach the app
+    /// in a frame of its own, with its own snapshot: in one frame the
+    /// second turn's snapshot replaced the first's before the app compared
+    /// against it, and a file a shell command changed in the first turn
+    /// was missing from the review.
+    #[test]
+    fn turns_that_piled_up_while_locked_end_one_frame_at_a_time() {
+        use crate::gitwatch::Snapshot;
+        let mut panel = ChatPanel::new();
+        panel.acp_ready = true; // the session is up: user text is the phone's
+        let (tx, rx) = mpsc::unbounded_channel::<AcpEvent>();
+        panel.acp_rx = Some(rx);
+        for ev in [
+            AcpEvent::TurnBaseline(Snapshot::of(&["one.md"])),
+            AcpEvent::UserText("first".into()),
+            AcpEvent::Text("done one".into()),
+            AcpEvent::CycleEnded,
+            AcpEvent::TurnBaseline(Snapshot::of(&["two.md"])),
+            AcpEvent::UserText("second".into()),
+            AcpEvent::Text("done two".into()),
+            AcpEvent::CycleEnded,
+        ] {
+            tx.send(ev).unwrap();
+        }
+        let first = panel.poll_events();
+        assert!(first.acp_turn_started && first.acp_turn_done);
+        let base = first.acp_baseline.expect("the first turn's snapshot");
+        assert_eq!(base.paths(), [std::path::PathBuf::from("one.md")]);
+
+        let second = panel.poll_events();
+        assert!(second.acp_turn_started && second.acp_turn_done);
+        let base = second.acp_baseline.expect("the second turn's snapshot");
+        assert_eq!(base.paths(), [std::path::PathBuf::from("two.md")]);
+
+        let after = panel.poll_events();
+        assert!(!after.acp_turn_started && !after.acp_turn_done);
+        // Both turns are in the transcript, in order.
+        let users: Vec<&str> = panel
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::User(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(users.len(), 2);
+        assert!(users[0].ends_with("first") && users[1].ends_with("second"));
     }
 
     /// New chat starts the agent at once only with Remote Control on and an

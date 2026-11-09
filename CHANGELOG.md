@@ -9,7 +9,29 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### run_tests can keep its whole output as a log - commit: pending
+### Phone turns that piled up while the screen was locked are reviewed one by one - commit: pending
+- Found by the locked-screen review test: four phone turns ran while the
+  screen was locked, and Kognit (which handles no events until it can
+  draw) took them in at once when it was unlocked. They became one
+  review, and a file a shell command changed in the first turn was
+  missing from it: the last turn's git snapshot had replaced the first
+  turn's before the app compared against it.
+- Now the chat stops reading the agent's events at each turn's end and
+  asks for another frame straight away, so each turn reaches the app in
+  a frame of its own and is reviewed against its own snapshot. With
+  review on, the later turns' reviews queue behind the first.
+- Also: the two test lines are gone from TASKLIST.md and
+  docs/UI-DESIGN.md; UI-DESIGN.md describes the Settings window and the
+  Git and Web panes; the task list ticks the settings overhaul, git and
+  the web panel.
+- Tested: a unit test queues two phone turns and checks that each comes
+  out in its own frame with its own snapshot; without the fix it fails
+  (the first turn gets the second's snapshot). Rerunning the test on a
+  locked screen, with Auto-apply off, is to do.
+- Files: `chat.rs`, `gitwatch.rs` (a test helper), `ARCHITECTURE.md`,
+  `docs/UI-DESIGN.md`, `TASKLIST.md`.
+
+### run_tests can keep its whole output as a log - commit: 906d001
 - `run_tests` takes `log_name`, as `run_command` does: the complete output
   (passing tests' prints too, which the summary leaves out) is saved,
   timestamped, as `.kognit/logs/<name>.log` for `read_log`. The approval

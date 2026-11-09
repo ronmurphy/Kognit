@@ -28,6 +28,26 @@ pub struct Snapshot {
     files: HashMap<PathBuf, Option<String>>,
 }
 
+#[cfg(test)]
+impl Snapshot {
+    /// A snapshot of made-up dirty files, for tests elsewhere.
+    pub fn of(paths: &[&str]) -> Self {
+        Snapshot {
+            files: paths
+                .iter()
+                .map(|p| (PathBuf::from(p), Some(String::new())))
+                .collect(),
+        }
+    }
+
+    /// Its paths, sorted, to tell two snapshots apart in a test.
+    pub fn paths(&self) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = self.files.keys().cloned().collect();
+        v.sort();
+        v
+    }
+}
+
 /// One file the agent changed: the text before and after the turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Changed {

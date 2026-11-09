@@ -197,7 +197,7 @@ The terminal panel becomes a bottom panel with three tabs:
 
 ## 5. Rearrangeable panes (egui_tiles) (done: `layout.rs`)
 
-Files, Editor, Chat, Terminal, Tasks, Changes, Problems, Logs, Memory, To do and MCP are panes in an
+Files, Git, Editor, Web, Chat, Terminal, Tasks, Changes, Problems, Logs, Memory, To do and MCP are panes in an
 `egui_tiles` tree (0.18, built against egui 0.37). Every pane keeps a tab
 bar, which is its title and its drag handle: drag a tab to move the pane,
 drop it beside another pane to split, or onto a tab bar to stack. The
@@ -219,6 +219,40 @@ Rules learned: preset shares stay near 1.0 per child, because a dropped
 pane arrives with share 1.0; the chat header has to fit a narrow pane, so
 it wraps its buttons onto a second row under 620px. Per-workspace layouts
 and exporting a layout as a file are still to do.
+
+## 6. Settings window (done: `app/settings_ui.rs`)
+
+One resizable window instead of one long form. Pages are listed down the
+left (Assistant, Claude API, Remote Control, Appearance, Terminal,
+Advanced), each with a heading, a line saying what it is for, and its
+settings in a two-column grid (name, control) that scrolls on its own.
+Switches take effect and are saved as they change; Save, at the bottom,
+also closes the window and rebuilds the provider. The window is built
+from panels (bottom for Save, left for the page list, central for the
+page), because a plain layout grew taller than the screen and hid Save.
+Idle checkboxes are drawn on the darker field colour: in this theme the
+window's fill and an idle widget's fill were the same, so an empty
+checkbox was invisible.
+
+## 7. Git and Web panes (done: `git_pane.rs`, `web_pane.rs`)
+
+- **Git** is a tab beside Files and shows and hides with the sidebar.
+  Top to bottom: the branch name (a menu: switch, track a remote branch,
+  make a new one) with ahead/behind counts and Fetch, Pull, Push; the
+  last command's one-line report (all of git's text on hover); a banner
+  while a merge, rebase, cherry-pick or revert waits (Continue, Abort);
+  the message box and Commit; Staged and Changes lists (a coloured
+  letter, the path, + / − / undo buttons); the selected file's or
+  commit's diff, with Keep mine / Take theirs / Ask the agent above a
+  conflicted file's; History, folded. The file tree shows the same status
+  as coloured names with a small letter (M, A, U, !).
+- **Web** is a tab beside the Editor. A row of Back, Forward, Reload, a
+  Web/Crates choice and the address box (which takes words to search);
+  under it the page's title with Browser and Copy; then the page as
+  Markdown. Links open in the pane; Ctrl+click goes to the browser.
+- Icons come from Font Awesome code points in the embedded Nerd Font
+  (refresh, undo, branch, arrows, tick, warning): the arrow characters
+  ↻ and ↶ have no glyph in the bundled fonts and showed as boxes.
 
 ## Not in this overhaul
 
