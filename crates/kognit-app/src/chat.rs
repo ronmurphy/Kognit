@@ -344,6 +344,9 @@ pub struct ChatPanel {
     /// The workspace as the phone's latest message found it, until the
     /// turn it starts takes it (see `ChatActions::acp_baseline`).
     phone_baseline: Option<crate::gitwatch::Snapshot>,
+    /// New chat with Remote Control on: the app should start the agent now
+    /// (see `take_agent_request`).
+    agent_wanted: bool,
     /// The window, so events from the agent can wake it. A message from the
     /// phone arrives while Kognit is idle, when nothing else redraws.
     wake: Option<egui::Context>,
@@ -459,6 +462,7 @@ impl ChatPanel {
             phone_turn: false,
             phone_turn_stopped: false,
             phone_baseline: None,
+            agent_wanted: false,
             wake: None,
             acp_last_shown: String::new(),
             remote_control: None,
@@ -1512,6 +1516,21 @@ impl ChatPanel {
         self.last_usage
     }
 
+    /// New chat (the button, the palette). With Remote Control on, the new
+    /// session's agent starts at once rather than with the first message,
+    /// so the phone can reach the chat before anything is typed here. The
+    /// app starts it (`take_agent_request`), since that needs its context.
+    pub fn new_chat(&mut self) {
+        self.clear();
+        self.agent_wanted = self.backend == Backend::Acp && self.remote_control.is_some();
+    }
+
+    /// The app, each frame: whether New chat asked for the agent to start.
+    /// Reading it clears it (`mem::take` leaves `false` behind).
+    pub fn take_agent_request(&mut self) -> bool {
+        std::mem::take(&mut self.agent_wanted)
+    }
+
     pub fn clear(&mut self) {
         self.visible = 300;
         self.linkified.clear();
@@ -2460,7 +2479,7 @@ impl ChatPanel {
                 .add_enabled(!this.busy, egui::Button::new("New chat"))
                 .clicked()
             {
-                this.clear();
+                this.new_chat();
             }
         };
         if reversed {
@@ -4212,6 +4231,23 @@ mod tests {
             .collect();
         assert_eq!(texts, ["earlier question", "earlier answer", "(info)"]);
         assert_eq!(panel.acp_session_id.as_deref(), Some("s1"));
+    }
+
+    /// New chat starts the agent at once only with Remote Control on and an
+    /// ACP agent as the backend; asking clears the request.
+    #[test]
+    fn new_chat_asks_for_the_agent_only_with_remote_control_on() {
+        let mut panel = ChatPanel::new();
+        panel.backend = Backend::Acp;
+        panel.new_chat();
+        assert!(!panel.take_agent_request(), "Remote Control is off");
+        panel.set_remote_control(Some("Kognit:Tumbles".into()));
+        panel.new_chat();
+        assert!(panel.take_agent_request());
+        assert!(!panel.take_agent_request(), "taking it clears it");
+        panel.backend = Backend::Api;
+        panel.new_chat();
+        assert!(!panel.take_agent_request(), "the API backend has no agent");
     }
 
     #[test]

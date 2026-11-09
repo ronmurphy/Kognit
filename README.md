@@ -347,8 +347,8 @@ at claude.ai/code. While it is on, the status bar shows a phone and
 "Remote Control"; click it for the link, a Copy button, a QR code to scan
 with the phone, and Turn off. The palette has "Remote Control: Turn On"
 or "…: Turn Off", whichever applies. With the setting on, Kognit starts
-the agent at launch even with no chat to reopen, so you can reach it
-from the phone straight away. Messages you type there run on this
+the agent at launch even with no chat to reopen, and again when you click
+New chat, so you can reach it from the phone straight away. Messages you type there run on this
 computer, with Kognit open:
 - In Kognit's chat, the message shows with a phone icon, and the reply
   appears as it comes.

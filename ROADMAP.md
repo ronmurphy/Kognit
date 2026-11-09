@@ -190,8 +190,8 @@ the same rules:
       The Claude app showed "session archived" for a moment as the old
       agent's connection closed, then the same session came back.
     - ~~Start the agent at launch when the setting is on and there is no
-      chat to reopen~~, done 2026-11-09. New chat still waits for the first
-      message before it starts an agent (and Remote Control).
+      chat to reopen~~, done 2026-11-09, ~~and on New chat~~, done the same
+      day (`ChatPanel::new_chat` asks; the app starts it with its context).
   - Answer Kognit's own cards from the phone too. They could go through
     Claude Code's permission prompt, which reaches the phone, instead of
     Kognit's card. Then `run_command` keeps its Tasks row and log while the

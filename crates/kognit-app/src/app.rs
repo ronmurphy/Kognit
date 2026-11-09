@@ -3025,7 +3025,7 @@ impl KognitApp {
             C::ResetLayout => self.reset_layout(ctx),
             C::LayoutCodeFirst => self.apply_preset(crate::layout::Preset::CodeFirst),
             C::LayoutAgentFirst => self.apply_preset(crate::layout::Preset::AgentFirst),
-            C::NewChat => self.chat.clear(),
+            C::NewChat => self.chat.new_chat(),
             C::RemoteControlOn => self.switch_remote_control(ctx, true),
             C::RemoteControlOff => self.switch_remote_control(ctx, false),
             C::AttachScreenshot => self.chat.request_screenshot(ctx),
@@ -3254,6 +3254,12 @@ impl eframe::App for KognitApp {
         // The agent asked for a restart (from the phone, most likely).
         if crate::restart::take_tool_request() {
             self.restart(ctx);
+        }
+        // New chat with Remote Control on: start its agent now, so the phone
+        // can reach the new chat before anything is typed here.
+        if self.chat.take_agent_request() {
+            let agent = self.agent_context();
+            self.chat.start_agent(ctx, &agent);
         }
         if let Some(active) = actions.active {
             self.apply_fs_events(&actions.fs_events);

@@ -798,7 +798,11 @@ session/load, the connection waits (five seconds at most) for the agent's
 `/remote-control <name>` as a prompt of its own, announced to the chat as
 `RemoteControlSent` and `RemoteControlDone`, before it reports `Ready`.
 On the connection's thread, so it works while the window is paused; before
-`Ready`, so the chat's queued prompt waits for it.
+`Ready`, so the chat's queued prompt waits for it. With the setting on,
+the agent starts without a prompt at launch (no chat to reopen) and on New
+chat (`ChatPanel::new_chat` sets a request the app takes each frame, since
+starting an agent needs the app's context), so the phone can reach a
+fresh chat before anything is typed in Kognit.
 
 **Remote Control's state** (`chat.rs`, `phone.rs`). The chat reads the
 agent's answers to `/remote-control` (after Kognit's own at start, and

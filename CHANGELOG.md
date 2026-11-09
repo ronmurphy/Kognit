@@ -9,7 +9,23 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### Reviews of edits made while the screen is locked - commit: pending
+### New chat starts the agent when Remote Control is on - commit: pending
+- Second agent-side item. New chat used to wait for the first message
+  before starting an agent, so the phone could not reach a new chat until
+  something was typed at the computer. With Remote Control on, New chat
+  (the button or the palette) now starts the agent at once, which turns
+  Remote Control on as it starts.
+- `ChatPanel::new_chat` clears the chat and sets a request; the app takes
+  it each frame (`take_agent_request`) and calls `start_agent` with its
+  context. Internal uses of `clear` (resuming, opening a saved chat) are
+  unchanged.
+- Tested: a unit test for when it asks; live in the gamescope copy, where
+  New chat brought the link back with nothing typed. Also checked there,
+  for the previous entry: a phone turn in a git workspace reviewed both
+  the announced edit and the shell one.
+- Files: `chat.rs`, `app.rs`, docs.
+
+### Reviews of edits made while the screen is locked - commit: 1a69f91
 - First of the agent-side items Brad and I listed. A locked screen pauses
   Kognit's window, and the review's "before" copies were taken there, so
   by the time the window caught up (after the unlock) the files had
