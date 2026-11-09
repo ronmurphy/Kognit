@@ -26,7 +26,7 @@ itself when the setting is on) answers like Claude Code's adapter does. A
 bare `/remote-control` answers too, then plays a message typed on the
 user's phone: a turn Kognit did not start, with a permission request that
 is answered on the phone (and withdrawn from Kognit with $/cancel_request),
-ended by a usage_update.
+ended by a usage_update with the cost (one without, sent midway, does not).
 
 Use it from Kognit by setting the ACP agent command to:
     python3 /full/path/to/tools/fake-acp-agent.py
@@ -163,7 +163,7 @@ def handle_remote_control(req_id, sid, command):
     types on their phone. That turn has no prompt of Kognit's: a
     user_message_chunk starts it, a permission request is answered on the
     phone (withdrawn from Kognit with $/cancel_request), and a usage_update
-    ends it."""
+    with the cost ends it (one without, sent midway, does not)."""
     chunk(sid, "Remote Control is active. Continue this session from claude.ai/code "
                "or the Claude mobile app:\n\nhttps://claude.ai/code/session_fake")
     respond(req_id, {"stopReason": "end_turn"})
@@ -172,6 +172,13 @@ def handle_remote_control(req_id, sid, command):
     time.sleep(0.3)
     chunk(sid, "hello from the phone", kind="user_message_chunk")
     chunk(sid, "Running it now. ")
+    # Claude Code reports usage while the reply streams too (no cost), and
+    # passes plan limits on in _meta: neither ends the turn.
+    notify("session/update", {"sessionId": sid, "update": {
+        "sessionUpdate": "usage_update", "used": 900, "size": 200000,
+        "_meta": {"_claude/rateLimit": {"status": "allowed_warning",
+                                        "rateLimitType": "five_hour",
+                                        "utilization": 0.91}}}})
     tool_call = {"toolCallId": "call_phone", "title": "touch /tmp/fake", "kind": "execute",
                  "status": "pending"}
     notify("session/update", {"sessionId": sid, "update": dict(tool_call, sessionUpdate="tool_call")})
@@ -197,7 +204,8 @@ def handle_remote_control(req_id, sid, command):
         "sessionUpdate": "tool_call_update", "toolCallId": "call_phone", "status": "completed"}})
     chunk(sid, "Done.")
     notify("session/update", {"sessionId": sid, "update": {
-        "sessionUpdate": "usage_update", "used": 1000, "size": 200000}})
+        "sessionUpdate": "usage_update", "used": 1000, "size": 200000,
+        "cost": {"amount": 0.05, "currency": "USD"}}})
 
 
 def chunk(session_id, text, kind="agent_message_chunk"):

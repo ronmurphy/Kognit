@@ -9,7 +9,29 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### Restart from the phone: the chat reopens, Remote Control comes back - commit: pending
+### Usage meter, and a phone-turn fix - commit: pending
+- The status bar shows how full the agent's context window is ("context
+  62%", amber from 80%), and a claude.ai plan limit once it is close
+  ("5-hour limit 91%"). The tooltip has the token counts, the session's
+  cost at API prices and the limits' reset times. Brad asked for a usage
+  monitor, and why this chat compacts so often; this shows it coming.
+- Found while reading what Claude Code reports: it sends `usage_update`
+  while a reply streams, after compacting and on plan-limit news, not
+  only at a cycle's end. Kognit took each one as "cycle over", so a real
+  phone turn could end at its first streamed report, its reply then
+  showing only with the next message. Now only the report with the cost
+  (sent at the result) ends a phone turn.
+- New `usage.rs` (the report, plan limits from Claude Code's
+  `_meta["_claude/rateLimit"]`, the wording). The fake agent now reports
+  usage mid-reply with a plan limit, and the cost at the end.
+- Tested: unit tests for the parsing and wording, and that a mid-reply
+  report leaves a phone turn running; live in the gamescope copy, a phone
+  turn ran to "Done." with the meter showing "context 0%" and "5-hour
+  limit 91%".
+- Files: `usage.rs` (new), `acp.rs`, `chat.rs`, `app.rs`, `main.rs`,
+  `tools/fake-acp-agent.py`, docs.
+
+### Restart from the phone: the chat reopens, Remote Control comes back - commit: 7c96bca
 - Brad's goal: be away from the laptop, ask from the phone for a new
   build to be installed and Kognit restarted, and be talking again a
   minute later. Four parts:

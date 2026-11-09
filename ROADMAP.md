@@ -214,6 +214,16 @@ the same rules:
     served by Kognit itself, reachable from the phone. That is a much
     bigger and riskier piece (a port open to the network, its own
     sign-in).
+- **Usage monitor.** Started 2026-11-09: the status bar's context meter
+  and close plan limits, from Claude Code's `usage_update`. Next:
+  - A Usage pane: tokens per day and per 5-hour block, read from Claude
+    Code's transcripts in `~/.claude/projects` (each assistant line has
+    its `usage`), the way `ccusage` does; read in the background.
+  - The API backend's meter: its context is the last call's input tokens
+    (cache reads included) against the model's window.
+  - Plan limits arrive only when they change; a fresh session shows none
+    until then. Claude Code's statusline gets them each time; see whether
+    the SDK can be asked.
 
 ### Talking to the user and remembering
 

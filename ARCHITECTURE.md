@@ -608,11 +608,20 @@ bare, and cope with turns it did not start.
   - The app gives Kognit's tools the editor's current state.
   - The MCP server is told the user is away (below).
 - **Its end.** ACP v1 has no notice that a turn the client did not start
-  is over. The adapter reports `usage_update` once per model cycle, at
-  its result, so Kognit ends a phone turn on that (`AcpEvent::CycleEnded`).
-  Kognit's own turns report usage too, just before their `PromptDone`,
-  so it is ignored outside a phone turn. Stop also ends a phone turn at
-  once, in case the cancelled cycle never reports.
+  is over. The adapter sends `usage_update` as the reply streams, after
+  compacting, when a plan limit changes, and at each model cycle's result;
+  only the result's carries `cost`, so that one becomes
+  `AcpEvent::CycleEnded` and ends a phone turn. (Every report did, at
+  first, which ended a real phone turn at its first streamed report.)
+  Kognit's own turns end with their `PromptDone`, so it is ignored outside
+  a phone turn. Stop also ends a phone turn at once, in case the cancelled
+  cycle never reports.
+- **Usage** (`usage.rs`). Every `usage_update` also becomes
+  `AcpEvent::Usage`: tokens in the context window and its size, the cost
+  so far, and a plan limit from `_meta["_claude/rateLimit"]` (Claude Code's
+  `rate_limit_info`: status, type, utilization, reset time). The chat keeps
+  the latest report per session and the newest of each limit per account;
+  the status bar shows the context percentage and any limit that is close.
 - **Permission prompts go to both.** Claude Code shows its own
   permission prompt on the phone and still asks Kognit over ACP. When the
   phone answers, the adapter withdraws Kognit's request with

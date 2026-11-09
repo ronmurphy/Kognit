@@ -224,6 +224,13 @@ its exit code. A running one has a Stop button (Ctrl+C for your shells);
 clicking a row shows its output. The status bar says "● 1 command running"
 whenever something is, and clicking that opens the pane.
 
+**Usage.** With Claude Code as the agent, the status bar shows how full its
+context window is ("context 62%", amber from 80%): near the limit Claude
+Code compacts the conversation, summarising older turns. A claude.ai plan
+limit that is close shows beside it ("5-hour limit 91%"). Hover for the
+token counts, the session's cost at API prices, and when each limit
+resets.
+
 **Problems** shows the last check's diagnostics, click one to jump to it.
 A project names its own checker in a committed `kognit.toml` at the root
 (a personal `.kognit/kognit.toml` overrides it):

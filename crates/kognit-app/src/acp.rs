@@ -161,10 +161,16 @@ pub enum AcpEvent {
     PromptDone {
         stop_reason: String,
     },
-    /// The agent finished a model cycle (it sent its token usage). A turn
-    /// Kognit started ends with `PromptDone`; a turn started from another
-    /// device has no prompt of Kognit's to answer, so this marks its end.
+    /// The agent finished a model cycle (its usage report carried the
+    /// session's cost, which Claude Code sends only then). A turn Kognit
+    /// started ends with `PromptDone`; a turn started from another device
+    /// has no prompt of Kognit's to answer, so this marks its end.
     CycleEnded,
+    /// The agent's report of its token use: how full the context window
+    /// is, the cost so far, a plan limit. Claude Code sends one as the
+    /// reply streams, at the end of each cycle, after compacting, and when
+    /// a plan limit changes.
+    Usage(crate::usage::Usage),
     Error(String),
     /// Something worth a quiet line in the transcript (signing in, say).
     Note(String),
@@ -800,11 +806,26 @@ async fn run(
                     SessionUpdate::CurrentModeUpdate(m) => {
                         AcpEvent::ModeChanged(m.current_mode_id.0.to_string())
                     }
-                    // Claude Code's adapter reports usage once per model
-                    // cycle, at its end. For a turn Kognit did not start (a
-                    // message from the user's phone) it is the only sign
+                    // Claude Code's adapter reports usage as the reply
+                    // streams, after compacting, when a plan limit changes,
+                    // and at the end of each model cycle. Only that last
+                    // one carries the cost. For a turn Kognit did not start
+                    // (a message from the user's phone) it is the only sign
                     // that the turn is over.
-                    SessionUpdate::UsageUpdate(_) => AcpEvent::CycleEnded,
+                    SessionUpdate::UsageUpdate(u) => {
+                        let cost = u.cost.map(|c| c.amount);
+                        if cost.is_some() {
+                            extra.push(AcpEvent::CycleEnded);
+                        }
+                        // `_meta` is a JSON object; wrap it as a `Value` to read it.
+                        let meta = u.meta.map(serde_json::Value::Object);
+                        AcpEvent::Usage(crate::usage::Usage::new(
+                            u.used,
+                            u.size,
+                            cost,
+                            meta.as_ref(),
+                        ))
+                    }
                     // The slash commands the agent understands. Only their
                     // names are kept, to see whether Remote Control is one.
                     SessionUpdate::AvailableCommandsUpdate(u) => {

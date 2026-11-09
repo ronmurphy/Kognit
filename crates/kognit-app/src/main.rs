@@ -35,6 +35,7 @@ mod terminal;
 mod theme;
 mod timefmt;
 mod todo;
+mod usage;
 mod window_state;
 mod workspace;
 

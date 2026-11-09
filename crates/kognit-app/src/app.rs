@@ -1605,6 +1605,8 @@ impl KognitApp {
                         }
                         if let Some(name) = self.chat.acp_agent_name() {
                             ui.weak(format!("agent: {name}"));
+                            // Right to left: this lands left of the agent.
+                            self.usage_meter(ui);
                         } else if let Some(err) = &self.provider_error {
                             ui.colored_label(ui.visuals().warn_fg_color, err);
                         } else if let Some((inp, out)) = self.chat.last_usage() {
@@ -1616,6 +1618,33 @@ impl KognitApp {
                     }
                 });
             });
+    }
+
+    /// The status bar's usage meter: how full the agent's context window
+    /// is, and any plan limit that is close, with the details on hover.
+    fn usage_meter(&self, ui: &mut egui::Ui) {
+        let (Some(usage), limits) = self.chat.usage() else {
+            return;
+        };
+        let warn = ui.visuals().warn_fg_color;
+        let tip = usage.describe(limits);
+        // Close limits first (they land rightmost, nearest the agent).
+        for limit in limits.iter().filter(|l| l.is_pressing()) {
+            let text = match limit.used_percent {
+                Some(p) => format!("{} {p:.0}%", limit.name()),
+                None => limit.name().to_owned(),
+            };
+            ui.colored_label(warn, text).on_hover_text(&tip);
+        }
+        if let Some(pct) = usage.context_percent() {
+            let text = format!("context {pct}%");
+            let label = if pct >= 80 {
+                ui.colored_label(warn, text)
+            } else {
+                ui.weak(text)
+            };
+            label.on_hover_text(&tip);
+        }
     }
 
     fn settings_window(&mut self, ctx: &egui::Context) {

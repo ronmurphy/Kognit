@@ -349,6 +349,12 @@ pub struct ChatPanel {
     /// is on: each agent started from then gets `/remote-control <name>` as
     /// its first message (see `acp::start`). `None` while it is off.
     remote_control: Option<String>,
+    /// The agent's latest usage report for this session (context, cost),
+    /// for the status bar. Cleared with the session.
+    acp_usage: Option<crate::usage::Usage>,
+    /// The newest report of each plan limit (claude.ai subscriptions).
+    /// They belong to the account, so they outlive the session.
+    plan_limits: Vec<crate::usage::PlanLimit>,
     /// When each still-running tool row started, by entry index.
     tool_started: HashMap<usize, Instant>,
     /// Per assistant entry: the reply with `path:line` mentions turned into
@@ -448,6 +454,8 @@ impl ChatPanel {
             acp_needs_preamble: false,
             acp_last_shown: String::new(),
             remote_control: None,
+            acp_usage: None,
+            plan_limits: Vec::new(),
             tool_started: HashMap::new(),
             linkified: HashMap::new(),
             pending_open: None,
@@ -573,6 +581,11 @@ impl ChatPanel {
         }
     }
 
+    /// The running agent's latest usage report, and the plan limits seen.
+    pub fn usage(&self) -> (Option<&crate::usage::Usage>, &[crate::usage::PlanLimit]) {
+        (self.acp_usage.as_ref(), &self.plan_limits)
+    }
+
     pub fn in_phone_turn(&self) -> bool {
         self.phone_turn
     }
@@ -588,6 +601,7 @@ impl ChatPanel {
         self.acp_rx = None;
         self.acp_ready = false;
         self.acp_session_id = None;
+        self.acp_usage = None;
         self.acp_modes.clear();
         self.acp_configs.clear();
         self.acp_mode = None;
@@ -751,6 +765,17 @@ impl ChatPanel {
                             self.entries.push(Entry::User(t.to_owned()));
                         }
                     }
+                }
+                AcpEvent::Usage(mut usage) => {
+                    if let Some(limit) = usage.limit.take() {
+                        crate::usage::note_limit(&mut self.plan_limits, limit);
+                    }
+                    // The cost comes only at the end of a cycle; keep the
+                    // last one through the reports sent while it streams.
+                    if usage.cost.is_none() {
+                        usage.cost = self.acp_usage.as_ref().and_then(|u| u.cost);
+                    }
+                    self.acp_usage = Some(usage);
                 }
                 AcpEvent::CycleEnded => {
                     // Kognit's own turns end with `PromptDone`, which comes
@@ -1386,6 +1411,7 @@ impl ChatPanel {
         self.chat_id = None;
         self.chat_created = None;
         self.chat_acp_session = None;
+        self.acp_usage = None;
         if self.acp.is_some() {
             // A new chat means a fresh agent session too.
             self.acp = None;
@@ -4141,6 +4167,22 @@ mod tests {
         );
         // The reply streams like one to Kognit's own prompt.
         assert_eq!(panel.streaming_text, "Five open items.");
+
+        // A usage report sent while the reply streams (no cost yet), with
+        // a plan limit, does not end it; it fills the status bar's meter.
+        tx.send(AcpEvent::Usage(crate::usage::Usage::new(
+            900,
+            200_000,
+            None,
+            Some(&serde_json::json!({ "_claude/rateLimit": {
+                "status": "allowed_warning", "rateLimitType": "five_hour" }})),
+        )))
+        .unwrap();
+        let actions = panel.poll_events();
+        assert!(!actions.acp_turn_done && panel.in_phone_turn());
+        let (usage, limits) = panel.usage();
+        assert_eq!(usage.and_then(|u| u.context_percent()), Some(0));
+        assert_eq!(limits.len(), 1);
 
         tx.send(AcpEvent::CycleEnded).unwrap();
         let actions = panel.poll_events();
