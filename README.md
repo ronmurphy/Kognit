@@ -94,7 +94,8 @@ layer can be understood on its own.
   Pictures are expensive to keep re-sending (the API gets the whole
   conversation every turn), so each one is sent with its own turn and the
   next, then replaced by a note naming the file.
-- Git awareness: `git_status`, `git_diff`, and `git_log` are read-only and
+- Git awareness: `git_status`, `git_diff`, `git_log`, `git_show` (a commit,
+  or a file as it was) and `git_blame` (a line range) are read-only and
   need no approval. `git_commit` commits only the files it names, refuses
   ignored and secret-looking files, and shows you the message and file list
   before anything happens. `rename_file` and `delete_file` ask first, and the editor

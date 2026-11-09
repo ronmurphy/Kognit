@@ -9,7 +9,22 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### Settings in pages - commit: pending
+### git_show and git_blame tools - commit: pending
+- The backlog's next git tools, for regression hunting with the API
+  assistant (Claude Code runs git itself). `git_show(rev?, path?)` gives a
+  commit's message, files and patch, or a file as it was with
+  `REV:path`. `git_blame(path, start_line?, end_line?)` gives who last
+  changed each line and in which commit, at most 200 lines a call.
+- A `rev` that starts with `-` or holds characters no revision needs is
+  refused before git runs: `--output=x` would make git write a file.
+- `git blame` has no `--no-color` (it is ambiguous there), so it runs
+  without; it does not colour into a pipe anyway.
+- Tested: a unit test with a two-commit repository (show, an old file,
+  the refused option, blame per line, line 0 refused).
+- Files: `doc_tools.rs`, `chat.rs`, AGENT-GUIDE, README, ARCHITECTURE,
+  ROADMAP.
+
+### Settings in pages - commit: a61b63a
 - The settings were one long grid in a fixed window, and ticking a switch
   such as the title bar closed the window. Now the window lists its pages
   down the left (Assistant, Claude API, Remote, Appearance, Terminal,

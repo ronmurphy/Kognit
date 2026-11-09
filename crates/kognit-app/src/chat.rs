@@ -3597,6 +3597,12 @@ fn summarize_tool_input(name: &str, input: &serde_json::Value) -> String {
         ),
         "delete_file" | "git_diff" | "git_log" => input["path"].as_str().unwrap_or("").to_owned(),
         "git_commit" => truncate(input["message"].as_str().unwrap_or(""), 60),
+        "git_show" => input["rev"].as_str().unwrap_or("HEAD").to_owned(),
+        "git_blame" => format!(
+            "{}:{}",
+            input["path"].as_str().unwrap_or(""),
+            input["start_line"].as_u64().unwrap_or(1)
+        ),
         "read_log" => format!(
             "{} {}",
             input["name"].as_str().unwrap_or("(list)"),
@@ -3822,6 +3828,8 @@ mod tests {
             "git_status",
             "git_diff",
             "git_log",
+            "git_show",
+            "git_blame",
             "git_commit",
             "rename_file",
             "delete_file",

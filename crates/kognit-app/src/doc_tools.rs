@@ -130,6 +130,8 @@ pub struct WorkspaceTools {
 }
 
 const MAX_GIT_LOG: u64 = 50;
+/// Most lines `git_blame` covers in one call.
+const MAX_BLAME_LINES: u64 = 200;
 
 const DEFAULT_COMMAND_TIMEOUT: u64 = 120;
 const MAX_COMMAND_TIMEOUT: u64 = 600;
@@ -1259,6 +1261,64 @@ impl WorkspaceTools {
         self.git(&args).await
     }
 
+    /// One commit (message, files changed and the patch), optionally only
+    /// one path's part of it; or a file as it was at a revision, given as
+    /// `rev:path`. Read-only, for regression hunting after `git_log` or
+    /// `git_blame` names a commit.
+    async fn git_show(&self, input: &Value) -> ToolOutcome {
+        let rev = input
+            .get("rev")
+            .and_then(Value::as_str)
+            .unwrap_or("HEAD")
+            .trim();
+        if let Err(e) = check_rev(rev) {
+            return ToolOutcome::Err(e);
+        }
+        let path = match self.quoted_rel(input, "path") {
+            Ok(p) => p,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        // `rev:path` names a file's content, not a commit, so there is no
+        // patch to show and `--stat` would be meaningless.
+        let mut args = if rev.contains(':') {
+            format!("show --no-color {}", shell_quote(rev))
+        } else {
+            format!(
+                "show --no-color --stat --patch --format=fuller {}",
+                shell_quote(rev)
+            )
+        };
+        if let Some(p) = path {
+            args.push_str(" -- ");
+            args.push_str(&p);
+        }
+        self.git(&args).await
+    }
+
+    /// Who last changed each line of a range, and in which commit. The
+    /// hash leads to `git_show` for the why.
+    async fn git_blame(&self, input: &Value) -> ToolOutcome {
+        let path = match self.quoted_rel(input, "path") {
+            Ok(Some(p)) => p,
+            Ok(None) => return ToolOutcome::Err("path is required".into()),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let start = input.get("start_line").and_then(Value::as_u64).unwrap_or(1);
+        if start == 0 {
+            return ToolOutcome::Err("start_line counts from 1".into());
+        }
+        // A missing end covers a screenful; a range is capped so one call
+        // cannot pour a whole large file into the conversation.
+        let end = input
+            .get("end_line")
+            .and_then(Value::as_u64)
+            .unwrap_or(start + 29)
+            .max(start)
+            .min(start + MAX_BLAME_LINES - 1);
+        self.git(&format!("blame --date=short -L {start},{end} -- {path}"))
+            .await
+    }
+
     /// Commit named files with a message, after approval. Safer than a shell
     /// `git commit`: only the listed paths go in (never "everything that
     /// happens to be staged"), ignored files and secret-looking names are
@@ -1886,6 +1946,38 @@ impl ToolExecutor for WorkspaceTools {
                 }),
             ),
             ToolSpec::new(
+                "git_show",
+                "Show one commit: author, date, message, files changed and the patch \
+                 (optionally only one path's part). Or a file as it was at a revision, \
+                 with rev written as REV:PATH (e.g. HEAD~3:src/main.rs). Read-only. \
+                 Use it after git_log or git_blame names a commit, to see why a line \
+                 changed.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "rev": { "type": "string", "description": "A commit hash, branch, tag or HEAD~N; or REV:PATH for a file's old content. Default HEAD." },
+                        "path": { "type": "string", "description": "Limit the patch to this file or folder (workspace-relative)." }
+                    },
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
+                "git_blame",
+                "Show who last changed each line in a range of a file, with the commit \
+                 hash and date. Read-only. Pass the hash to git_show to see the change \
+                 and its message.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Workspace-relative file." },
+                        "start_line": { "type": "integer", "description": "First line, from 1. Default 1." },
+                        "end_line": { "type": "integer", "description": "Last line. Default start_line + 29; at most 200 lines per call." }
+                    },
+                    "required": ["path"],
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
                 "git_commit",
                 "Commit the listed files with a message. The user must approve; the card \
                  shows the message and the file list. Only the listed paths are committed \
@@ -2044,11 +2136,31 @@ impl ToolExecutor for WorkspaceTools {
             "git_status" => self.git_status(input).await,
             "git_diff" => self.git_diff(input).await,
             "git_log" => self.git_log(input).await,
+            "git_show" => self.git_show(input).await,
+            "git_blame" => self.git_blame(input).await,
             "git_commit" => self.git_commit(input).await,
             "rename_file" => self.rename_file(input).await,
             "delete_file" => self.delete_file(input).await,
             other => ToolOutcome::Err(format!("unknown tool `{other}`")),
         }
+    }
+}
+
+/// Refuse a revision that git could read as an option (`--output=...`
+/// writes a file) or that holds characters no revision needs. It is also
+/// quoted for the shell; this check is about git, not the shell.
+fn check_rev(rev: &str) -> Result<(), String> {
+    if rev.is_empty() || rev.len() > 200 {
+        return Err("rev is empty or too long".into());
+    }
+    if rev.starts_with('-') {
+        return Err("rev cannot start with '-'".into());
+    }
+    // Hashes, names, HEAD~2, main^, @{1}, and REV:path/to/file.
+    let ok = |c: char| c.is_ascii_alphanumeric() || "._-/~^@{}:+".contains(c);
+    match rev.chars().find(|c| !ok(*c)) {
+        Some(c) => Err(format!("rev has an unexpected character {c:?}")),
+        None => Ok(()),
     }
 }
 
@@ -2684,6 +2796,65 @@ mod tests {
             !shown.contains("b.txt"),
             "staged-but-unlisted file leaked: {shown}"
         );
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[tokio::test]
+    async fn git_show_and_blame_read_history() {
+        let ws = temp_ws();
+        let git = |args: &str| {
+            std::process::Command::new("sh")
+                .arg("-c")
+                .arg(format!("git {args}"))
+                .current_dir(&ws)
+                .output()
+                .expect("git runs");
+        };
+        git("init -q && git config user.email t@t && git config user.name Tess");
+        std::fs::write(ws.join("a.txt"), "one\ntwo\n").unwrap();
+        git("add a.txt && git commit -qm 'First lines'");
+        std::fs::write(ws.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+        git("commit -qam 'Shout the second line'");
+        let mut t = WorkspaceTools::new(Some(ws.clone()), None, "", CaretInfo::default());
+
+        // The newest commit: its message and its patch.
+        let ToolOutcome::Ok(out) = t.execute("git_show", &json!({})).await else {
+            panic!()
+        };
+        assert!(out.contains("Shout the second line"), "{out}");
+        assert!(out.contains("+TWO") && out.contains("-two"), "{out}");
+        // A file as it was one commit back.
+        let ToolOutcome::Ok(out) = t.execute("git_show", &json!({"rev": "HEAD~1:a.txt"})).await
+        else {
+            panic!()
+        };
+        assert_eq!(out.trim(), "one\ntwo");
+        // An option in disguise is refused before git runs.
+        let out = t.execute("git_show", &json!({"rev": "--output=x"})).await;
+        assert!(matches!(out, ToolOutcome::Err(_)), "{out:?}");
+        assert!(!ws.join("x").exists());
+
+        // Blame of line 2 names the second commit's author; line 1 the first.
+        let ToolOutcome::Ok(out) = t
+            .execute(
+                "git_blame",
+                &json!({"path": "a.txt", "start_line": 1, "end_line": 2}),
+            )
+            .await
+        else {
+            panic!()
+        };
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 2, "{out}");
+        assert!(
+            lines[0].contains("Tess") && lines[0].contains("one"),
+            "{out}"
+        );
+        assert!(lines[1].contains("TWO"), "{out}");
+        let out = t
+            .execute("git_blame", &json!({"path": "a.txt", "start_line": 0}))
+            .await;
+        assert!(matches!(out, ToolOutcome::Err(_)), "{out:?}");
         let _ = std::fs::remove_dir_all(&ws);
     }
 

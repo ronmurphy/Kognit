@@ -148,6 +148,11 @@ Git:
 - `git_status(ignored?)`, `git_diff(path?, staged?)`, `git_log(count?,
   path?)`: read-only, no approval. `git_status` with `ignored: true` shows
   what git ignores, e.g. to confirm a secrets file is safe.
+- `git_show(rev?, path?)`: one commit's message and patch (default HEAD),
+  or a file's old content with `rev: "HEAD~3:src/main.rs"`.
+  `git_blame(path, start_line?, end_line?)`: who last changed each line and
+  in which commit, up to 200 lines a call. Both read-only. For "when did
+  this break": `git_blame` the lines, then `git_show` the hash.
 - `git_commit(message, paths)`: approval card with the message and files;
   commits only the listed paths; refuses ignored and secret-looking files.
 
