@@ -336,6 +336,11 @@ Messages you type there run on this computer, with Kognit open:
   the checks) can't be answered from the phone. During a phone turn they
   tell Claude to use its own Bash instead.
 - `/remote-control off` disconnects. The computer has to stay awake.
+- A locked screen is fine for chatting and editing. Kognit's window
+  pauses while locked and catches up when you unlock. Meanwhile Kognit's
+  card tools and screenshots answer at once that you're away, instead of
+  waiting. One gap for now: edits made while the screen is locked don't
+  show in Kognit's review; check them with `git diff`.
 - While connected, the conversation is also stored on Anthropic's
   servers, as with any Remote Control session.
 

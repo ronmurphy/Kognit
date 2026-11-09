@@ -34,6 +34,7 @@ mod terminal;
 mod theme;
 mod timefmt;
 mod todo;
+mod window_state;
 mod workspace;
 
 use std::path::PathBuf;

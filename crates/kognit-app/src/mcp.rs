@@ -337,6 +337,11 @@ can only be answered at the computer. Use your own tools instead (your Bash tool
 commands, checks, tests and git commits): their permission prompts reach the \
 user's phone.";
 
+/// The advice that ends a refusal when Kognit's window cannot show a card.
+const USE_OWN: &str = "Use your own tools instead (your Bash tool for commands, \
+checks, tests and git commits): their permission prompts reach the user's phone \
+when Remote Control is on. Do not call this tool again until the user is back.";
+
 /// The running server. It lives as long as Kognit: the thread it runs on
 /// is never stopped, like the inspector's.
 pub struct Server {
@@ -683,9 +688,21 @@ async fn call_tool(shared: &Shared, name: &str, args: &Value) -> Value {
     let id = shared.activity.call_started(name, args);
     // Wake the GUI so the MCP pane shows the call now, and again when it ends.
     context.egui.request_repaint();
-    let away = shared.away.load(Ordering::Relaxed);
+    let needs_card = NEED_APPROVAL.contains(&name);
+    let away = needs_card && shared.away.load(Ordering::Relaxed);
+    // A card can only be shown, or auto-approved, by a window that draws.
+    // While the screen is locked the GUI is paused and the call would hang
+    // until the user is back (and a phone turn is not even noticed then, so
+    // `away` is not set): ask the window first, briefly.
+    let not_drawing = needs_card
+        && !away
+        && !crate::window_state::window_drawing(&context.egui, crate::window_state::PROBE).await;
     let outcome = match name {
-        _ if away && NEED_APPROVAL.contains(&name) => ToolOutcome::Err(AWAY.into()),
+        _ if away => ToolOutcome::Err(AWAY.into()),
+        _ if not_drawing => ToolOutcome::Err(format!(
+            "Not run: {}, so Kognit's approval card for this tool cannot be shown. {USE_OWN}",
+            crate::window_state::not_drawing_reason().await
+        )),
         UNSAVED_FILES => unsaved_files(&context),
         "insert_at_cursor" => insert_at_cursor(shared, &context, args).await,
         _ => context.tools().execute(name, args).await,
@@ -988,6 +1005,25 @@ mod tests {
             assert!(text.contains("Use your own tools"), "{tool}: {text}");
         }
         assert!(cards.try_recv().is_err(), "no approval card was shown");
+        // Not marked away, but the window draws no frames (as with the
+        // screen locked; this test's window never draws): refused all the
+        // same, with the reason, instead of waiting on a card nobody sees.
+        shared.away.store(false, Ordering::Relaxed);
+        let call = answer(
+            &shared,
+            &request(
+                "tools/call",
+                json!({ "name": "run_command", "arguments": { "command": "true" } }),
+            ),
+        )
+        .await;
+        assert_eq!(call["result"]["isError"], true);
+        let text = call["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("card for this tool cannot be shown"),
+            "{text}"
+        );
+        assert!(cards.try_recv().is_err(), "still no card");
         // Tools without a card carry on as usual.
         let call = answer(
             &shared,

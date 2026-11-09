@@ -7,9 +7,38 @@ Because a commit's hash is only known after it is made, the newest entry says
 
 To find the commit for a feature by words instead: `git log --oneline --grep="search_files"`.
 
+## 2026-11-09
+
+### A locked screen: tools say so instead of waiting - commit: pending
+- The first phone message this morning found the laptop locked, and
+  Kognit's `screenshot` gave up with "The window did not draw a frame".
+  The cause goes further. egui runs the app's logic as part of drawing a
+  frame, and a locked screen asks for no frames, so Kognit's whole window
+  is paused until it is unlocked. The chat had not been saved since
+  00:39. A Kognit tool needing an approval card would have hung.
+- New `window_state.rs`. `window_drawing` asks the window for a frame and
+  waits up to a second for egui's frame count to move. `screen_locked`
+  asks `loginctl` for logind's `LockedHint`, which KDE's lock screen sets.
+  No crate covers this, as Brad asked us to check online.
+- Kognit's MCP tools that need a card (`run_command`, `get_diagnostics`,
+  `run_tests`, `git_commit`) are refused at once when the window isn't
+  drawing, with the reason, and point the agent at its own Bash.
+- `screenshot` (both backends) asks first, and explains a missing
+  picture: "the screen is locked, so Kognit's window is not drawing", or
+  "probably minimised or hidden", with "do not try again" for the model.
+- Ideas from the OFR Claude: run test copies inside a headless gamescope,
+  which keeps drawing while the screen is locked (tried and confirmed);
+  `egui_kittest` for picture tests later. Off-screen drawing of the live
+  window, and review snapshots taken while locked, are on the roadmap.
+- Tested: unit tests for the frame probe, `loginctl`'s answer, and the
+  MCP refusal when the window isn't drawing; `loginctl` checked by hand
+  on the locked laptop; the full suite.
+- Files: `crates/kognit-app/src/window_state.rs` (new), `doc_tools.rs`,
+  `mcp.rs`, `main.rs`, docs.
+
 ## 2026-11-08
 
-### Remote Control: working from the phone - commit: pending
+### Remote Control: working from the phone - commit: 8a3ea03
 - Brad's idea for a day of using Kognit as his IDE: Claude Code's Remote
   Control lets him write to the session from the Claude app on his phone.
   Sending `/remote-control` in Kognit's chat already turned it on, so we

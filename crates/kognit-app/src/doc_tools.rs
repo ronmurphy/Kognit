@@ -1516,11 +1516,24 @@ impl WorkspaceTools {
         let Some(ctx) = &self.egui else {
             return ToolOutcome::Err("No window to capture (no GUI).".into());
         };
+        // The picture is taken as the next frame is drawn. A window that draws
+        // none (screen locked, minimised) would leave us waiting for nothing,
+        // so ask first, briefly, and say why there is no picture.
+        let no_picture = async || {
+            ToolOutcome::Err(format!(
+                "No picture: {}. Do not try again until the user says they are back \
+                 at the computer.",
+                crate::window_state::not_drawing_reason().await
+            ))
+        };
+        if !crate::window_state::window_drawing(ctx, crate::window_state::PROBE).await {
+            return no_picture().await;
+        }
         let rx = crate::screenshot::capture(ctx);
         let image = match tokio::time::timeout(std::time::Duration::from_secs(5), rx).await {
             Ok(Ok(img)) => img,
-            // Minimised or hidden windows draw no frames, so nothing arrives.
-            _ => return ToolOutcome::Err("The window did not draw a frame to capture.".into()),
+            // It stopped drawing in the meantime (the screen locked, say).
+            _ => return no_picture().await,
         };
         let (png, (w, h)) = match crate::screenshot::encode_png(&image, crate::screenshot::MAX_EDGE)
         {

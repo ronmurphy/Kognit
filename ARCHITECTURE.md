@@ -641,6 +641,27 @@ bare, and cope with turns it did not start.
     disk still holds what was reviewed. If a later turn wrote the file
     again, it is left alone and the newer change is reviewed next. Writing
     the reviewed text would have wiped that turn out.
+- **A locked screen pauses the GUI** (`window_state.rs`). egui runs the
+  app's logic as part of drawing a frame, and a window only draws when the
+  desktop asks for one. A locked screen asks for none, so Kognit handles
+  no events at all until it is unlocked. What doesn't happen meanwhile:
+  - The phone turn is not noticed, so `away` is never set.
+  - Cards do not appear, not even to be auto-approved.
+  - Screenshots wait for a frame that never comes.
+
+  The ACP connection and the MCP server run on threads of their own and
+  carry on. So the MCP server asks the window before running a tool that
+  needs a card: `window_drawing` requests a repaint and waits up to a
+  second for egui's `cumulative_frame_nr` to move. If it doesn't, the tool
+  is refused with the reason. The screenshot tool asks the same way before
+  it waits for a frame. `screen_locked` gives the reason: it asks
+  `loginctl` for logind's `LockedHint`, which KDE's and GNOME's lock
+  screens set. No crate covers this, and `loginctl` answers in one line.
+  Asking the window rather than the lock is what makes a copy inside a
+  headless gamescope (which draws while the screen is locked) still work.
+  Not handled yet: the review's snapshots are taken in the paused GUI, so
+  an edit made while the screen is locked is not in Kognit's review (git
+  still has it). See the roadmap.
 - **Testing.** The fake agent plays all of this on a `/remote-control`
   prompt: the link, then a phone message, a permission request it
   withdraws a second later, and the usage report.

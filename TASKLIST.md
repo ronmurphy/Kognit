@@ -6,3 +6,6 @@
 - [ ] add in egui-rad-builder
 - [ ] make a web browser panel for online searching
 - [x] see how to enable /remote-control for the claude session as an option
+- [ ] File ▸ Restart reopens the chat that was open (resume its Claude Code session, or the saved API chat)
+- [ ] Remote Control in Settings (turn on with each new Claude Code session) and in the palette (on/off), with a phone marker while it is on
+- [ ] add in a 'save layout' option in the view > layout menu, and restore it when it is clicke din the menu

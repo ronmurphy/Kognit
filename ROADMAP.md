@@ -175,8 +175,21 @@ the same rules:
   card-only tools step aside during a phone turn. Reviews wait for the
   user. Brad's idea, for a day of using Kognit as his IDE away from the
   desk. Next:
-  - A Remote Control button in the chat header: shows the link as a QR
-    code to scan, and a phone marker while it is on.
+  - Remote Control as a setting and a command, as agreed with Brad
+    (2026-11-08):
+    - A Settings tick box, off by default and saved like the rest. When on,
+      every new Claude Code session gets `/remote-control <name>` as its
+      first message once the agent is ready: at start, after New chat,
+      and after a resume (each session needs its own link).
+    - "Claude Code" means the agent lists `remote-control` in its
+      `available_commands_update`, which Kognit ignores today. Read it.
+    - The name is what the phone's session list shows. Ask the user for it
+      the first time, store it in the settings and reuse it.
+    - A palette command worded by the state: "Remote Control: turn on" or
+      "…: turn off". The state comes from the agent's reply ("Remote
+      Control is active…", "Remote Control is off").
+    - A phone icon in the status bar while it is on. Clicking it shows the
+      link and a QR code to scan.
   - Answer Kognit's own cards from the phone too. They could go through
     Claude Code's permission prompt, which reaches the phone, instead of
     Kognit's card. Then `run_command` keeps its Tasks row and log while the
@@ -184,6 +197,17 @@ the same rules:
   - A phone message sent while a turn of Kognit's runs: Claude Code
     queues it, and its reply arrives after `PromptDone` with no turn
     open, so it shows only with the next message.
+  - Review edits made while the screen is locked. The GUI is paused then
+    (see ARCHITECTURE, "A locked screen pauses the GUI"), and the review's
+    before-copies (`FilesMayChange`, the git snapshot at turn start) are
+    taken only once it is unlocked, after the edits, so those edits never
+    reach the review. Read the files on the ACP connection's thread when
+    the tool call arrives, and send their text with the event.
+  - A picture of Kognit while the screen is locked: draw the UI into an
+    off-screen buffer (a headless OpenGL context) when the window draws
+    no frames. Big; until then the screenshot tool says why there is no
+    picture. For picture tests, `egui_kittest` (egui's own test crate)
+    draws panels without a window. Ideas from the OFR Claude, 2026-11-09.
   - The API backend has no Remote Control. It would need a phone page
     served by Kognit itself, reachable from the phone. That is a much
     bigger and riskier piece (a port open to the network, its own
