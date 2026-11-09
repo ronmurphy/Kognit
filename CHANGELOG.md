@@ -9,7 +9,17 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### fetch_url and web_search tools - commit: pending
+### The file tree is read again after every agent turn - commit: pending
+- A file an agent made that stays out of the review (the TASKLIST.md that
+  `todo_add` creates) did not appear in the file tree: the tree was only
+  re-read when a turn left changes to review (ACP), or when the run
+  reported renames or deletes (API). Now both re-read it at the end of
+  every turn.
+- Tested: in the test copy, with TASKLIST.md removed, the fake agent's
+  `todo_add` over MCP; the file showed in the tree when the turn ended.
+- Files: `app.rs`.
+
+### fetch_url and web_search tools - commit: dabe369
 - Agent-side use of the Web pane's reader, for the Claude API assistant
   (Claude Code has its own WebFetch and WebSearch, so these are not
   offered over MCP). `web_search(query, site?)` searches DuckDuckGo or

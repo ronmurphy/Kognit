@@ -2446,7 +2446,6 @@ impl KognitApp {
                 FsEvent::CommandRan => {}
             }
         }
-        self.files.refresh();
     }
 
     /// Claude finished. Queue every changed document for review, and make
@@ -3040,6 +3039,10 @@ impl eframe::App for KognitApp {
         }
         if let Some(active) = actions.active {
             self.apply_fs_events(&actions.fs_events);
+            // Re-read the folder after every run: a file the agent made
+            // may not be in the review (the to-do list from `todo_add`,
+            // say) but still belongs in the tree.
+            self.files.refresh();
             self.on_agent_finished(actions.changes, active);
         }
         for (path, line, limit, reply) in actions.acp_reads {
@@ -3091,9 +3094,11 @@ impl eframe::App for KognitApp {
         }
         if actions.acp_turn_done {
             self.collect_native_edits();
+            // As for the API runs above: the tree is read again after every
+            // turn, reviewed changes or not.
+            self.files.refresh();
             let changes = std::mem::take(&mut self.acp_changes);
             if !changes.is_empty() {
-                self.files.refresh();
                 let active = self.current_doc_key();
                 self.on_agent_finished(changes, active);
             }
