@@ -137,6 +137,7 @@ the trait in `doc_tools.rs` as `WorkspaceTools`, which exposes these tools:
 | `screenshot` | window | `egui::Context::request_screenshot` of the next frame, scaled to 1568px, returned as an image block; PNG kept in `.kognit/screenshots/` |
 | `git_status` / `git_diff` / `git_log` | shell | read-only git, no approval; `git_status` can list ignored paths |
 | `git_show` / `git_blame` | shell | read-only history; a `rev` starting with `-` or holding odd characters is refused (git would read it as an option) |
+| `web_search` / `fetch_url` | network (`web.rs`) | API backend only (Claude Code has its own); a page as Markdown, public addresses only, each redirect checked; `fetch_url` asks first outside documentation and code hosts, because a URL can carry data out |
 | `git_commit` | shell | `git add` + `git commit --only` of the named paths; ignored and secret-named files refused; **approval required** |
 | `rename_file` / `delete_file` | filesystem | **approval required**; reported back as `FsEvent`s |
 | `remember` / `forget` / `recall` | `.kognit/memory.md` | append a note; remove notes; read the notes |

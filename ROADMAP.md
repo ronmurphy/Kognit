@@ -261,7 +261,11 @@ the same rules:
   ~~`todo_add` / `todo_done` tools~~ for both backends, done 2026-11-09
   (a change only they made skips the review). Next: who added an item; a
   due date or priority; items that link to a file and line.
-- `fetch_url` - read a web page or docs, with a domain allowlist in Settings.
+- ~~`fetch_url`~~ done 2026-11-09, and ~~`web_search`~~ below: for the
+  API backend (not offered over MCP: Claude Code has WebFetch and
+  WebSearch). A built-in list of documentation and code hosts is read
+  freely, anything else asks. Still to do: that list in Settings.
+  Original note: read a web page or docs, with a domain allowlist in Settings.
   Or use the API's server-side web search and fetch tools, which need no
   client code. `web.rs` (the Web pane's fetcher, 2026-11-09) already turns
   a page into Markdown, crates.io included; the tool needs a check that

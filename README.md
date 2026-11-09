@@ -94,6 +94,12 @@ layer can be understood on its own.
   Pictures are expensive to keep re-sending (the API gets the whole
   conversation every turn), so each one is sent with its own turn and the
   next, then replaced by a note naming the file.
+- The web, for the Claude API assistant (Claude Code brings its own):
+  `web_search` (DuckDuckGo or crates.io) and `fetch_url` (a page as
+  Markdown, the same reader as the Web pane). Documentation and code
+  sites are read at once; any other site asks you first, since an address
+  can carry data out. Addresses on your computer or local network are
+  refused, redirects included.
 - Git awareness: `git_status`, `git_diff`, `git_log`, `git_show` (a commit,
   or a file as it was) and `git_blame` (a line range) are read-only and
   need no approval. `git_commit` commits only the files it names, refuses

@@ -130,6 +130,25 @@ pub struct WorkspaceTools {
 }
 
 const MAX_GIT_LOG: u64 = 50;
+/// Sites `fetch_url` reads without asking: documentation and code hosts,
+/// whose logs no attacker reads. Elsewhere, a URL could carry data out of
+/// the workspace to a server someone controls (a page the model read may
+/// have told it to), so the user is asked first. Subdomains count.
+const READ_FREELY: &[&str] = &[
+    "docs.rs",
+    "crates.io",
+    "lib.rs",
+    "rust-lang.org",
+    "github.com",
+    "githubusercontent.com",
+    "gitlab.com",
+    "developer.mozilla.org",
+    "wikipedia.org",
+    "python.org",
+    "stackoverflow.com",
+];
+/// Most characters of a page `fetch_url` returns.
+const MAX_PAGE_CHARS: usize = 40_000;
 /// Most lines `git_blame` covers in one call.
 const MAX_BLAME_LINES: u64 = 200;
 
@@ -1209,6 +1228,59 @@ impl WorkspaceTools {
         ))
     }
 
+    /// Read a web page as Markdown (`web.rs`), on the public internet only.
+    async fn fetch_url(&self, input: &Value) -> ToolOutcome {
+        let raw = match require_str(input, "url") {
+            Ok(u) => u.trim(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let url = if raw.contains("://") {
+            raw.to_owned()
+        } else {
+            format!("https://{raw}")
+        };
+        let host = match reqwest::Url::parse(&url) {
+            Ok(u) => u.host_str().unwrap_or("").to_ascii_lowercase(),
+            Err(e) => return ToolOutcome::Err(format!("Not a web address: {e}")),
+        };
+        let free = READ_FREELY
+            .iter()
+            .any(|d| host == *d || host.ends_with(&format!(".{d}")));
+        if !free && !self.approved("Read a web page", &url).await {
+            return ToolOutcome::Err(format!(
+                "The user did not allow reading {url}. Ask them, or use a documentation site."
+            ));
+        }
+        match crate::web::fetch(&crate::web::Fetcher::for_agent(), &url).await {
+            Ok(page) => ToolOutcome::Ok(page_for_model(&page)),
+            Err(e) => ToolOutcome::Err(e),
+        }
+    }
+
+    /// Search DuckDuckGo or crates.io; the results as a numbered list.
+    async fn web_search(&self, input: &Value) -> ToolOutcome {
+        let query = match require_str(input, "query") {
+            Ok(q) if !q.trim().is_empty() => q.trim(),
+            Ok(_) => return ToolOutcome::Err("query is empty".into()),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let engine = match input.get("site").and_then(Value::as_str) {
+            Some("crates") => crate::web::Engine::Crates,
+            None | Some("web") => crate::web::Engine::Web,
+            Some(other) => {
+                return ToolOutcome::Err(format!("site is \"web\" or \"crates\", not {other:?}"))
+            }
+        };
+        let url = crate::web::search_url(query, engine);
+        match crate::web::fetch(&crate::web::Fetcher::for_agent(), &url).await {
+            Ok(page) if page.markdown.trim().is_empty() => {
+                ToolOutcome::Ok(format!("No results for {query:?}."))
+            }
+            Ok(page) => ToolOutcome::Ok(page_for_model(&page)),
+            Err(e) => ToolOutcome::Err(e),
+        }
+    }
+
     async fn git_status(&self, input: &Value) -> ToolOutcome {
         let ignored = input
             .get("ignored")
@@ -1906,6 +1978,38 @@ impl ToolExecutor for WorkspaceTools {
                 }),
             ),
             ToolSpec::new(
+                "fetch_url",
+                "Read a web page as Markdown: documentation (docs.rs, doc.rust-lang.org), \
+                 a crate's crates.io page (description, versions, links and README), a \
+                 README or file on GitHub, an article. Pages built by JavaScript come back \
+                 nearly empty. Documentation and code sites are read at once; others need \
+                 the user's approval. Addresses on this computer or the local network are \
+                 refused. Long pages are cut at 40,000 characters.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "url": { "type": "string", "description": "The page's address (https:// is assumed)." }
+                    },
+                    "required": ["url"],
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
+                "web_search",
+                "Search the web (DuckDuckGo) or crates.io. Returns a numbered list of \
+                 results with titles, addresses and snippets (for crates: version, \
+                 downloads, description). Read a result with fetch_url.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Search words." },
+                        "site": { "type": "string", "enum": ["web", "crates"], "description": "Where to search. Default web." }
+                    },
+                    "required": ["query"],
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
                 "git_status",
                 "Show the git status of the workspace (branch and changed files, \
                  porcelain format). Read-only. With ignored: true, ignored paths are \
@@ -2133,6 +2237,8 @@ impl ToolExecutor for WorkspaceTools {
             "recall" => self.recall(),
             "todo_add" => self.todo_add(input),
             "todo_done" => self.todo_done(input),
+            "fetch_url" => self.fetch_url(input).await,
+            "web_search" => self.web_search(input).await,
             "git_status" => self.git_status(input).await,
             "git_diff" => self.git_diff(input).await,
             "git_log" => self.git_log(input).await,
@@ -2144,6 +2250,27 @@ impl ToolExecutor for WorkspaceTools {
             other => ToolOutcome::Err(format!("unknown tool `{other}`")),
         }
     }
+}
+
+/// A fetched page as the model sees it: title, address, then the text,
+/// cut at `MAX_PAGE_CHARS` with a note.
+fn page_for_model(page: &crate::web::Page) -> String {
+    let mut text = page.markdown.clone();
+    let total = text.chars().count();
+    if total > MAX_PAGE_CHARS {
+        // Cut on a character boundary, not a byte count.
+        let cut = text
+            .char_indices()
+            .nth(MAX_PAGE_CHARS)
+            .map(|(i, _)| i)
+            .unwrap_or(text.len());
+        text.truncate(cut);
+        text.push_str(&format!(
+            "\n\n[Cut: {} more characters not shown.]",
+            total - MAX_PAGE_CHARS
+        ));
+    }
+    format!("# {}\n<{}>\n\n{text}", page.title, page.url)
 }
 
 /// Refuse a revision that git could read as an option (`--output=...`
@@ -2797,6 +2924,46 @@ mod tests {
             "staged-but-unlisted file leaked: {shown}"
         );
         let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[tokio::test]
+    async fn fetch_url_asks_for_unknown_sites_and_never_reads_this_computer() {
+        // No GUI to ask: an unknown site is declined before any request.
+        let mut t = WorkspaceTools::new(None, None, "", CaretInfo::default());
+        let out = t
+            .execute("fetch_url", &json!({"url": "http://127.0.0.1:5719/"}))
+            .await;
+        assert!(
+            matches!(out, ToolOutcome::Err(ref e) if e.contains("did not allow")),
+            "{out:?}"
+        );
+        // Approved, the address is still refused: it is this computer.
+        let mut t =
+            WorkspaceTools::new(None, None, "", CaretInfo::default()).with_interact(auto_yes());
+        let out = t
+            .execute("fetch_url", &json!({"url": "http://localhost:5720/"}))
+            .await;
+        assert!(
+            matches!(out, ToolOutcome::Err(ref e) if e.contains("local or private")),
+            "{out:?}"
+        );
+        let out = t
+            .execute("web_search", &json!({"query": "x", "site": "ftp"}))
+            .await;
+        assert!(matches!(out, ToolOutcome::Err(_)), "{out:?}");
+        // A long page is cut, on a character boundary.
+        let page = crate::web::Page {
+            url: "https://docs.rs/x".into(),
+            title: "x".into(),
+            markdown: "é".repeat(MAX_PAGE_CHARS + 5),
+        };
+        let text = page_for_model(&page);
+        assert!(
+            text.starts_with("# x\n<https://docs.rs/x>"),
+            "{}",
+            &text[..40]
+        );
+        assert!(text.ends_with("[Cut: 5 more characters not shown.]"));
     }
 
     #[tokio::test]

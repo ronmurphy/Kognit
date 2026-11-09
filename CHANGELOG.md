@@ -9,7 +9,28 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### A Web pane that reads pages as text - commit: pending
+### fetch_url and web_search tools - commit: pending
+- Agent-side use of the Web pane's reader, for the Claude API assistant
+  (Claude Code has its own WebFetch and WebSearch, so these are not
+  offered over MCP). `web_search(query, site?)` searches DuckDuckGo or
+  crates.io; `fetch_url(url)` returns a page as Markdown, cut at 40,000
+  characters.
+- Guards: `web::Fetcher::for_agent` reads only public addresses. Each
+  name's addresses are checked (loopback, private, link-local, CGNAT,
+  unique-local, v4-mapped), and redirects are followed by hand, each hop
+  checked, since reqwest would follow one to 127.0.0.1 unseen. `fetch_url`
+  reads documentation and code hosts at once (docs.rs, crates.io,
+  rust-lang.org, GitHub, ...) and asks on an approval card for any other
+  site, because a URL can carry data to a server someone controls; a
+  search only reaches the engine, so it does not ask. The user's own Web
+  pane is not limited (`Fetcher::for_user`).
+- Tested: unit tests for the address check, the declined and refused
+  cases and the cut; an ignored live test (docs.rs's redirect, a crate
+  search) run once.
+- Files: `web.rs`, `web_pane.rs`, `doc_tools.rs`, `chat.rs`, README,
+  ARCHITECTURE, ROADMAP, AGENT-GUIDE.
+
+### A Web pane that reads pages as text - commit: 80788ec
 - Brad's to-do item "a web browser panel for online searching", without
   a browser engine: pages are fetched with reqwest and turned into
   Markdown with `htmd` (html5ever, pure Rust), shown with the chat's

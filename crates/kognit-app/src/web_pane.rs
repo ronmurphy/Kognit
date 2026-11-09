@@ -45,7 +45,7 @@ pub struct WebPane {
     generation: u64,
     cache: CommonMarkCache,
     theme_key: u64,
-    client: reqwest::Client,
+    fetcher: web::Fetcher,
     tx: Sender<Reply>,
     rx: Receiver<Reply>,
 }
@@ -65,7 +65,7 @@ impl Default for WebPane {
             generation: 0,
             cache: CommonMarkCache::default(),
             theme_key: u64::MAX,
-            client: web::client(),
+            fetcher: web::Fetcher::for_user(),
             tx,
             rx,
         }
@@ -90,9 +90,9 @@ impl WebPane {
         self.error = None;
         self.generation += 1;
         let generation = self.generation;
-        let (tx, client, ctx) = (self.tx.clone(), self.client.clone(), ctx.clone());
+        let (tx, fetcher, ctx) = (self.tx.clone(), self.fetcher.clone(), ctx.clone());
         rt.spawn(async move {
-            let result = web::fetch(&client, &url).await;
+            let result = web::fetch(&fetcher, &url).await;
             let _ = tx.send((generation, result));
             ctx.request_repaint();
         });

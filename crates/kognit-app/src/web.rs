@@ -114,32 +114,149 @@ fn unwrap_redirect(url: Url) -> Url {
     url
 }
 
-/// One HTTP client for the pane: redirects followed, a timeout, our name.
-pub fn client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .user_agent(USER_AGENT)
-        .timeout(Duration::from_secs(20))
-        .build()
-        .unwrap_or_default()
+/// How pages are fetched: an HTTP client (a timeout, our name), and
+/// whether every address must be on the public internet.
+///
+/// The user's pane may go anywhere, a local server included. An agent's
+/// fetch may not: Kognit's own MCP server and inspector listen on this
+/// computer, and a router or printer on the local network is no business
+/// of a page an agent was told to read. So the agent's fetcher checks the
+/// address, and follows redirects itself, checking each one, instead of
+/// letting reqwest follow them unseen.
+#[derive(Clone)]
+pub struct Fetcher {
+    client: reqwest::Client,
+    public_only: bool,
+}
+
+/// Redirects followed before giving up.
+const MAX_REDIRECTS: usize = 5;
+
+impl Fetcher {
+    pub fn for_user() -> Self {
+        Fetcher {
+            client: Self::builder().build().unwrap_or_default(),
+            public_only: false,
+        }
+    }
+
+    pub fn for_agent() -> Self {
+        Fetcher {
+            client: Self::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap_or_default(),
+            public_only: true,
+        }
+    }
+
+    fn builder() -> reqwest::ClientBuilder {
+        reqwest::Client::builder()
+            .user_agent(USER_AGENT)
+            .timeout(Duration::from_secs(20))
+    }
 }
 
 /// Fetch `url` and turn it into a page.
-pub async fn fetch(client: &reqwest::Client, url: &str) -> Result<Page, String> {
+pub async fn fetch(f: &Fetcher, url: &str) -> Result<Page, String> {
     let parsed = Url::parse(url).map_err(|e| format!("Not a web address: {e}"))?;
-    if let Some(page) = crates_io(client, &parsed).await {
+    if let Some(page) = crates_io(f, &parsed).await {
         return page;
     }
-    let (final_url, content_type, body) = get(client, url).await?;
+    let (final_url, content_type, body) = get(f, url).await?;
     Ok(page_from(&final_url, &content_type, &body))
 }
 
+/// Refuse an address that is not on the public internet: not http(s), or a
+/// name that resolves to this computer, the local network, or a link-local
+/// address. Every address a name resolves to is checked.
+pub async fn check_public(url: &Url) -> Result<(), String> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(format!("Only http and https addresses: {url}"));
+    }
+    let host = url.host_str().ok_or_else(|| format!("No host in {url}"))?;
+    let port = url.port_or_known_default().unwrap_or(443);
+    // `lookup_host` takes "host:port"; an IPv6 literal keeps its brackets.
+    let addrs: Vec<std::net::IpAddr> =
+        tokio::net::lookup_host((host.trim_matches(['[', ']']), port))
+            .await
+            .map_err(|e| format!("Could not look up {host}: {e}"))?
+            .map(|a| a.ip())
+            .collect();
+    if addrs.is_empty() {
+        return Err(format!("{host} has no address"));
+    }
+    match addrs.iter().find(|ip| !is_public(**ip)) {
+        Some(ip) => Err(format!(
+            "{host} is a local or private address ({ip}); agents may only read public sites"
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Is this an address on the public internet?
+pub fn is_public(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            !(v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                // 100.64.0.0/10, carrier-grade NAT (also Tailscale).
+                || (a == 100 && (64..128).contains(&b))
+                // 0.0.0.0/8, "this network".
+                || a == 0)
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public(IpAddr::V4(v4));
+            }
+            let first = v6.segments()[0];
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                // fc00::/7, unique local; fe80::/10, link-local.
+                || (first & 0xfe00) == 0xfc00
+                || (first & 0xffc0) == 0xfe80)
+        }
+    }
+}
+
 /// GET with a size cap. Returns the final URL, the content type and the body.
-async fn get(client: &reqwest::Client, url: &str) -> Result<(String, String, String), String> {
-    let mut resp = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("Could not fetch {url}: {e}"))?;
+async fn get(f: &Fetcher, url: &str) -> Result<(String, String, String), String> {
+    let mut url = url.to_owned();
+    let mut hops = 0;
+    // For an agent, redirects are followed here, one checked hop at a time.
+    let mut resp = loop {
+        if f.public_only {
+            let parsed = Url::parse(&url).map_err(|e| format!("Not a web address: {e}"))?;
+            check_public(&parsed).await?;
+        }
+        let resp = f
+            .client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| format!("Could not fetch {url}: {e}"))?;
+        let next = resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|loc| Url::parse(&url).ok()?.join(loc).ok());
+        match next {
+            Some(next) if f.public_only && resp.status().is_redirection() => {
+                hops += 1;
+                if hops > MAX_REDIRECTS {
+                    return Err(format!("Too many redirects from {url}"));
+                }
+                url = next.to_string();
+            }
+            _ => break resp,
+        }
+    };
     let status = resp.status();
     let final_url = resp.url().to_string();
     let content_type = resp
@@ -379,36 +496,36 @@ fn escape_brackets(s: &str) -> String {
 /// crates.io pages are built by JavaScript, so their HTML is empty. Its
 /// public API has the same facts: a crate (`/crates/<name>[/<version>]`)
 /// and a search (`/search?q=`). `None` for any other address.
-async fn crates_io(client: &reqwest::Client, url: &Url) -> Option<Result<Page, String>> {
+async fn crates_io(f: &Fetcher, url: &Url) -> Option<Result<Page, String>> {
     if url.host_str() != Some("crates.io") {
         return None;
     }
     let segs: Vec<&str> = url.path_segments()?.filter(|s| !s.is_empty()).collect();
     match segs.as_slice() {
         ["crates", name, rest @ ..] => {
-            Some(crate_page(client, url.as_str(), name, rest.first().copied()).await)
+            Some(crate_page(f, url.as_str(), name, rest.first().copied()).await)
         }
         ["search"] => {
             let q = url.query_pairs().find(|(k, _)| k == "q")?.1.into_owned();
-            Some(crate_search(client, url.as_str(), &q).await)
+            Some(crate_search(f, url.as_str(), &q).await)
         }
         _ => None,
     }
 }
 
-async fn api_json(client: &reqwest::Client, api: &str) -> Result<serde_json::Value, String> {
-    let (_, _, body) = get(client, api).await?;
+async fn api_json(f: &Fetcher, api: &str) -> Result<serde_json::Value, String> {
+    let (_, _, body) = get(f, api).await?;
     serde_json::from_str(&body).map_err(|e| format!("crates.io answered oddly: {e}"))
 }
 
 async fn crate_page(
-    client: &reqwest::Client,
+    f: &Fetcher,
     url: &str,
     name: &str,
     version: Option<&str>,
 ) -> Result<Page, String> {
     let api = format!("https://crates.io/api/v1/crates/{name}");
-    let json = api_json(client, &api).await?;
+    let json = api_json(f, &api).await?;
     if let Some(err) = json["errors"][0]["detail"].as_str() {
         return Err(format!("crates.io: {err}"));
     }
@@ -455,7 +572,7 @@ async fn crate_page(
     md.push_str("---\n\n");
     // The README, as crates.io stores it (rendered HTML).
     let readme = format!("https://crates.io/api/v1/crates/{name}/{version}/readme");
-    match get(client, &readme).await {
+    match get(f, &readme).await {
         Ok((_, _, html)) if !html.trim().is_empty() => {
             let (_, readme_md) = html_to_markdown(&html);
             md.push_str(&readme_md);
@@ -469,13 +586,13 @@ async fn crate_page(
     })
 }
 
-async fn crate_search(client: &reqwest::Client, url: &str, q: &str) -> Result<Page, String> {
+async fn crate_search(f: &Fetcher, url: &str, q: &str) -> Result<Page, String> {
     let api = Url::parse_with_params(
         "https://crates.io/api/v1/crates",
         &[("q", q), ("per_page", "25")],
     )
     .map_err(|e| e.to_string())?;
-    let json = api_json(client, api.as_str()).await?;
+    let json = api_json(f, api.as_str()).await?;
     let mut md = String::new();
     for (i, c) in json["crates"].as_array().into_iter().flatten().enumerate() {
         let name = c["name"].as_str().unwrap_or("");
@@ -600,6 +717,53 @@ mod tests {
         assert!(page.markdown.contains("An easy-to-use immediate mode GUI."));
         assert!(!page.markdown.contains("advert"), "{}", page.markdown);
         assert!(!page.markdown.contains("search box"));
+    }
+
+    #[test]
+    fn local_and_private_addresses_are_not_public() {
+        for ip in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "192.168.0.1",
+            "172.16.5.4",
+            "169.254.1.1",
+            "100.100.1.1",
+            "0.0.0.0",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+        ] {
+            assert!(!is_public(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["1.1.1.1", "151.101.1.1", "2606:4700::1111"] {
+            assert!(is_public(ip.parse().unwrap()), "{ip}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_agent_fetcher_refuses_this_computer() {
+        let f = Fetcher::for_agent();
+        let err = fetch(&f, "http://127.0.0.1:5719/").await.unwrap_err();
+        assert!(err.contains("local or private"), "{err}");
+        let err = fetch(&f, "http://localhost:8080/").await.unwrap_err();
+        assert!(err.contains("local or private"), "{err}");
+        let err = fetch(&f, "file:///etc/passwd").await.unwrap_err();
+        assert!(err.contains("Only http"), "{err}");
+    }
+
+    /// Needs the network: `cargo test -- --ignored live_`.
+    #[tokio::test]
+    #[ignore]
+    async fn live_the_agent_fetcher_follows_checked_redirects() {
+        let f = Fetcher::for_agent();
+        let page = fetch(&f, "https://docs.rs/htmd").await.unwrap();
+        assert!(page.url.contains("/htmd/"), "{}", page.url);
+        assert!(page.markdown.contains("Markdown"), "{}", page.markdown);
+        let page = fetch(&f, &search_url("htmd", Engine::Crates))
+            .await
+            .unwrap();
+        assert!(page.markdown.contains("[htmd]"), "{}", page.markdown);
     }
 
     #[test]
