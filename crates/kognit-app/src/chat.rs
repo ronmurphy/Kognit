@@ -509,6 +509,12 @@ impl ChatPanel {
             match ev {
                 AcpEvent::Agent(name) => self.acp_agent_name = Some(name),
                 AcpEvent::Ready { agent, session } => {
+                    // A loaded session's history is replayed before `Ready`,
+                    // and its last reply is still in the streaming buffer,
+                    // which is only drawn during a turn. Fold it into the
+                    // transcript now, or it shows up only after the user's
+                    // next message.
+                    self.flush_streaming();
                     if !self.own_sessions.contains(&session) {
                         self.own_sessions.push(session.clone());
                     }
@@ -850,6 +856,8 @@ impl ChatPanel {
 
     fn submit_acp(&mut self, agent: &AgentContext, prompt: String, shown: String) {
         self.show_thinking = agent.show_thinking;
+        // Anything still in the streaming buffer came before this message.
+        self.flush_streaming();
         self.entries.push(Entry::User(shown));
         // A new agent session knows nothing about Kognit: its first prompt
         // carries the guide (the transcript shows only the user's words).
@@ -3199,5 +3207,41 @@ mod tests {
             "absolute path still found"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_loaded_sessions_last_reply_shows_before_the_user_types() {
+        // Resuming replays the history as events, then `Ready`. The last
+        // replayed reply must land in the transcript at `Ready`, not wait
+        // in the streaming buffer (drawn only during a turn) until the
+        // user's next message flushes it.
+        let mut panel = ChatPanel::new();
+        let (tx, rx) = mpsc::unbounded_channel::<AcpEvent>();
+        panel.acp_rx = Some(rx);
+        for ev in [
+            AcpEvent::Agent("claude-agent-acp".into()),
+            AcpEvent::UserText("earlier question".into()),
+            AcpEvent::Text("earlier answer".into()),
+            AcpEvent::Ready {
+                agent: "claude-agent-acp".into(),
+                session: "s1".into(),
+            },
+        ] {
+            tx.send(ev).unwrap();
+        }
+        panel.poll_events();
+        assert!(panel.streaming_text.is_empty());
+        let texts: Vec<&str> = panel
+            .entries
+            .iter()
+            .map(|e| match e {
+                Entry::User(t) => t.as_str(),
+                Entry::Assistant { text, .. } => text.as_str(),
+                Entry::Info(_) => "(info)",
+                _ => "(other)",
+            })
+            .collect();
+        assert_eq!(texts, ["earlier question", "earlier answer", "(info)"]);
+        assert_eq!(panel.acp_session_id.as_deref(), Some("s1"));
     }
 }

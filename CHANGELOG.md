@@ -9,7 +9,17 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-08
 
-### Each reply keeps the name of the agent that wrote it - commit: pending
+### A resumed session shows its last reply straight away - commit: pending
+- Found by Brad on the first resume of this conversation inside Kognit:
+  the last reply was missing until he sent a message. A session load
+  replays the history before `Ready`, and the final reply stayed in the
+  streaming buffer, which is only drawn during a turn; the next prompt's
+  events flushed it. `Ready` now folds it into the transcript, and
+  `submit_acp` flushes before adding the user's message, so nothing can
+  land after it. Regression test in `chat.rs`.
+- Files: `crates/kognit-app/src/chat.rs`.
+
+### Each reply keeps the name of the agent that wrote it - commit: 215297d
 - The speaker label above a reply came from whichever agent was current,
   so switching from an ACP agent to the API backend relabelled the
   agent's earlier replies "Claude". Replies now carry their speaker,
