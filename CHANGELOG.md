@@ -9,7 +9,28 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-08
 
-### A Memory pane for the notes every conversation is given - commit: pending
+### A To do pane: a checklist you and the agent share - commit: pending
+- Brad's ask: a list both the user and the agent can see, add to and tick
+  off, since what the user has in mind may differ from what the agent
+  thinks. Memory stays the agent's notebook (what is true); To do is the
+  plan (what is still to be done).
+- `TASKLIST.md` in the folder root, plain Markdown (`- [ ]`, `- [x]`, `##`
+  sections), so it reads on GitHub and can be committed. The pane adds
+  (Enter), ticks, edits, deletes (two clicks), hides done items and
+  clears them, and opens the file. Agents edit the file with their own
+  tools; every new conversation gets the open items (system prompt, and
+  the ACP preamble, which also counts them), and the agent guide says how
+  to use the list. Read-only while an agent turn runs, since the file is
+  in the workspace and a change then would land in the agent's review.
+- View ▸ Panels has a To do item like Memory. Tested in the chat column,
+  where Brad will keep it: items wrap to the pane.
+- Memory and To do share `bullets.rs` (one bullet changed at a time, found
+  by content, the rest of the file left alone).
+- Files: `crates/kognit-app/src/todo.rs`, `bullets.rs` (new), `memory.rs`,
+  `chat.rs`, `app.rs`, `layout.rs`, `palette.rs`, `main.rs`;
+  `docs/AGENT-GUIDE.md`, README, ARCHITECTURE, ROADMAP, `docs/UI-DESIGN.md`.
+
+### A Memory pane for the notes every conversation is given - commit: 9e928e7
 - Brad's ask, after a note about an already-fixed bug sat in
   `.kognit/memory.md` for two days, read by every session: a way to see and
   manage memory. The Memory pane (with Terminal, Tasks, Logs) lists each

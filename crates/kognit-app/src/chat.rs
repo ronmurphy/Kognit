@@ -168,6 +168,8 @@ pub struct AgentContext {
     pub instructions: Option<(String, String)>,
     /// Contents of .kognit/memory.md, if any.
     pub memory: Option<String>,
+    /// The open items of TASKLIST.md (the To do pane), if any.
+    pub todo: Option<String>,
     /// The inspector port (egui-mcp) is open this session.
     pub inspection: bool,
     /// Where tools mirror command output (the terminal panel).
@@ -2763,14 +2765,29 @@ fn acp_preamble(agent: &AgentContext) -> String {
         }
         _ => String::new(),
     };
+    let (todo, todo_text) = match &agent.todo {
+        Some(t) => (
+            format!(
+                "{} open items, below",
+                t.lines().filter(|l| l.starts_with("- ")).count()
+            ),
+            format!(
+                "\n\n## To do ({}, open items)\n\n{t}",
+                crate::todo::TODO_FILE
+            ),
+        ),
+        None => ("nothing open".to_owned(), String::new()),
+    };
     format!(
         "[Note from Kognit, the editor you are running in. Read once; the user's \
          message follows.]\n\n{}\n\n{}\n\n## This session\n\n- Workspace: `{workspace}`\n\
-         - Project memory: {memory}\n- Kognit's inspector port: {inspector}\n\
+         - Project memory: {memory}\n- To do ({todo_file}): {todo}\n\
+         - Kognit's inspector port: {inspector}\n\
          - Build and test with the commands this project's own CLAUDE.md or KOGNIT.md \
-         names; `cargo` is right only for a Rust project.{memory_text}\n\n---\n",
+         names; `cargo` is right only for a Rust project.{memory_text}{todo_text}\n\n---\n",
         guide_section("common"),
-        guide_section("acp")
+        guide_section("acp"),
+        todo_file = crate::todo::TODO_FILE,
     )
 }
 
@@ -2787,7 +2804,7 @@ fn system_prompt(agent: &AgentContext) -> String {
          active document.\n\n{common}\n\n{api}\n\n\
          Use remember to save durable facts about the project (conventions, \
          decisions) for future conversations; they are shown below when present.\
-         {instructions}{memory}",
+         {instructions}{memory}{todo}",
         title = agent.doc_title,
         common = guide_section("common"),
         api = guide_section("api"),
@@ -2797,6 +2814,13 @@ fn system_prompt(agent: &AgentContext) -> String {
         },
         memory = match &agent.memory {
             Some(text) => format!("\n\n## Project memory (.kognit/memory.md)\n\n{text}"),
+            None => String::new(),
+        },
+        todo = match &agent.todo {
+            Some(text) => format!(
+                "\n\n## To do ({}, open items)\n\n{text}",
+                crate::todo::TODO_FILE
+            ),
             None => String::new(),
         },
     )
@@ -3291,15 +3315,23 @@ mod tests {
         // The session block says what is and is not there.
         assert!(pre.contains("## This session"), "{pre}");
         assert!(pre.contains("Project memory: none yet"), "{pre}");
+        assert!(pre.contains("To do (TASKLIST.md): nothing open"), "{pre}");
         assert!(pre.contains("inspector port: closed"), "{pre}");
         let with = AgentContext {
             memory: Some("- 2026-11-07: use tabs\n".into()),
+            todo: Some("Git:\n- [ ] Add git2\n- [ ] Show the branch\n".into()),
             inspection: true,
             ..Default::default()
         };
         let pre = acp_preamble(&with);
         assert!(pre.contains("Project memory: 1 lines, below"), "{pre}");
         assert!(pre.contains("use tabs"), "memory text is included");
+        assert!(
+            pre.contains("To do (TASKLIST.md): 2 open items, below"),
+            "{pre}"
+        );
+        assert!(pre.contains("- [ ] Add git2"), "open items are included");
+        assert!(system_prompt(&with).contains("## To do (TASKLIST.md, open items)"));
         assert!(pre.contains("inspector port: open"), "{pre}");
     }
 

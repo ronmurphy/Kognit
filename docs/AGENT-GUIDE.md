@@ -62,6 +62,16 @@ Inside the folder:
 A `KOGNIT.md`, `CLAUDE.md` or `AGENTS.md` in the workspace root is the
 project's own instructions; follow it.
 
+## The to-do list
+
+`TASKLIST.md` in the workspace root is a checklist you and the user share,
+shown in Kognit's To do pane: `- [ ] item` open, `- [x] item` done,
+grouped under `##` headings. Its open items are shown to you at the start
+of each session. Memory is for what is true about the project; the to-do
+list is for what is still to be done. Tick an item when you finish it, and
+add one when work turns up that will not get done now. Ask before
+deleting or rewording an item the user wrote.
+
 ## Habits that work well here
 
 - Read before editing unless you have already seen the file's current text
@@ -176,7 +186,8 @@ is the client. What it does around you:
   mirrored, a Tasks pane listing every running command with its clock
   and exit code, a Changes pane listing the files you touched each turn
   with their line counts and what the user kept or reverted, a Problems
-  tab, a Logs tab and a Memory pane with the notes in `.kognit/memory.md`.
+  tab, a Logs tab, a Memory pane with the notes in `.kognit/memory.md`,
+  and a To do pane with the checklist in `TASKLIST.md`.
   A picture file you name in a reply (`scratch/preview.png`) is drawn
   under the reply, so you can show
   rather than describe. A `path:line` in a reply (`src/ui/panel.gd:505`)

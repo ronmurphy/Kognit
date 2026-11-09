@@ -197,7 +197,7 @@ The terminal panel becomes a bottom panel with three tabs:
 
 ## 5. Rearrangeable panes (egui_tiles) (done: `layout.rs`)
 
-Files, Editor, Chat, Terminal, Tasks, Changes, Problems, Logs and Memory are panes in an
+Files, Editor, Chat, Terminal, Tasks, Changes, Problems, Logs, Memory and To do are panes in an
 `egui_tiles` tree (0.18, built against egui 0.37). Every pane keeps a tab
 bar, which is its title and its drag handle: drag a tab to move the pane,
 drop it beside another pane to split, or onto a tab bar to stack. The

@@ -110,6 +110,15 @@ layer can be understood on its own.
   conversation. Add a note, edit one (it takes today's date) or delete one
   (click ✕, then Delete); notes over 30 days old are marked, as worth a
   second look. Notes an agent writes appear as they land.
+- The **To do** pane (View ▸ To do) is a checklist you and the agent
+  share, kept as `TASKLIST.md` in the folder root: plain Markdown
+  (`- [ ] item`, `- [x] done`, `##` headings to group), so it reads well on
+  GitHub and you can commit it for a team. Add, tick, edit and delete items
+  there, hide the done ones or clear them. Agents edit the file too, and
+  every new conversation is told which items are open. While the agent is
+  working the list is read-only, so your changes are not mistaken for the
+  agent's in its review. Memory is what is true about the project; To do
+  is what is still to be done.
 - Review Claude's changes as a diff before they land: accept or reject each
   hunk, then apply. Applied changes are one undo step. When several files
   changed, they are reviewed one at a time. (Reviews can be turned off in
@@ -203,7 +212,7 @@ cargo run --release -p kognit-app -- /path/to/a/folder
 ```
 
 The window is made of panes (Files, Editor, Chat, Terminal, Tasks,
-Changes, Problems, Logs, Memory) you can rearrange: drag a pane by its tab, drop it beside
+Changes, Problems, Logs, Memory, To do) you can rearrange: drag a pane by its tab, drop it beside
 another pane to split or onto a tab bar to stack. View ▸ Layout has two
 presets, **Code first** (editor in the middle) and **Agent first** (chat
 in the middle), and Reset. The arrangement is remembered.

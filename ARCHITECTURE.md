@@ -167,6 +167,22 @@ with a repaint every two seconds while it shows). The token figure is the
 memory as sent (`load_memory`, capped at 32 KB) at about four characters a
 token.
 
+The To do pane (`todo.rs`) is the same idea for the plan rather than the
+facts: `TASKLIST.md` in the workspace root, a Markdown checklist that the
+user and agents both edit. Both panes share `bullets.rs` (a bullet and its
+indented lines; replace or delete one bullet, found again by content, and
+leave the rest of the file alone). An item is `[ ]` or `[x]` (a plain
+bullet counts as open); `##` and deeper headings group items; the `#`
+title is the file's name. `todo::open_items` gives each new conversation
+the open items (sections with nothing open are dropped, capped at 8 KB),
+in the system prompt and the ACP preamble, whose session block also says
+how many there are. Unlike memory, the file is in the workspace, so a
+change made during an agent turn would land in that turn's review as if
+the agent had made it: the pane is read-only while a turn runs. Memory and
+To do sit in the panel's tab group by default and show and hide with it;
+View ▸ Panels has an item for each that opens the panel on its tab
+(`layout::is_showing` decides the tick).
+
 ### Approvals and questions mid-run
 
 `ToolExecutor::execute` is `async`. A tool that needs the user sends a

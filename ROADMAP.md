@@ -172,23 +172,13 @@ the same rules:
     agent quoting the syntax, or echoing a file that contains it, would
     write memory nobody asked for, and a tool call shows as a row and can
     fail visibly.
-- **Shared task list** (Brad, 2026-11-08), which would also cover
-  `write_plan` (the model keeps a short checklist for long tasks; the UI
-  shows it and ticks items off as the run progresses): a `TASKLIST.md`
-  checklist in the workspace (`- [ ] Add git2 for a Git pane`), committed
-  so the team shares it, shown in a pane where the user adds, ticks and
-  removes items, and agents do the same with `task_add` / `task_done` /
-  `task_remove` (ACP agents edit the file until Kognit serves its tools
-  over MCP). The open items are given to each new conversation like
-  memory, so an agent knows what is planned. Named "To do" or "Checklist"
-  in the UI, since the Tasks pane already means running commands. The same
-  note-parsing approach as the Memory pane (`memory.rs`) fits, and it gets
-  a View ▸ Panels item like Memory. Memory stays the agent's notebook
-  (what is true; the user can see and prune it); To do is the plan, which
-  the user and the agent may see differently, so both edit it.
-
-### Beyond the workspace
-
+- ~~**Shared task list**~~ done (Brad, 2026-11-08): the To do pane,
+  `TASKLIST.md` in the workspace root (a Markdown checklist with `##`
+  sections), which the user and agents both edit; open items go to each
+  new conversation; View ▸ To do. This also covers `write_plan`. Next:
+  `todo_add` / `todo_done` tools for the API backend and, over MCP, for ACP
+  agents (today they edit the file); who added an item; a due date or
+  priority; items that link to a file and line.
 - `fetch_url` - read a web page or docs, with a domain allowlist in Settings.
   Or use the API's server-side web search and fetch tools, which need no
   client code.

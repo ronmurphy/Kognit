@@ -6,6 +6,7 @@ mod acp;
 mod app;
 mod bookmarks;
 mod bottom;
+mod bullets;
 mod changes;
 mod chat;
 mod chats;
@@ -29,6 +30,7 @@ mod tasks;
 mod terminal;
 mod theme;
 mod timefmt;
+mod todo;
 mod workspace;
 
 use std::path::PathBuf;

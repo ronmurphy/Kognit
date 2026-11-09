@@ -8,9 +8,10 @@
 //! them, so stale notes do not linger unseen.
 //!
 //! The file stays plain Markdown that people and any agent can read and
-//! edit. A note is a bullet: a line starting `- `, plus the lines indented
-//! under it. Everything else in the file (the heading, a paragraph someone
-//! wrote) is left as it is; a change here rewrites only that note's lines.
+//! edit. A note is a bullet (`bullets.rs`): a line starting `- `, plus the
+//! lines indented under it. Everything else in the file (the heading, a
+//! paragraph someone wrote) is left as it is; a change here rewrites only
+//! that note's lines.
 
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
@@ -33,48 +34,21 @@ pub struct Note {
     pub text: String,
 }
 
-/// A note and where it sits in the file: lines `start..end`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Placed {
-    note: Note,
-    lines: std::ops::Range<usize>,
-}
-
-/// The notes in memory.md's text, in file order.
+/// The notes in memory.md's text, in file order. A note is a bullet
+/// (see `bullets.rs`), optionally starting with a date.
 pub fn parse(text: &str) -> Vec<Note> {
-    place(text).into_iter().map(|p| p.note).collect()
+    crate::bullets::bullets(text)
+        .iter()
+        .map(|b| note_of(&b.body))
+        .collect()
 }
 
-fn place(text: &str) -> Vec<Placed> {
-    let lines: Vec<&str> = text.lines().collect();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < lines.len() {
-        // `let ... else` runs the else branch when the pattern does not
-        // match: lines that are not bullets are skipped.
-        let Some(first) = lines[i].strip_prefix("- ") else {
-            i += 1;
-            continue;
-        };
-        let start = i;
-        let mut body = first.to_owned();
-        i += 1;
-        // Continuation lines are indented two spaces under the bullet.
-        while let Some(more) = lines.get(i).and_then(|l| l.strip_prefix("  ")) {
-            body.push('\n');
-            body.push_str(more);
-            i += 1;
-        }
-        let (date, text) = split_date(&body);
-        out.push(Placed {
-            note: Note {
-                date,
-                text: text.to_owned(),
-            },
-            lines: start..i,
-        });
+fn note_of(body: &str) -> Note {
+    let (date, text) = split_date(body);
+    Note {
+        date,
+        text: text.to_owned(),
     }
-    out
 }
 
 /// "2026-11-08: text" gives the date and "text"; anything else has no date.
@@ -94,44 +68,16 @@ fn is_date(s: &str) -> bool {
 
 /// A note as it is written in the file.
 fn bullet(date: Option<&str>, text: &str) -> String {
-    let body = text.trim().replace('\n', "\n  ");
     match date {
-        Some(d) => format!("- {d}: {body}"),
-        None => format!("- {body}"),
+        Some(d) => crate::bullets::format(&format!("{d}: {}", text.trim())),
+        None => crate::bullets::format(text),
     }
 }
 
 /// Replace `target` in the file with `new`, or delete it when `new` is
-/// None. The file is read again first and the note found by its content,
-/// not by line number, because an agent may have written to it since the
-/// pane last read it. Errs if the note is no longer there.
+/// None (found by content; see `bullets::change_in_file`).
 fn change(root: &Path, target: &Note, new: Option<&str>) -> Result<(), String> {
-    let path = root.join(MEMORY_FILE);
-    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let Some(at) = place(&text).into_iter().find(|p| p.note == *target) else {
-        return Err(format!(
-            "That note is no longer in {MEMORY_FILE}; it was changed outside this pane."
-        ));
-    };
-    std::fs::write(&path, splice(&text, &at.lines, new)).map_err(|e| e.to_string())
-}
-
-/// `text` with `lines` replaced by `new` (or removed).
-fn splice(text: &str, lines: &std::ops::Range<usize>, new: Option<&str>) -> String {
-    let mut out = String::new();
-    for (i, line) in text.lines().enumerate() {
-        if i == lines.start {
-            if let Some(new) = new {
-                out.push_str(new);
-                out.push('\n');
-            }
-        }
-        if !lines.contains(&i) {
-            out.push_str(line);
-            out.push('\n');
-        }
-    }
-    out
+    crate::bullets::change_in_file(&root.join(MEMORY_FILE), |b| note_of(b) == *target, new)
 }
 
 /// How old a note's date is, in words: "today", "yesterday", "12 days ago".
