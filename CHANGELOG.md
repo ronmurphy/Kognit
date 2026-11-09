@@ -9,7 +9,34 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### Conflict help in the Git pane - commit: pending
+### Background commands for agents - commit: pending
+- `start_command(command, name)` starts a command that runs on after the
+  call returns: a dev server, a watcher, a long build. The approval card
+  shows the command, its name, when it will be stopped (2 hours by
+  default, `timeout_secs` up to 8) and its log. The call waits a few
+  seconds (`wait_secs`) and returns the first output, so a typo or a
+  crash at start-up shows at once.
+- `read_command_output(name)` returns the command's state (running for
+  how long, or how it ended) and the log lines since the last read, each
+  numbered and stamped; `from_line` reads again, and with no name it
+  lists the background commands. `stop_command(name)` stops it as the
+  Tasks pane's Stop does (the whole process group) and shows how it
+  ended. The user sees each in the Tasks pane and can stop it there.
+- Offered to the Claude API assistant and, over MCP, to ACP agents
+  (`start_command` asks for approval, so it is refused while the user is
+  away on the phone, like `run_command`).
+- Inside: `Tasks` keeps the names and each one's read mark;
+  `shell::run_registered` runs a command already listed (so it can be
+  named before it starts); `log_level_env` is shared with `run_command`.
+- Tested: a unit test starts a command through the approval channel,
+  refuses a second start under the same name, reads only the new lines,
+  lists it and stops it. In the test copy, the fake agent's MCP calls
+  started a ticker (card shown, ticks 1 to 4 back after 3 seconds), read
+  ticks 5 to 8 only, and stopped it; no process was left behind.
+- Files: `doc_tools.rs`, `shell.rs`, `tasks.rs`, `mcp.rs`, `chat.rs`,
+  `docs/AGENT-GUIDE.md`.
+
+### Conflict help in the Git pane - commit: 298290d
 - When a merge, rebase, cherry-pick or revert stops on conflicts, the Git
   pane shows a banner: how many files are in conflict and what to do next,
   Abort (two clicks; `git <op> --abort`) and, for all but a merge,

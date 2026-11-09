@@ -106,12 +106,32 @@ pub async fn run_shell_with(
 ) -> Result<CommandResult, String> {
     // Register with the Tasks pane first, so even a command that fails to
     // start leaves a row saying why.
-    let shown = extra_env
+    let shown = shown_command(command, extra_env);
+    let task = tasks.map(|t| (t.clone(), t.start(&shown, Source::Api)));
+    run_registered(root, command, timeout, extra_env, log_file, task).await
+}
+
+/// A command as the Tasks pane shows it: its extra environment first, as
+/// it would be typed (`RUST_LOG=debug cargo run`).
+pub fn shown_command(command: &str, extra_env: &[(String, String)]) -> String {
+    extra_env
         .iter()
         .map(|(k, v)| format!("{k}={v} "))
         .chain([command.to_owned()])
-        .collect::<String>();
-    let task = tasks.map(|t| (t.clone(), t.start(&shown, Source::Api)));
+        .collect()
+}
+
+/// `run_shell_with` for a command already listed in the Tasks pane: the
+/// caller registered it (`Tasks::start`) to know its id before it runs, as
+/// `start_command` does to name it.
+pub async fn run_registered(
+    root: &Path,
+    command: &str,
+    timeout: Duration,
+    extra_env: &[(String, String)],
+    log_file: Option<&Path>,
+    task: Option<(Tasks, TaskId)>,
+) -> Result<CommandResult, String> {
     // Unwatched runs get a receiver that never fires. Its sender has to
     // stay alive until the end of this function: dropping a sender
     // completes the receiver at once (as an error), which would read as

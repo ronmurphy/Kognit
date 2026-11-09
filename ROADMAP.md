@@ -123,9 +123,10 @@ the same rules:
 
 - ~~`run_command`~~ done (approval card, timeout, secret scrubbing, pending
   edits flushed to disk first, partial output kept when a command is killed
-  at the timeout). Still to do: presets; long-running commands in the
-  background with output read later (`start_command` /
-  `read_command_output`), which both test models asked for.
+  at the timeout). Long-running commands in the background
+  (`start_command`, `read_command_output`, `stop_command`) done
+  2026-11-09, which both test models asked for. Still to do: presets;
+  stopping an agent's background commands when its chat closes.
 - ~~**Debug log capture.**~~ done: `run_command` with `log_name` saves the
   full output with a timestamp per line to `.kognit/logs/`, `log_level`
   sets `RUST_LOG`, and `read_log` tails or regex-searches it with context.
@@ -151,7 +152,8 @@ the same rules:
 - ~~`git_commit`~~ done: approval-gated, only the named paths, ignored and
   secret-looking files refused.
 - ~~**Expose Kognit's tools to ACP agents**~~ done (`mcp.rs`): Kognit
-  serves `run_command`, `read_log`, `get_diagnostics`, `run_tests`,
+  serves `run_command`, `read_log`, `start_command`, `read_command_output`,
+  `stop_command`, `get_diagnostics`, `run_tests`,
   `get_selection`, `unsaved_files`, `insert_at_cursor`, `git_commit`,
   `screenshot`, `remember`, `forget` and `recall` as an
   MCP server on localhost (token-protected) and hands it to every ACP

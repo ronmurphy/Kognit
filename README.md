@@ -75,6 +75,12 @@ layer can be understood on its own.
   killed. `read_log` then tails or searches it (regex, with context), so
   the add-a-print, run, read loop stays inside the chat. A log level turns
   on a Rust program's `tracing`/`log` output (`RUST_LOG`).
+- Background commands: `start_command` starts a dev server, a watcher or a
+  long build that keeps running after the call returns (after a few
+  seconds, with its first output). It is listed in the Tasks pane, where
+  you can stop it, and its output is logged. `read_command_output` gives
+  the agent what it printed since its last look; `stop_command` ends it.
+  Starting one shows an approval card, as `run_command` does.
 - Let Claude run commands, check the build and run the tests. `run_command`,
   `get_diagnostics` (cargo check or tsc, parsed into file:line errors) and
   `run_tests` (cargo test, summarised as pass/fail counts plus each failing
@@ -371,7 +377,9 @@ Kognit also hands the agent its own tools, as an MCP server that lives
 inside Kognit (localhost only, with a secret token only that agent gets).
 Claude Code sees them as `mcp__kognit__run_command` and so on:
 `run_command` runs in Kognit's terminal with a row in the Tasks pane you can
-watch and stop, and an optional log for `read_log`; `get_diagnostics` and
+watch and stop, and an optional log for `read_log`; `start_command`,
+`read_command_output` and `stop_command` do the same for servers and
+watchers that run on in the background; `get_diagnostics` and
 `run_tests` fill the Problems tab; `unsaved_files` shows the agent what
 you have typed in the editor and not saved yet (its own file tools only
 see the disk); `insert_at_cursor` puts text at your cursor as a proposal

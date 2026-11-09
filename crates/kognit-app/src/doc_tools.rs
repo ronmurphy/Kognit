@@ -26,7 +26,9 @@ use crate::shell::{
     cargo_test_command, detect_checker, detect_test_runner, parse_cargo_test, parse_diagnostics,
     run_shell, run_shell_full, shell_quote, tail_lines, truncate_middle, CommandResult, TestReport,
 };
-use crate::shell::{is_secret_name, run_shell_with, valid_package_name};
+use crate::shell::{
+    is_secret_name, run_registered, run_shell_with, shown_command, valid_package_name,
+};
 
 use crate::workspace::{
     append_memory, display_rel, list_files, list_logs, load_memory, log_path, read_text_file,
@@ -154,6 +156,17 @@ const MAX_BLAME_LINES: u64 = 200;
 
 const DEFAULT_COMMAND_TIMEOUT: u64 = 120;
 const MAX_COMMAND_TIMEOUT: u64 = 600;
+/// A background command (`start_command`) is stopped after this long
+/// unless it asks for another limit, up to the maximum: a dev server left
+/// running should not outlive the day.
+const DEFAULT_BACKGROUND_TIMEOUT: u64 = 2 * 3600;
+const MAX_BACKGROUND_TIMEOUT: u64 = 8 * 3600;
+/// How long `start_command` waits to report the first output (or an
+/// early exit) before answering.
+const DEFAULT_START_WAIT: u64 = 3;
+const MAX_START_WAIT: u64 = 30;
+/// Most lines `read_command_output` returns at once (the newest win).
+const MAX_OUTPUT_LINES: usize = 200;
 const MAX_DIAGNOSTICS: usize = 60;
 /// `read_log` defaults and cap.
 const DEFAULT_LOG_LINES: u64 = 100;
@@ -836,23 +849,10 @@ impl WorkspaceTools {
                 ));
             }
         }
-        let log_level = input
-            .get("log_level")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(str::to_owned);
-        if let Some(l) = &log_level {
-            // A RUST_LOG filter: `debug`, `info`, `myapp=trace,hyper=warn`...
-            if !l
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, ',' | '=' | '_' | ':' | '-'))
-            {
-                return ToolOutcome::Err(format!(
-                    "`{l}` is not a valid log_level (like `debug` or `myapp=trace,warn`)"
-                ));
-            }
-        }
+        let extra_env = match log_level_env(input) {
+            Ok(e) => e,
+            Err(e) => return ToolOutcome::Err(e),
+        };
         let log_file = match &log_name {
             Some(n) => match log_path(&root, n) {
                 Ok(p) => Some(p),
@@ -860,10 +860,6 @@ impl WorkspaceTools {
             },
             None => None,
         };
-        let extra_env: Vec<(String, String)> = log_level
-            .iter()
-            .map(|l| ("RUST_LOG".to_owned(), l.clone()))
-            .collect();
 
         // The card shows exactly what will run, environment included.
         let mut shown = String::new();
@@ -907,6 +903,202 @@ impl WorkspaceTools {
                 };
                 ToolOutcome::Ok(format!("{note}$ {command}\n[{status}]\n{output}{saved}"))
             }
+            Err(e) => ToolOutcome::Err(e),
+        }
+    }
+
+    /// Start a command in the background: it runs on after this call
+    /// returns, listed in the Tasks pane (where the user can stop it), its
+    /// output saved to `.kognit/logs/<name>.log`. For servers and watchers
+    /// that never end on their own, and long builds to check on later.
+    async fn start_command(&mut self, input: &Value) -> ToolOutcome {
+        let command = match require_str(input, "command") {
+            Ok(s) => s.trim().to_owned(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let name = match require_str(input, "name") {
+            Ok(s) => s.trim().to_owned(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        if command.is_empty() {
+            return ToolOutcome::Err("command is empty".into());
+        }
+        if !valid_log_name(&name) {
+            return ToolOutcome::Err(format!(
+                "`{name}` is not a valid name (letters, digits, . - _ only)"
+            ));
+        }
+        let extra_env = match log_level_env(input) {
+            Ok(e) => e,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let root = match self.root() {
+            Ok(r) => r.to_path_buf(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let Some(tasks) = self.tasks.clone() else {
+            return ToolOutcome::Err(
+                "background commands need Kognit's Tasks pane, which is not available \
+                 here; use run_command"
+                    .into(),
+            );
+        };
+        if let Some(id) = tasks.named(&name) {
+            if matches!(
+                tasks.status_of(id),
+                Some((crate::tasks::State::Running, ..))
+            ) {
+                return ToolOutcome::Err(format!(
+                    "a background command named `{name}` is still running; stop it with \
+                     stop_command or choose another name"
+                ));
+            }
+        }
+        let log = match log_path(&root, &name) {
+            Ok(p) => p,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let secs = input
+            .get("timeout_secs")
+            .and_then(Value::as_u64)
+            .unwrap_or(DEFAULT_BACKGROUND_TIMEOUT)
+            .clamp(1, MAX_BACKGROUND_TIMEOUT);
+        let wait = input
+            .get("wait_secs")
+            .and_then(Value::as_u64)
+            .unwrap_or(DEFAULT_START_WAIT)
+            .min(MAX_START_WAIT);
+
+        let shown = shown_command(&command, &extra_env);
+        let detail = format!(
+            "{shown}\n\nRuns in the background as `{name}` (stopped after {}, or with Stop \
+             in the Tasks pane). Output logged to {}.",
+            human_duration(Duration::from_secs(secs)),
+            display_rel(&root, &log)
+        );
+        let note = match self
+            .approve_command("Start in the background", &detail)
+            .await
+        {
+            Ok(n) => n,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        self.fs_events.push(FsEvent::CommandRan);
+        // Listed (and named) before it starts, so a read straight after
+        // this call finds it.
+        let id = tasks.start(&shown, crate::tasks::Source::Api);
+        tasks.set_name(id, &name);
+        let task = (tasks.clone(), id);
+        // `tokio::spawn` runs the command on its own: this tool call
+        // returns while it goes on. Everything it needs is moved in.
+        tokio::spawn(async move {
+            let _ = run_registered(
+                &root,
+                &command,
+                Duration::from_secs(secs),
+                &extra_env,
+                Some(&log),
+                Some(task),
+            )
+            .await;
+        });
+        // Wait a moment, so a typo or a crash at start-up comes back now
+        // rather than on the next read.
+        let deadline = std::time::Instant::now() + Duration::from_secs(wait);
+        while std::time::Instant::now() < deadline
+            && matches!(
+                tasks.status_of(id),
+                Some((crate::tasks::State::Running, ..))
+            )
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let root = match self.root() {
+            Ok(r) => r.to_path_buf(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        match output_report(&root, &tasks, &name, None) {
+            Ok(report) => ToolOutcome::Ok(format!(
+                "{note}Started `{name}` in the background. read_command_output shows \
+                 what it prints next; stop_command ends it.\n{report}"
+            )),
+            Err(e) => ToolOutcome::Err(e),
+        }
+    }
+
+    /// A background command's state and the output it printed since the
+    /// last read; without a name, the list of them.
+    fn read_command_output(&self, input: &Value) -> ToolOutcome {
+        let root = match self.root() {
+            Ok(r) => r.to_path_buf(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let Some(tasks) = &self.tasks else {
+            return ToolOutcome::Err("no background commands here (no Tasks pane)".into());
+        };
+        let name = input
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|n| !n.is_empty());
+        let Some(name) = name else {
+            let names = tasks.names();
+            if names.is_empty() {
+                return ToolOutcome::Ok(
+                    "No background commands. Start one with start_command.".into(),
+                );
+            }
+            let lines: Vec<String> = names
+                .iter()
+                .map(|n| status_line(tasks, n).unwrap_or_else(|e| e))
+                .collect();
+            return ToolOutcome::Ok(format!("Background commands:\n{}", lines.join("\n")));
+        };
+        let from = input
+            .get("from_line")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize);
+        match output_report(&root, tasks, name, from) {
+            Ok(r) => ToolOutcome::Ok(r),
+            Err(e) => ToolOutcome::Err(e),
+        }
+    }
+
+    /// Stop a background command, as the Tasks pane's Stop does: it and
+    /// everything it started are killed.
+    async fn stop_command(&mut self, input: &Value) -> ToolOutcome {
+        let name = match require_str(input, "name") {
+            Ok(s) => s.trim().to_owned(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let root = match self.root() {
+            Ok(r) => r.to_path_buf(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let Some(tasks) = self.tasks.clone() else {
+            return ToolOutcome::Err("no background commands here (no Tasks pane)".into());
+        };
+        let Some(id) = tasks.named(&name) else {
+            return ToolOutcome::Err(no_such_command(&tasks, &name));
+        };
+        let what = match tasks.stop(id) {
+            crate::tasks::Stop::Signalled => {
+                // The runner kills it and records the end; wait for that.
+                for _ in 0..50 {
+                    if !matches!(
+                        tasks.status_of(id),
+                        Some((crate::tasks::State::Running, ..))
+                    ) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                format!("Stopped `{name}`.")
+            }
+            _ => format!("`{name}` had already ended."),
+        };
+        match output_report(&root, &tasks, &name, None) {
+            Ok(report) => ToolOutcome::Ok(format!("{what}\n{report}")),
             Err(e) => ToolOutcome::Err(e),
         }
     }
@@ -1938,6 +2130,57 @@ impl ToolExecutor for WorkspaceTools {
                 }),
             ),
             ToolSpec::new(
+                "start_command",
+                "Start a command in the background and return after a few seconds \
+                 with what it printed so far, while it keeps running: for a dev \
+                 server, a file watcher, or a long build to check on later. The user \
+                 approves it first and can stop it in the Tasks pane. Its full \
+                 timestamped output is saved as log `name` (read_log can search it). \
+                 Use read_command_output to see new output and whether it is still \
+                 running, and stop_command to end it. Stopped after 2 hours unless \
+                 timeout_secs says otherwise (max 8 hours).",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "description": "The command line, run with sh -c in the workspace root." },
+                        "name": { "type": "string", "description": "A short name to refer to it by, also its log's name. Letters, digits, . - _ only." },
+                        "timeout_secs": { "type": "integer", "description": "Stop it after this long. Default 7200, max 28800." },
+                        "wait_secs": { "type": "integer", "description": "How long to wait for first output before returning. Default 3, max 30." },
+                        "log_level": { "type": "string", "description": "Sets RUST_LOG, e.g. `debug`." }
+                    },
+                    "required": ["command", "name"],
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
+                "read_command_output",
+                "A background command's state (running for how long, or how it \
+                 ended) and the output it printed since your last read, each line \
+                 numbered and stamped with seconds since it started. Without `name`, \
+                 lists the background commands. No approval needed.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "The name given to start_command. Omit to list them." },
+                        "from_line": { "type": "integer", "description": "Read again from this line number instead of only the new lines." }
+                    },
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
+                "stop_command",
+                "Stop a background command started with start_command (and everything \
+                 it started), and show how it ended. No approval needed.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "The name given to start_command." }
+                    },
+                    "required": ["name"],
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
                 "get_diagnostics",
                 "Compile-check the project and return errors and warnings as \
                  file:line:col: level: message. Runs the project's own checker when \
@@ -2229,6 +2472,9 @@ impl ToolExecutor for WorkspaceTools {
             "run_command" => self.run_command(input).await,
             "get_diagnostics" => self.get_diagnostics(input).await,
             "read_log" => self.read_log(input),
+            "start_command" => self.start_command(input).await,
+            "read_command_output" => self.read_command_output(input),
+            "stop_command" => self.stop_command(input).await,
             "run_tests" => self.run_tests(input).await,
             "ask_user" => self.ask_user(input).await,
             "screenshot" => self.screenshot().await,
@@ -2379,6 +2625,116 @@ fn push_indented(out: &mut Vec<String>, text: &str, indent: &str, max: usize) {
     if lines.len() > max {
         out.push(format!("{indent}... ({} more lines)", lines.len() - max));
     }
+}
+
+/// `log_level` as the environment it sets: `RUST_LOG=<level>`, checked to
+/// be a filter (`debug`, `myapp=trace,hyper=warn`) and nothing else.
+fn log_level_env(input: &Value) -> Result<Vec<(String, String)>, String> {
+    let level = input
+        .get("log_level")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|l| !l.is_empty());
+    let Some(l) = level else {
+        return Ok(Vec::new());
+    };
+    if !l
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, ',' | '=' | '_' | ':' | '-'))
+    {
+        return Err(format!(
+            "`{l}` is not a valid log_level (like `debug` or `myapp=trace,warn`)"
+        ));
+    }
+    Ok(vec![("RUST_LOG".to_owned(), l.to_owned())])
+}
+
+/// "45s", "3m 12s", "2h 05m".
+fn human_duration(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..=59 => format!("{s}s"),
+        60..=3599 => format!("{}m {:02}s", s / 60, s % 60),
+        _ => format!("{}h {:02}m", s / 3600, (s % 3600) / 60),
+    }
+}
+
+/// The error for a name `start_command` never gave out.
+fn no_such_command(tasks: &crate::tasks::Tasks, name: &str) -> String {
+    let names = tasks.names();
+    if names.is_empty() {
+        format!("no background command named `{name}` (none have been started)")
+    } else {
+        format!(
+            "no background command named `{name}`; there are: {}",
+            names.join(", ")
+        )
+    }
+}
+
+/// One line about a background command: running for how long, or how it
+/// ended.
+fn status_line(tasks: &crate::tasks::Tasks, name: &str) -> Result<String, String> {
+    let id = tasks
+        .named(name)
+        .ok_or_else(|| no_such_command(tasks, name))?;
+    Ok(match tasks.status_of(id) {
+        Some((crate::tasks::State::Running, took, cmd)) => {
+            format!("`{name}` (`{cmd}`): running for {}", human_duration(took))
+        }
+        Some((state, took, cmd)) => format!(
+            "`{name}` (`{cmd}`): {} after {}",
+            state.label(),
+            human_duration(took)
+        ),
+        // Clear in the Tasks pane drops finished rows; the log stays.
+        None => format!("`{name}`: ended (no longer in the Tasks pane)"),
+    })
+}
+
+/// A background command's status line and its output: the lines after the
+/// last read (or from line `from`), at most `MAX_OUTPUT_LINES` of them, the
+/// newest kept. Marks them read.
+fn output_report(
+    root: &Path,
+    tasks: &crate::tasks::Tasks,
+    name: &str,
+    from: Option<usize>,
+) -> Result<String, String> {
+    let status = status_line(tasks, name)?;
+    let path = log_path(root, name)?;
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    // The log opens with `# command:`-style header lines; the program's own
+    // lines follow, each stamped `[+seconds]`.
+    let lines: Vec<&str> = text.lines().skip_while(|l| l.starts_with('#')).collect();
+    let total = lines.len();
+    let start = from
+        .map(|n| n.saturating_sub(1))
+        .unwrap_or_else(|| tasks.read_mark(name))
+        .min(total);
+    tasks.set_read_mark(name, total);
+    if start == total {
+        let what = if total == 0 {
+            "No output yet.".to_owned()
+        } else {
+            format!("No new output ({total} lines in all; from_line to read again).")
+        };
+        return Ok(format!("{status}\n{what}"));
+    }
+    // Too many new lines: keep the newest, and say where the rest are.
+    let shown_from = start.max(total.saturating_sub(MAX_OUTPUT_LINES));
+    let mut out = format!("{status}\n");
+    if shown_from > start {
+        out.push_str(&format!(
+            "({} earlier lines not shown: from_line {} reads them, read_log searches.)\n",
+            shown_from - start,
+            start + 1
+        ));
+    }
+    for (i, l) in lines[shown_from..].iter().enumerate() {
+        out.push_str(&format!("{:>5}| {l}\n", shown_from + i + 1));
+    }
+    Ok(out.trim_end().to_owned())
 }
 
 #[cfg(test)]
@@ -2672,6 +3028,82 @@ mod tests {
             out.contains("[exit code 0]") && out.contains("hi\n"),
             "{out}"
         );
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// A background command: started with approval, read while it runs
+    /// (only new lines each time), and stopped.
+    #[tokio::test]
+    async fn background_commands_start_read_and_stop() {
+        let ws = temp_ws();
+        let (tx, mut rx) = interact::channel();
+        let tasks = crate::tasks::Tasks::default();
+        let mut t = WorkspaceTools::new(Some(ws.clone()), None, "", CaretInfo::default())
+            .with_interact(tx)
+            .with_tasks(tasks.clone());
+        let approver = tokio::spawn(async move {
+            while let Some(req) = rx.recv().await {
+                req.reply(UserReply::Approved(true));
+            }
+        });
+        // Prints one line, waits for a file, prints another, then sleeps.
+        let cmd = "echo first; while [ ! -f go ]; do sleep 0.1; done; echo second; sleep 30";
+        let out = t
+            .execute(
+                "start_command",
+                &json!({"command": cmd, "name": "srv", "wait_secs": 1}),
+            )
+            .await;
+        let ToolOutcome::Ok(out) = out else {
+            panic!("{out:?}")
+        };
+        // (The status line quotes the command, which holds both words; the
+        // output lines read `[+0.001s] first`.)
+        assert!(
+            out.contains("running for") && out.contains("] first"),
+            "{out}"
+        );
+
+        // The same name cannot start twice while it runs.
+        let again = t
+            .execute("start_command", &json!({"command": "true", "name": "srv"}))
+            .await;
+        assert!(matches!(again, ToolOutcome::Err(ref e) if e.contains("still running")));
+
+        // Only what is new comes back.
+        std::fs::write(ws.join("go"), "").unwrap();
+        let mut seen = String::new();
+        for _ in 0..30 {
+            if let ToolOutcome::Ok(o) = t
+                .execute("read_command_output", &json!({"name": "srv"}))
+                .await
+            {
+                seen = o;
+                if seen.contains("] second") {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(
+            seen.contains("] second") && !seen.contains("] first"),
+            "{seen}"
+        );
+
+        let list = t.execute("read_command_output", &json!({})).await;
+        assert!(matches!(list, ToolOutcome::Ok(ref o) if o.contains("`srv`")));
+
+        let stopped = t.execute("stop_command", &json!({"name": "srv"})).await;
+        let ToolOutcome::Ok(stopped) = stopped else {
+            panic!("{stopped:?}")
+        };
+        assert!(
+            stopped.contains("Stopped `srv`") && stopped.contains("stopped"),
+            "{stopped}"
+        );
+        let missing = t.execute("stop_command", &json!({"name": "nope"})).await;
+        assert!(matches!(missing, ToolOutcome::Err(ref e) if e.contains("srv")));
+        approver.abort();
         let _ = std::fs::remove_dir_all(&ws);
     }
 

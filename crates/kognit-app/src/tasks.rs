@@ -126,6 +126,17 @@ impl Task {
 struct Inner {
     next: u64,
     list: Vec<Task>,
+    /// Commands an agent started in the background (`start_command`), by
+    /// the name it gave them, oldest first.
+    named: Vec<Named>,
+}
+
+/// A background command's name, its task, and how many of its log lines
+/// the agent has read (`read_command_output` returns only what is new).
+struct Named {
+    name: String,
+    id: TaskId,
+    read: usize,
 }
 
 /// What `Tasks::stop` did, so the app knows whether there is more to do.
@@ -295,6 +306,58 @@ impl Tasks {
 
     pub fn running(&self) -> usize {
         self.lock().list.iter().filter(|t| t.is_running()).count()
+    }
+
+    /// Give a task the name an agent will refer to it by. A name used
+    /// before now means the new task (the old one has ended: the caller
+    /// checks), and its read count starts again.
+    pub fn set_name(&self, id: TaskId, name: &str) {
+        let mut inner = self.lock();
+        inner.named.retain(|n| n.name != name);
+        inner.named.push(Named {
+            name: name.to_owned(),
+            id,
+            read: 0,
+        });
+    }
+
+    /// The task a background command's name refers to.
+    pub fn named(&self, name: &str) -> Option<TaskId> {
+        self.lock()
+            .named
+            .iter()
+            .find(|n| n.name == name)
+            .map(|n| n.id)
+    }
+
+    /// Every background command's name, oldest first.
+    pub fn names(&self) -> Vec<String> {
+        self.lock().named.iter().map(|n| n.name.clone()).collect()
+    }
+
+    /// How many log lines of the named command have been read.
+    pub fn read_mark(&self, name: &str) -> usize {
+        self.lock()
+            .named
+            .iter()
+            .find(|n| n.name == name)
+            .map_or(0, |n| n.read)
+    }
+
+    pub fn set_read_mark(&self, name: &str, lines: usize) {
+        if let Some(n) = self.lock().named.iter_mut().find(|n| n.name == name) {
+            n.read = lines;
+        }
+    }
+
+    /// A task's state, time so far (or in all) and command, while it is
+    /// still listed (Clear in the Tasks pane drops finished ones).
+    pub fn status_of(&self, id: TaskId) -> Option<(State, Duration, String)> {
+        self.lock()
+            .list
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| (t.state.clone(), t.elapsed(), t.command.clone()))
     }
 
     pub fn clear_finished(&self) {

@@ -131,6 +131,9 @@ the trait in `doc_tools.rs` as `WorkspaceTools`, which exposes these tools:
 | `insert_at_cursor` | editor snapshot | add text at the user's cursor |
 | `run_command` | shell | `sh -c` in the workspace root; **approval required**; pending edits are flushed to disk first; `log_name` saves a timestamped log, `log_level` sets `RUST_LOG` |
 | `read_log` | `.kognit/logs/` | tail or regex-search a saved log with context; lists logs without a name |
+| `start_command` | shell | like `run_command`, but the command goes on in the background (a `tokio::spawn`ed `run_registered`) after the call returns with its first few seconds of output; always logged as `.kognit/logs/<name>.log`; stopped after 2 h by default (max 8); **approval required** |
+| `read_command_output` | Tasks + log | a background command's state and the log lines since the last read (a per-name mark kept in `Tasks`), newest 200 at most; lists them without a name |
+| `stop_command` | Tasks | the Tasks pane's Stop for a named background command, then its last output |
 | `get_diagnostics` | shell | `cargo check` / `tsc` parsed to file:line; optional `package` (`-p`); **approval required**; same flush |
 | `run_tests` | shell | `cargo test --workspace --no-fail-fast [-- filter]` parsed to counts plus each failing test's name, location and assertion; raw log tail if nothing parsed; **approval required**; same flush |
 | `ask_user` | user | pause with a question and optional answers |
@@ -664,7 +667,8 @@ carries a list of MCP servers for the agent to connect to, so `mcp.rs` runs
 one inside Kognit and `acp.rs` puts it in that list. Claude Code then has
 `mcp__kognit__run_command` and the rest beside its own tools.
 
-- **Which tools.** `run_command`, `read_log`, `get_diagnostics`,
+- **Which tools.** `run_command`, `read_log`, `start_command`,
+  `read_command_output`, `stop_command`, `get_diagnostics`,
   `run_tests`, `get_selection`, `insert_at_cursor`, `git_commit`,
   `screenshot`, `remember`, `forget`, `recall`: the same `WorkspaceTools`
   the API backend uses, so approvals are the same cards (on the agent's

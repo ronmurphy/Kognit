@@ -54,6 +54,9 @@ pub const SERVER_NAME: &str = "kognit";
 pub const TOOLS: &[&str] = &[
     "run_command",
     "read_log",
+    "start_command",
+    "read_command_output",
+    "stop_command",
     "get_diagnostics",
     "run_tests",
     "get_selection",
@@ -89,7 +92,9 @@ const INSTRUCTIONS: &str = "Tools from Kognit, the editor you are running in. \
 run_command runs in Kognit's terminal panel with a row in its Tasks pane, so the \
 user can watch it, see how long it takes, and stop it; with log_name the full \
 output is saved and read_log can search it later. Prefer it to your own shell for \
-builds, test runs, and anything long-running or worth a log. get_diagnostics and \
+builds, test runs, and anything long-running or worth a log. start_command runs \
+a server or watcher in the background, listed in the Tasks pane; read_command_output \
+shows what it printed since the last read and stop_command ends it. get_diagnostics and \
 run_tests fill Kognit's Problems tab. Commands ask the user on an approval card \
 first. Your own file tools read the disk; unsaved_files shows what the user has \
 changed in Kognit's editor and not saved yet. insert_at_cursor puts text at the \
@@ -336,7 +341,13 @@ struct Shared {
 
 /// The tools that show an approval card before they act. With the user away
 /// they are refused at once (see `AWAY`), rather than left waiting.
-const NEED_APPROVAL: [&str; 4] = ["run_command", "get_diagnostics", "run_tests", "git_commit"];
+const NEED_APPROVAL: [&str; 5] = [
+    "run_command",
+    "start_command",
+    "get_diagnostics",
+    "run_tests",
+    "git_commit",
+];
 
 /// What those tools answer while the user is away.
 const AWAY: &str = "Not run: the user is away from the computer, working from their \

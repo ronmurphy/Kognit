@@ -133,6 +133,14 @@ disk first so the command sees them, and they stay reviewable):
   unasked (ask what they would like instead).
 - `read_log(name?, filter?, last?, context?)`: tail or regex-search a saved
   log; no name lists the logs. No approval.
+- `start_command(command, name, timeout_secs?, wait_secs?, log_level?)`:
+  for what does not end by itself (a dev server, a watcher) or a long
+  build to check on later. Approval card; it then runs on in the
+  background, listed in the Tasks pane, and the call returns after a few
+  seconds with its first output. Its whole output is log `name`.
+  `read_command_output(name?, from_line?)` gives its state and what it
+  printed since your last read (no name lists them); `stop_command(name)`
+  ends it. Stop what you started when you are done with it.
 - `get_diagnostics(package?)`: the project's own checker when `kognit.toml`
   names one (`[check] command = "..."`), else `cargo check` or `tsc`;
   output parsed to `file:line:col: level: message` (cargo, tsc, the
@@ -245,6 +253,10 @@ is the client. What it does around you:
     watch and stop; with `log_name` the whole output is kept, timestamped,
     for `read_log` to search. Use it for builds, test runs and anything
     long. It asks the user on an approval card first.
+  - `start_command(command, name)`: the same for what keeps running (a dev
+    server, a watcher): it returns after a few seconds and goes on in the
+    background, in the Tasks pane. `read_command_output(name)` shows what
+    it printed since the last read; `stop_command(name)` ends it.
   - `get_diagnostics`: the project's checker (`kognit.toml`'s `[check]
     command`, else `cargo check` or `tsc`), with the results in Kognit's
     Problems tab. `run_tests`: Cargo tests, summarised, failures with

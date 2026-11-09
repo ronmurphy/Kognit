@@ -3138,7 +3138,11 @@ impl ChatPanel {
                             if let Some((out, _)) = result {
                                 let max = if matches!(
                                     name.as_str(),
-                                    "run_command" | "get_diagnostics" | "run_tests"
+                                    "run_command"
+                                        | "get_diagnostics"
+                                        | "run_tests"
+                                        | "start_command"
+                                        | "read_command_output"
                                 ) {
                                     8000
                                 } else {
@@ -3595,6 +3599,14 @@ fn summarize_tool_input(name: &str, input: &serde_json::Value) -> String {
             truncate(c, 60)
         }
         "run_tests" => input["filter"].as_str().unwrap_or("").to_owned(),
+        "start_command" => format!(
+            "{}: {}",
+            input["name"].as_str().unwrap_or(""),
+            truncate(input["command"].as_str().unwrap_or(""), 50)
+        ),
+        "read_command_output" | "stop_command" => {
+            input["name"].as_str().unwrap_or("(list)").to_owned()
+        }
         "ask_user" => truncate(input["question"].as_str().unwrap_or(""), 60),
         "remember" => truncate(input["note"].as_str().unwrap_or(""), 60),
         "rename_file" => format!(
@@ -3832,6 +3844,9 @@ mod tests {
             "insert_at_cursor",
             "run_command",
             "read_log",
+            "start_command",
+            "read_command_output",
+            "stop_command",
             "get_diagnostics",
             "run_tests",
             "git_status",
