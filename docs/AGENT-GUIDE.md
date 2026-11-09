@@ -215,6 +215,19 @@ is the client. What it does around you:
     command`, else `cargo check` or `tsc`), with the results in Kognit's
     Problems tab. `run_tests`: Cargo tests, summarised, failures with
     file:line.
+  - `unsaved_files`: what the user has typed in Kognit's editor and not
+    saved, as a diff against the disk for each open file, and an untitled
+    document's whole text. Your own file tools read the disk and miss
+    these; call it when the user points at text you cannot find, or
+    before editing a file they have open.
+  - `insert_at_cursor(text)`: puts text at the user's cursor in the
+    document that was in the editor when your turn started (saved or
+    untitled). It is a proposal: the user reviews it when your turn ends.
+    Several inserts in one turn follow each other. Do not also edit that
+    file with your own tools in the same turn, or the insert is dropped.
+  - `git_commit(message, paths)`: an approval card with the message and
+    the files, then a commit of only those paths; it refuses ignored and
+    secret-looking files. Commit only when the user asks.
   - `read_log`, `get_selection` (what the user has highlighted),
     `screenshot` (the Kognit window as it is now), and `remember`,
     `forget`, `recall` for `.kognit/memory.md`.

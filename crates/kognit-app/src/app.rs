@@ -110,6 +110,10 @@ pub struct KognitApp {
     output_log_tx: tokio::sync::mpsc::UnboundedSender<String>,
     output_log_rx: tokio::sync::mpsc::UnboundedReceiver<String>,
     problems_tx: tokio::sync::mpsc::UnboundedSender<(String, Vec<crate::shell::Diagnostic>)>,
+    /// Edits an ACP agent proposes through Kognit's tools (MCP's
+    /// `insert_at_cursor`), held for the review at the end of its turn.
+    agent_edits_tx: tokio::sync::mpsc::UnboundedSender<FileChange>,
+    agent_edits_rx: tokio::sync::mpsc::UnboundedReceiver<FileChange>,
     problems_rx: tokio::sync::mpsc::UnboundedReceiver<(String, Vec<crate::shell::Diagnostic>)>,
     bottom: crate::bottom::BottomPanel,
     /// Further changed documents waiting their turn.
@@ -135,6 +139,7 @@ impl KognitApp {
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
         let (output_log_tx, output_log_rx) = tokio::sync::mpsc::unbounded_channel();
         let (problems_tx, problems_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (agent_edits_tx, agent_edits_rx) = tokio::sync::mpsc::unbounded_channel();
         let layout = crate::layout::load(&settings.layout_json, crate::layout::Preset::CodeFirst);
 
         let mut app = Self {
@@ -179,6 +184,8 @@ impl KognitApp {
             output_log_tx,
             output_log_rx,
             problems_tx,
+            agent_edits_tx,
+            agent_edits_rx,
             problems_rx,
             bottom: crate::bottom::BottomPanel::default(),
             review_queue: VecDeque::new(),
@@ -440,6 +447,7 @@ impl KognitApp {
             output_log: Some(self.output_log_tx.clone()),
             tasks: Some(self.tasks.clone()),
             problems: Some(self.problems_tx.clone()),
+            agent_edits: Some(self.agent_edits_tx.clone()),
             inspection: self.inspection_active,
         }
     }
@@ -1912,7 +1920,13 @@ impl KognitApp {
             }
             // A write that *did* come through Kognit already has a change
             // entry; just make sure its "after" is the final disk text.
-            match self.acp_changes.iter_mut().find(|c| c.path == key) {
+            // (Only an applied one: a proposal from `insert_at_cursor` for
+            // the same file is the editor's text, not the disk's.)
+            match self
+                .acp_changes
+                .iter_mut()
+                .find(|c| c.path == key && c.applied)
+            {
                 Some(c) => c.after = after,
                 None => self.acp_changes.push(FileChange {
                     path: key,
@@ -2243,7 +2257,11 @@ impl KognitApp {
         }
         // Several writes to one file in a turn: keep the first `before`.
         let key = Some(resolved.clone());
-        match self.acp_changes.iter_mut().find(|c| c.path == key) {
+        match self
+            .acp_changes
+            .iter_mut()
+            .find(|c| c.path == key && c.applied)
+        {
             Some(c) => c.after = content,
             None => self.acp_changes.push(FileChange {
                 path: key,
@@ -2846,6 +2864,20 @@ impl eframe::App for KognitApp {
                 .files
                 .root()
                 .and_then(|r| crate::gitwatch::take(std::path::Path::new(r)));
+        }
+        // Proposed edits from Kognit's tools arrive before the turn's end
+        // (the agent waits for each tool's answer), so they join this
+        // turn's review. A second one for the same document carries the
+        // first in it, so it replaces the first's "after".
+        while let Ok(change) = self.agent_edits_rx.try_recv() {
+            match self
+                .acp_changes
+                .iter_mut()
+                .find(|c| c.path == change.path && !c.applied)
+            {
+                Some(c) => c.after = change.after,
+                None => self.acp_changes.push(change),
+            }
         }
         if actions.acp_turn_done {
             self.collect_native_edits();

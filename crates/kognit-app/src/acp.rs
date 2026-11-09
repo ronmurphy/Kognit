@@ -1266,6 +1266,8 @@ mod tests {
             tasks: None,
             problems: None,
             egui: egui::Context::default(),
+            open_buffers: Vec::new(),
+            edits: None,
         });
         let script =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/fake-acp-agent.py");

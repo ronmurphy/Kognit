@@ -146,7 +146,8 @@ the same rules:
   secret-looking files refused.
 - ~~**Expose Kognit's tools to ACP agents**~~ done (`mcp.rs`): Kognit
   serves `run_command`, `read_log`, `get_diagnostics`, `run_tests`,
-  `get_selection`, `screenshot`, `remember`, `forget` and `recall` as an
+  `get_selection`, `unsaved_files`, `insert_at_cursor`, `git_commit`,
+  `screenshot`, `remember`, `forget` and `recall` as an
   MCP server on localhost (token-protected) and hands it to every ACP
   agent in `session/new`, so Claude Code, Gemini and the rest get the same
   help as the API backend with no setup. First wish of the OFR agent's
@@ -160,6 +161,13 @@ the same rules:
     server.
   - Show a `screenshot` call's picture under the agent's reply, as the API
     backend does.
+  - An `insert_at_cursor` proposal and the agent's own edit of the same
+    file in one turn: today the proposal is dropped (with a note). Rebase
+    the insert onto the edited text, or apply it straight away.
+  - Answer ACP's `fs/read_text_file` from any open tab's unsaved text,
+    as it already is for the document on screen (`acp_read`). Only helps
+    agents that read through ACP; Claude Code reads the disk itself,
+    hence `unsaved_files`.
 
 ### Talking to the user and remembering
 

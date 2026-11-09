@@ -307,9 +307,13 @@ inside Kognit (localhost only, with a secret token only that agent gets).
 Claude Code sees them as `mcp__kognit__run_command` and so on:
 `run_command` runs in Kognit's terminal with a row in the Tasks pane you can
 watch and stop, and an optional log for `read_log`; `get_diagnostics` and
-`run_tests` fill the Problems tab; `get_selection`, `screenshot` and the
-memory tools (`remember`, `forget`, `recall`) work as they do for the
-built-in assistant. Commands still ask you first on the usual card. Nothing
+`run_tests` fill the Problems tab; `unsaved_files` shows the agent what
+you have typed in the editor and not saved yet (its own file tools only
+see the disk); `insert_at_cursor` puts text at your cursor as a proposal
+you review when the turn ends; `git_commit` commits only the files it
+names, after a card, and refuses secrets; `get_selection`, `screenshot`
+and the memory tools (`remember`, `forget`, `recall`) work as they do for
+the built-in assistant. Commands still ask you first on the usual card. Nothing
 to set up: an agent that can connect to MCP servers over HTTP gets them.
 The **MCP** pane (View ▸ MCP, a tab in the bottom panel) shows what is
 going on: whether the server is running, which agent connected, and every

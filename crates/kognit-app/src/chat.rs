@@ -179,6 +179,9 @@ pub struct AgentContext {
     pub tasks: Option<crate::tasks::Tasks>,
     /// Where tools send diagnostics (the Problems tab).
     pub problems: Option<mpsc::UnboundedSender<(String, Vec<crate::shell::Diagnostic>)>>,
+    /// Where an ACP agent's `insert_at_cursor` (over MCP) sends its edit,
+    /// for the review at the end of the turn.
+    pub agent_edits: Option<mpsc::UnboundedSender<FileChange>>,
 }
 
 // This `From` impl is what lets `run_agent` send straight into our channel.
@@ -969,6 +972,8 @@ impl ChatPanel {
             tasks: agent.tasks.clone(),
             problems: agent.problems.clone(),
             egui: ctx.clone(),
+            open_buffers: agent.open_buffers.clone(),
+            edits: agent.agent_edits.clone(),
         });
     }
 

@@ -9,7 +9,34 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-08
 
-### Kognit's tools for ACP agents over MCP, with an MCP pane - commit: pending
+### unsaved_files, insert_at_cursor and git_commit for ACP agents - commit: pending
+- After the MCP tools landed, the gaps against the API backend: Claude
+  Code could not see unsaved editor text, add text at the cursor, or
+  make Kognit's careful commit. Kognit's MCP server now serves all three.
+- `unsaved_files` (new, MCP only): each open file whose editor text
+  differs from the disk, as a unified diff against the disk (from the
+  review pane's own hunks), and an untitled document whole. Claude
+  Code's file tools read the disk and missed these. Capped at 40,000
+  characters.
+- `insert_at_cursor`: the change goes over a channel to the app and
+  joins the turn's review as a proposal (Accept or Reject), as the
+  built-in assistant's edits do. Inserts in one turn follow each other.
+  The code that records the agent's own edits now matches only changes
+  it made on disk, so a proposal for the same file is not mistaken for
+  one.
+- `git_commit`: the API backend's tool: a card with the message and
+  files, only the named paths, ignored and secret-looking files refused.
+- The server's instructions to the agent, the agent guide, README,
+  ARCHITECTURE and ROADMAP name the new tools.
+- Tested: unit tests for `unsaved_files` (an untitled draft, an edited
+  file as a diff, a clean file left out) and for two inserts, the second
+  after the first, both sent on for review; in a test copy with the fake agent, all three
+  through the MCP pane: the draft shown, the insert reviewed and
+  accepted, the commit approved on its card with `.gitignore` left out.
+- Files: `crates/kognit-app/src/mcp.rs`, `chat.rs`, `app.rs`, `acp.rs`
+  (test), docs.
+
+### Kognit's tools for ACP agents over MCP, with an MCP pane - commit: 221ddbd
 - The plan from the start of the evening: Claude Code (or any ACP agent)
   gets Kognit's own tools. Kognit runs a small MCP server (`mcp.rs`) and
   lists it in `session/new` / `session/load`; Claude Code then has

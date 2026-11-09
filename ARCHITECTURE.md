@@ -511,13 +511,40 @@ one inside Kognit and `acp.rs` puts it in that list. Claude Code then has
 `mcp__kognit__run_command` and the rest beside its own tools.
 
 - **Which tools.** `run_command`, `read_log`, `get_diagnostics`,
-  `run_tests`, `get_selection`, `screenshot`, `remember`, `forget`,
-  `recall`: the same `WorkspaceTools` the API backend uses, so approvals
-  are the same cards (on the agent's interact channel), commands land in
-  the same Tasks pane and terminal, diagnostics in the same Problems tab.
-  Editing, reading and searching files are left out (the agent has its own,
-  and Kognit reviews the result), as are git and rename/delete (better seen
-  as commands in the agent's shell). `tools/call` refuses any other name.
+  `run_tests`, `get_selection`, `insert_at_cursor`, `git_commit`,
+  `screenshot`, `remember`, `forget`, `recall`: the same `WorkspaceTools`
+  the API backend uses, so approvals are the same cards (on the agent's
+  interact channel), commands land in the same Tasks pane and terminal,
+  diagnostics in the same Problems tab. Plus one of the server's own,
+  `unsaved_files`. Editing, reading and searching files are left out (the
+  agent has its own, and Kognit reviews the result), as are the read-only
+  git tools and rename/delete (the agent's shell does those as well).
+  `git_commit` is in because it does more than `git commit`: a card with
+  the message and files, only the named paths, ignored and secret-looking
+  files refused. `tools/call` refuses any other name.
+- **`unsaved_files`.** The agent's file tools read the disk, so they miss
+  what the user typed and did not save. The `ToolContext` carries the
+  editor's text (taken when the turn starts; the editor takes no typing
+  while the agent works) and every other open tab's buffer. Each file
+  whose text differs from the disk comes back as a unified diff, built
+  from the same `DiffReview` hunks the review pane shows; an untitled
+  document comes back whole. Capped at 40,000 characters.
+- **`insert_at_cursor` is a proposal.** For the API backend an edit waits
+  in `WorkspaceTools`' snapshot until the turn ends. The MCP server makes
+  a fresh `WorkspaceTools` per call, so the change is taken out of it and
+  sent on `ToolContext::edits`, a channel to the app (`agent_edits`). The
+  app drains it each frame into `acp_changes` as a `FileChange` with
+  `applied: false`, and the end-of-turn review shows it as the built-in
+  assistant's proposals are shown (Accept or Reject). A second insert into
+  the same document replaces the first entry's `after`, since its text
+  already contains the first insert. The server also moves the stored
+  context's text and cursor on, so the inserts follow each other.
+  `acp_changes` now mixes changes the agent made on disk (`applied: true`)
+  with proposals, so the code that records the agent's own edits matches
+  applied entries only. If the agent also edits that file on disk in the
+  same turn, the proposal's `before` no longer matches the editor; the
+  review then drops the proposal with a note in the chat rather than
+  overwrite anything. The guide asks the agent not to mix the two.
 - **Per call, a fresh `WorkspaceTools`.** The chat panel stores a
   `ToolContext` (workspace, caret, the channels to the panes) in the server
   at the start of each ACP turn; each call clones it and builds a

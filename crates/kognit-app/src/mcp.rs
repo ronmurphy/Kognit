@@ -39,27 +39,39 @@ use kognit_ai::{InteractSender, ToolExecutor, ToolOutcome};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
-use crate::doc_tools::{CaretInfo, DocKey, WorkspaceTools};
+use crate::doc_tools::{CaretInfo, DocKey, FileChange, WorkspaceTools};
 
 /// The server's name as agents see it: Claude Code calls the tools
 /// `mcp__kognit__run_command` and so on.
 pub const SERVER_NAME: &str = "kognit";
 
-/// The tools offered. The rest of `WorkspaceTools` is left out: an ACP agent
-/// edits, reads and searches files with its own tools (Kognit reviews the
-/// result), and git and file renames are better done in its own shell,
-/// where the user sees them as commands.
+/// The tools offered. Most of the rest of `WorkspaceTools` is left out: an
+/// ACP agent edits, reads and searches files with its own tools (Kognit
+/// reviews the result), and renames are as well done in its own shell.
+/// `unsaved_files` is this server's own (see `unsaved_files`); the others
+/// are `WorkspaceTools`'.
 pub const TOOLS: &[&str] = &[
     "run_command",
     "read_log",
     "get_diagnostics",
     "run_tests",
     "get_selection",
+    "unsaved_files",
+    "insert_at_cursor",
+    "git_commit",
     "screenshot",
     "remember",
     "forget",
     "recall",
 ];
+
+/// The tool that shows the user's unsaved edits, which an agent's own file
+/// tools cannot see (they read the disk).
+const UNSAVED_FILES: &str = "unsaved_files";
+
+/// The most text `unsaved_files` returns, so a huge unsaved buffer does
+/// not flood the agent's context.
+const MAX_UNSAVED_CHARS: usize = 40_000;
 
 /// What the agent is told about the server when it connects (MCP's
 /// `instructions`; Claude Code adds them to its system prompt). The tool
@@ -71,8 +83,13 @@ user can watch it, see how long it takes, and stop it; with log_name the full \
 output is saved and read_log can search it later. Prefer it to your own shell for \
 builds, test runs, and anything long-running or worth a log. get_diagnostics and \
 run_tests fill Kognit's Problems tab. Commands ask the user on an approval card \
-first. Where these descriptions mention edit_document, write_document or pending \
-edits, that is about Kognit's built-in assistant: your edits are already on disk.";
+first. Your own file tools read the disk; unsaved_files shows what the user has \
+changed in Kognit's editor and not saved yet. insert_at_cursor puts text at the \
+user's cursor in the editor (any document, saved or not); the user reviews it \
+when your turn ends. git_commit commits only the files named, and refuses \
+ignored and secret-looking files. Where these descriptions mention \
+edit_document, write_document, open_file or pending edits, that is about \
+Kognit's built-in assistant: your edits are already on disk.";
 
 /// MCP versions this server can speak. Its answers are the same in each,
 /// so it agrees to whichever the agent asks for if it is listed here.
@@ -259,6 +276,11 @@ pub struct ToolContext {
     pub tasks: Option<crate::tasks::Tasks>,
     pub problems: Option<mpsc::UnboundedSender<(String, Vec<crate::shell::Diagnostic>)>>,
     pub egui: egui::Context,
+    /// `(path, text)` of the editor's other tabs, for `unsaved_files`.
+    pub open_buffers: Vec<(PathBuf, String)>,
+    /// Where `insert_at_cursor`'s change goes: the app holds it for the
+    /// review at the end of the turn, like the API backend's edits.
+    pub edits: Option<mpsc::UnboundedSender<FileChange>>,
 }
 
 impl ToolContext {
@@ -373,7 +395,17 @@ fn new_token() -> std::io::Result<String> {
 /// `tools/list`'s answer: Kognit's tool specs, in MCP's field names.
 fn tool_list() -> Value {
     // The specs do not depend on the workspace, so an empty one will do.
-    let specs = WorkspaceTools::new(None, None, "", CaretInfo::default()).specs();
+    let mut specs = WorkspaceTools::new(None, None, "", CaretInfo::default()).specs();
+    specs.push(kognit_ai::ToolSpec::new(
+        UNSAVED_FILES,
+        "Show what the user has changed in Kognit's editor and not saved yet: \
+         each open file whose text differs from the disk, as a unified diff \
+         against the file on disk, and an untitled document's whole text. \
+         Your own file tools read the disk and do not see these edits; call \
+         this before editing a file the user may be working on, or when they \
+         refer to text you cannot find.",
+        json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+    ));
     let tools: Vec<Value> = TOOLS
         .iter()
         .filter_map(|name| specs.iter().find(|s| s.name == *name))
@@ -627,10 +659,118 @@ async fn call_tool(shared: &Shared, name: &str, args: &Value) -> Value {
     let id = shared.activity.call_started(name, args);
     // Wake the GUI so the MCP pane shows the call now, and again when it ends.
     context.egui.request_repaint();
-    let outcome = context.tools().execute(name, args).await;
+    let outcome = match name {
+        UNSAVED_FILES => unsaved_files(&context),
+        "insert_at_cursor" => insert_at_cursor(shared, &context, args).await,
+        _ => context.tools().execute(name, args).await,
+    };
     shared.activity.call_finished(id, &outcome);
     context.egui.request_repaint();
     tool_result(outcome)
+}
+
+/// `insert_at_cursor`: `WorkspaceTools` makes the edit in its snapshot of
+/// the editor's document; the change is then sent to the app, which shows
+/// it for review when the turn ends (as the API backend's edits are). The
+/// stored context is moved on too, so a second insert in the same turn
+/// lands after the first and the review shows both.
+async fn insert_at_cursor(shared: &Shared, context: &ToolContext, args: &Value) -> ToolOutcome {
+    let Some(edits) = &context.edits else {
+        return ToolOutcome::Err("Kognit cannot take edits for review right now.".into());
+    };
+    let mut tools = context.tools();
+    let outcome = tools.execute("insert_at_cursor", args).await;
+    if !matches!(outcome, ToolOutcome::Ok(_)) {
+        return outcome;
+    }
+    let inserted = args["text"].as_str().unwrap_or("").chars().count();
+    for change in tools.into_outcome().changes {
+        if change.path == context.doc_path {
+            let mut slot = shared.context.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(c) = slot.as_mut() {
+                c.doc_text = change.after.clone();
+                c.caret.cursor += inserted;
+            }
+        }
+        if edits.send(change).is_err() {
+            return ToolOutcome::Err("Kognit closed before the edit could be kept.".into());
+        }
+    }
+    match outcome {
+        ToolOutcome::Ok(text) => ToolOutcome::Ok(format!(
+            "{text} The user reviews it in the editor when your turn ends."
+        )),
+        other => other,
+    }
+}
+
+/// `unsaved_files`: every document in the editor whose text is not what
+/// is on disk. The editor's text is the one taken at the start of the turn;
+/// the editor takes no typing while the agent works, so it is still current.
+fn unsaved_files(context: &ToolContext) -> ToolOutcome {
+    let show = |path: &std::path::Path| match &context.root {
+        Some(root) => crate::workspace::display_rel(root, path),
+        None => path.display().to_string(),
+    };
+    let documents = std::iter::once((context.doc_path.clone(), &context.doc_text)).chain(
+        context
+            .open_buffers
+            .iter()
+            .map(|(path, text)| (Some(path.clone()), text)),
+    );
+    let mut parts = Vec::new();
+    for (path, text) in documents {
+        match path {
+            None if !text.trim().is_empty() => parts.push(format!(
+                "## untitled (never saved), the document in the editor\n\n{text}"
+            )),
+            None => {}
+            Some(path) => {
+                // A file that is not on disk yet reads as empty.
+                let disk = std::fs::read_to_string(&path).unwrap_or_default();
+                if &disk != text {
+                    parts.push(format!(
+                        "## {} (unsaved changes)\n\n{}",
+                        show(&path),
+                        unified_diff(&disk, text)
+                    ));
+                }
+            }
+        }
+    }
+    if parts.is_empty() {
+        return ToolOutcome::Ok(
+            "No unsaved changes: every document open in Kognit's editor matches the disk.".into(),
+        );
+    }
+    ToolOutcome::Ok(cut(&parts.join("\n\n"), MAX_UNSAVED_CHARS))
+}
+
+/// `before` to `after` as a unified diff (`@@ -a,b +c,d @@`, then lines
+/// marked ` `, `-` or `+`), from the same hunks the review pane shows.
+fn unified_diff(before: &str, after: &str) -> String {
+    let review = kognit_core::DiffReview::new(before, after);
+    let mut out = String::new();
+    for hunk in &review.hunks {
+        out.push_str(&format!(
+            "@@ -{},{} +{},{} @@\n",
+            hunk.old_range.start + 1,
+            hunk.old_range.len(),
+            hunk.new_range.start + 1,
+            hunk.new_range.len()
+        ));
+        for line in &hunk.lines {
+            let mark = match line.kind {
+                kognit_core::LineKind::Context => ' ',
+                kognit_core::LineKind::Removed => '-',
+                kognit_core::LineKind::Added => '+',
+            };
+            out.push(mark);
+            out.push_str(&line.text);
+            out.push('\n');
+        }
+    }
+    out
 }
 
 /// A tool's outcome as MCP content. A failed tool is still a successful
@@ -693,6 +833,8 @@ mod tests {
                     tasks: None,
                     problems: None,
                     egui: egui::Context::default(),
+                    open_buffers: Vec::new(),
+                    edits: None,
                 },
             );
         }
@@ -894,6 +1036,111 @@ mod tests {
         shared.activity.with(|log| assert!(log.calls.is_empty()));
         assert_eq!(cut("abcdef", 3), "abc\n… (3 more characters)");
         assert_eq!(cut("abc", 3), "abc");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A context like the chat panel's, with an editor document, other
+    /// tabs and an edits channel, and nobody to approve anything.
+    fn editor_context(
+        root: PathBuf,
+        doc_path: DocKey,
+        doc_text: &str,
+        cursor: usize,
+        open_buffers: Vec<(PathBuf, String)>,
+    ) -> (Shared, mpsc::UnboundedReceiver<FileChange>) {
+        let shared = shared_with(None);
+        let (interact, _) = kognit_ai::interact::channel();
+        let (edits, received) = mpsc::unbounded_channel();
+        set_context(
+            &shared,
+            ToolContext {
+                root: Some(root),
+                doc_path,
+                doc_text: doc_text.into(),
+                caret: CaretInfo {
+                    cursor,
+                    cursor_line: 1,
+                    selection: None,
+                },
+                interact,
+                output_log: None,
+                tasks: None,
+                problems: None,
+                egui: egui::Context::default(),
+                open_buffers,
+                edits: Some(edits),
+            },
+        );
+        (shared, received)
+    }
+
+    #[tokio::test]
+    async fn unsaved_files_shows_what_the_disk_does_not_have() {
+        let root = std::env::temp_dir().join(format!("kognit-mcp-unsaved-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(root.join("b.txt"), "same\n").unwrap();
+        let (shared, _) = editor_context(
+            root.clone(),
+            None,
+            "a draft\n",
+            0,
+            vec![
+                (root.join("a.txt"), "one\nTWO\n".into()),
+                (root.join("b.txt"), "same\n".into()),
+            ],
+        );
+        let call = answer(
+            &shared,
+            &request("tools/call", json!({ "name": "unsaved_files" })),
+        )
+        .await;
+        let text = call["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("## untitled"), "{text}");
+        assert!(text.contains("a draft"), "{text}");
+        assert!(text.contains("## a.txt (unsaved changes)"), "{text}");
+        assert!(text.contains("-two\n+TWO"), "{text}");
+        assert!(!text.contains("b.txt"), "a saved tab is not listed: {text}");
+
+        // Nothing unsaved: says so.
+        let (shared, _) =
+            editor_context(root.clone(), Some(root.join("b.txt")), "same\n", 0, vec![]);
+        let call = answer(
+            &shared,
+            &request("tools/call", json!({ "name": "unsaved_files" })),
+        )
+        .await;
+        let text = call["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.starts_with("No unsaved changes"), "{text}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn inserts_go_to_the_review_and_follow_each_other() {
+        let root = std::env::temp_dir().join(format!("kognit-mcp-insert-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let (shared, mut received) = editor_context(root.clone(), None, "hello\n", 5, vec![]);
+        for _ in 0..2 {
+            let call = answer(
+                &shared,
+                &request(
+                    "tools/call",
+                    json!({ "name": "insert_at_cursor", "arguments": { "text": "!" } }),
+                ),
+            )
+            .await;
+            assert_eq!(call["result"]["isError"], false, "{call}");
+        }
+        let first = received.try_recv().unwrap();
+        let second = received.try_recv().unwrap();
+        // Proposals, as the API backend's are: reviewed before they apply.
+        assert!(!first.applied && first.path.is_none());
+        assert_eq!(
+            (first.before.as_str(), first.after.as_str()),
+            ("hello\n", "hello!\n")
+        );
+        // The second starts where the first left the text and the cursor.
+        assert_eq!(second.after, "hello!!\n");
         let _ = std::fs::remove_dir_all(&root);
     }
 
