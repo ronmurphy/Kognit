@@ -211,11 +211,17 @@ the same rules:
     served by Kognit itself, reachable from the phone. That is a much
     bigger and riskier piece (a port open to the network, its own
     sign-in).
+- **`kognit --headless`** (Brad's idea, from Godot): run Kognit with no
+  window, drawing into an off-screen buffer, with the inspector open, for
+  tests and for agents driving Kognit on a machine with no desktop.
+  `egui_kittest` can run an eframe app that way and render pictures with
+  wgpu. A gamescope copy covers testing for now. It would not help the
+  locked-screen pause: that is the real window, which still draws nothing.
 - **Usage monitor.** Started 2026-11-09: the status bar's context meter
   and close plan limits, from Claude Code's `usage_update`. Next:
-  - A Usage pane: tokens per day and per 5-hour block, read from Claude
-    Code's transcripts in `~/.claude/projects` (each assistant line has
-    its `usage`), the way `ccusage` does; read in the background.
+  - ~~A Usage pane~~ done 2026-11-09: the last 5 hours, 7 days and each
+    day, from Claude Code's transcripts. Next: a cost estimate (needs a
+    price table per model), and a bar per day.
   - The API backend's meter: its context is the last call's input tokens
     (cache reads included) against the model's window.
   - Plan limits arrive only when they change; a fresh session shows none

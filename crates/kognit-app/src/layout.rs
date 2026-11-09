@@ -35,10 +35,11 @@ pub enum Pane {
     Memory,
     Todo,
     Mcp,
+    Usage,
 }
 
 impl Pane {
-    pub const ALL: [Pane; 11] = [
+    pub const ALL: [Pane; 12] = [
         Pane::Files,
         Pane::Editor,
         Pane::Chat,
@@ -50,12 +51,13 @@ impl Pane {
         Pane::Memory,
         Pane::Todo,
         Pane::Mcp,
+        Pane::Usage,
     ];
 
     /// The panes that started life as tabs of the bottom panel. They share
     /// one visibility switch (View ▸ Panel, Ctrl+`) and new ones join the
     /// group of an older saved layout.
-    pub const BOTTOM: [Pane; 8] = [
+    pub const BOTTOM: [Pane; 9] = [
         Pane::Terminal,
         Pane::Tasks,
         Pane::Changes,
@@ -64,6 +66,7 @@ impl Pane {
         Pane::Memory,
         Pane::Todo,
         Pane::Mcp,
+        Pane::Usage,
     ];
 
     pub fn title(self) -> &'static str {
@@ -79,6 +82,7 @@ impl Pane {
             Pane::Memory => "Memory",
             Pane::Todo => "To do",
             Pane::Mcp => "MCP",
+            Pane::Usage => "Usage",
         }
     }
 }

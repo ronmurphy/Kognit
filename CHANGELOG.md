@@ -9,7 +9,25 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### Saved layouts in View ▸ Layout - commit: pending
+### Usage pane - commit: pending
+- Brad asked for a Claude usage monitor today. A new bottom-panel tab,
+  **Usage**: this session's context, cost and plan limits (from the
+  meter), then Claude Code's tokens on this computer for the last 5 hours,
+  the last 7 days, and each of the last 7 days: replies, input, output,
+  cache writes and cache reads.
+- Read from Claude Code's own transcripts (`~/.claude/projects`, every
+  folder) on a thread, incrementally by file offset; each reply counted
+  once by its message id, with its last part's counts. 2.1 GB read in
+  about two seconds; again every two minutes while the pane shows.
+- Roadmap: `kognit --headless` (Brad's Godot idea), what it would and
+  would not help.
+- Tested: a unit test for counting once, appending, and a half-written
+  line; live in the gamescope copy over Brad's real transcripts, with
+  today's figures matching an independent Python count.
+- Files: `usage_pane.rs` (new), `layout.rs`, `app.rs`, `palette.rs`,
+  `main.rs`, docs.
+
+### Saved layouts in View ▸ Layout - commit: e4751a9
 - From Brad's to-do list. View ▸ Layout has a name box and **Save
   layout**: the current arrangement is kept under that name in the
   settings (`saved_layouts`, the same `egui_tiles` JSON as the current

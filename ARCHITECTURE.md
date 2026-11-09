@@ -787,6 +787,18 @@ apply (`CommandPalette::set_hidden`). Turning it on with no agent running
 just starts one, which sends the command itself; at launch with nothing to
 reopen, the app does that too when the setting is on.
 
+**The Usage pane** (`usage_pane.rs`). Claude Code's transcripts
+(`~/.claude/projects/<folder>/<session>.jsonl`) have a line per reply
+part with `message.usage`. The pane's `Scanner` reads them on a thread,
+each file only from the offset where the last read ended (a half-written
+last line waits for the next read), checks for `"assistant"` and
+`"usage"` before parsing a line (most lines are tool results and
+pictures), and counts each `message.id` once with its last part's counts
+(the earlier part is taken back out of its hour). Totals are kept by the
+hour, so any window (5 hours, a local day) is a range over a `BTreeMap`.
+The first read of 2.1 GB took about two seconds; the pane reads again
+every two minutes while shown. It agreed with an independent count.
+
 **Keeping the computer awake** (`keep_awake.rs`). logind holds off sleep
 for as long as a program keeps a lock open. Kognit runs `systemd-inhibit
 --what=sleep --mode=block cat` with `cat` reading a pipe Kognit holds:

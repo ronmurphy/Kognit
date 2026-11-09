@@ -83,6 +83,7 @@ pub struct KognitApp {
     todo: crate::todo::TodoPane,
     /// The MCP pane: what the agent does with Kognit's tools.
     mcp_pane: crate::mcp_pane::McpPane,
+    usage_pane: crate::usage_pane::UsagePane,
     /// "Connect an assistant": pick the Claude API or an ACP agent.
     connect: crate::connect::ConnectDialog,
     /// The next review is shown even with auto-apply on: the user asked
@@ -179,6 +180,7 @@ impl KognitApp {
             memory: crate::memory::MemoryPane::default(),
             todo: crate::todo::TodoPane::default(),
             mcp_pane: crate::mcp_pane::McpPane::default(),
+            usage_pane: crate::usage_pane::UsagePane::default(),
             connect: crate::connect::ConnectDialog::default(),
             force_review: false,
             check_running: false,
@@ -1214,7 +1216,7 @@ impl KognitApp {
                 if ui
                     .add(
                         egui::Button::new(format!(
-                            "{} Panel (Terminal, Tasks, Changes, Problems, Logs, Memory, To do, MCP)",
+                            "{} Panel (Terminal, Tasks, Changes, Problems, Logs, Memory, To do, MCP, Usage)",
                             tick(self.settings.terminal_open)
                         ))
                         .shortcut_text("Ctrl+`"),
@@ -1239,6 +1241,11 @@ impl KognitApp {
                         crate::layout::Pane::Mcp,
                         "Kognit's tools as an ACP agent uses them: who connected, and \
                          each call with its arguments and result.",
+                    ),
+                    (
+                        crate::layout::Pane::Usage,
+                        "Tokens Claude Code has used on this computer, by day, and this \
+                         session's context and plan limits.",
                     ),
                 ] {
                     let showing = self.settings.terminal_open
@@ -1557,6 +1564,7 @@ impl KognitApp {
                         }
                     }
                     Pane::Mcp => self.mcp_pane.ui(ui, p, &self.chat.mcp_activity()),
+                    Pane::Usage => self.usage_pane.ui(ui, p, self.chat.usage()),
                 }
             });
     }

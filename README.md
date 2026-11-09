@@ -212,7 +212,7 @@ cargo run --release -p kognit-app -- /path/to/a/folder
 ```
 
 The window is made of panes (Files, Editor, Chat, Terminal, Tasks,
-Changes, Problems, Logs, Memory, To do, MCP) you can rearrange: drag a pane by its tab, drop it beside
+Changes, Problems, Logs, Memory, To do, MCP, Usage) you can rearrange: drag a pane by its tab, drop it beside
 another pane to split or onto a tab bar to stack. View ▸ Layout has two
 presets, **Code first** (editor in the middle) and **Agent first** (chat
 in the middle), and Reset. The arrangement is remembered. To keep one of
@@ -231,7 +231,11 @@ context window is ("context 62%", amber from 80%): near the limit Claude
 Code compacts the conversation, summarising older turns. A claude.ai plan
 limit that is close shows beside it ("5-hour limit 91%"). Hover for the
 token counts, the session's cost at API prices, and when each limit
-resets.
+resets. The **Usage** pane (a tab of the bottom panel) has the same for
+this session, and Claude Code's tokens on this computer for the last 5
+hours, the last 7 days and each day: replies, input, output, and the
+prompt cache's writes and reads, counted from its transcripts in
+`~/.claude/projects`.
 
 **Problems** shows the last check's diagnostics, click one to jump to it.
 A project names its own checker in a committed `kognit.toml` at the root

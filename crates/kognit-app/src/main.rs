@@ -37,6 +37,7 @@ mod theme;
 mod timefmt;
 mod todo;
 mod usage;
+mod usage_pane;
 mod window_state;
 mod workspace;
 
