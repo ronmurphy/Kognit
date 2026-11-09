@@ -144,11 +144,22 @@ the same rules:
   for a line range next (regression hunting).
 - ~~`git_commit`~~ done: approval-gated, only the named paths, ignored and
   secret-looking files refused.
-- **Expose Kognit's tools to ACP agents.** Claude Code over ACP has no
-  `get_diagnostics`, `get_selection` or review-aware editing; it had to read
-  our source to find the checker command. The adapter accepts MCP servers in
-  `session/new`, so Kognit could serve its own tools over MCP (HTTP on
-  localhost) and hand the URL to the agent.
+- ~~**Expose Kognit's tools to ACP agents**~~ done (`mcp.rs`): Kognit
+  serves `run_command`, `read_log`, `get_diagnostics`, `run_tests`,
+  `get_selection`, `screenshot`, `remember`, `forget` and `recall` as an
+  MCP server on localhost (token-protected) and hands it to every ACP
+  agent in `session/new`, so Claude Code, Gemini and the rest get the same
+  help as the API backend with no setup. First wish of the OFR agent's
+  build 2, which had to read our source to find the checker command. Next:
+  - A `kognit --mcp-stdio` bridge for agents that only take stdio MCP
+    servers (it would forward to the HTTP server).
+  - Kognit answers the agent's own permission request for its MCP tools
+    itself, since `run_command` asks on Kognit's card anyway; today an
+    agent in an ask-first mode can ask twice for one command.
+  - `todo_add` / `todo_done` and structured memory (below) over the same
+    server.
+  - Show a `screenshot` call's picture under the agent's reply, as the API
+    backend does.
 
 ### Talking to the user and remembering
 
@@ -167,8 +178,8 @@ the same rules:
     without growing every prompt.
   - A `bug` note names what will fix it, and the agent is asked to
     `forget` it once that lands.
-  - ACP agents get the same tools once Kognit serves its tools over MCP
-    (below). Not a block in the reply that Kognit parses and writes: an
+  - ACP agents get the same tools over Kognit's MCP server (done for
+    `remember` / `forget` / `recall`). Not a block in the reply that Kognit parses and writes: an
     agent quoting the syntax, or echoing a file that contains it, would
     write memory nobody asked for, and a tool call shows as a row and can
     fail visibly.
@@ -176,9 +187,9 @@ the same rules:
   `TASKLIST.md` in the workspace root (a Markdown checklist with `##`
   sections), which the user and agents both edit; open items go to each
   new conversation; View ▸ To do. This also covers `write_plan`. Next:
-  `todo_add` / `todo_done` tools for the API backend and, over MCP, for ACP
-  agents (today they edit the file); who added an item; a due date or
-  priority; items that link to a file and line.
+  `todo_add` / `todo_done` tools for the API backend and, over Kognit's MCP
+  server, for ACP agents (today they edit the file); who added an item; a
+  due date or priority; items that link to a file and line.
 - `fetch_url` - read a web page or docs, with a domain allowlist in Settings.
   Or use the API's server-side web search and fetch tools, which need no
   client code.
@@ -231,13 +242,6 @@ the same rules:
     generic `file:line` parsing.
   - A view of which rules and memory files the agent was given.
   - A little more line height in long chat replies with headings.
-- **Kognit's tools for ACP agents, the real route:** ACP's `session/new`
-  accepts a list of MCP servers for the agent to connect to. Kognit can
-  serve its own tools (run a command in Kognit's terminal with a log name
-  and a Tasks row, `get_diagnostics`, `read_log`, `get_selection`,
-  `screenshot`) as a small MCP server and pass it there, so Claude Code,
-  Gemini and the rest get the same help as the API backend, with no
-  per-agent configuration. First wish of the OFR agent's build 2.
 - Changes pane: brief highlight of the target line after a jump.
 - Connect an assistant, next steps: run the registry's binary
   distributions too (download the platform archive, verify its sha256,
@@ -266,7 +270,4 @@ the same rules:
 - Progress note after an interrupted turn: when the API loop hits the turn
   cap or a stream cutoff, tell the model at the start of the next turn how
   far it got (files touched, last tool), so it does not start over.
-- Kognit's own tools for ACP agents: expose `get_diagnostics`, `read_log`,
-  `get_selection` and friends to Claude Code as an MCP server so an ACP
-  session gets the same help as the API backend.
 - Nerd Font file-type icons in the tree.

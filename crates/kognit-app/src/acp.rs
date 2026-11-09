@@ -26,16 +26,17 @@ use std::str::FromStr;
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
     AuthenticateRequest, CancelNotification, ClientCapabilities, ContentBlock,
-    CreateTerminalRequest, CreateTerminalResponse, FileSystemCapabilities, ImageContent,
-    InitializeRequest, KillTerminalRequest, KillTerminalResponse, ListSessionsRequest,
-    LoadSessionRequest, NewSessionRequest, PermissionOptionKind, PromptRequest,
-    ReadTextFileRequest, ReadTextFileResponse, ReleaseTerminalRequest, ReleaseTerminalResponse,
-    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome, SessionConfigId, SessionConfigKind, SessionConfigOption,
-    SessionConfigOptionValue, SessionConfigSelectOptions, SessionId, SessionModeId,
-    SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest,
-    TerminalExitStatus, TerminalOutputRequest, TerminalOutputResponse, TextContent,
-    ToolCallContent, WaitForTerminalExitRequest, WaitForTerminalExitResponse, WriteTextFileRequest,
+    CreateTerminalRequest, CreateTerminalResponse, FileSystemCapabilities, HttpHeader,
+    ImageContent, InitializeRequest, KillTerminalRequest, KillTerminalResponse,
+    ListSessionsRequest, LoadSessionRequest, McpServer, McpServerHttp, NewSessionRequest,
+    PermissionOptionKind, PromptRequest, ReadTextFileRequest, ReadTextFileResponse,
+    ReleaseTerminalRequest, ReleaseTerminalResponse, RequestPermissionOutcome,
+    RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
+    SessionConfigId, SessionConfigKind, SessionConfigOption, SessionConfigOptionValue,
+    SessionConfigSelectOptions, SessionId, SessionModeId, SessionNotification, SessionUpdate,
+    SetSessionConfigOptionRequest, SetSessionModeRequest, TerminalExitStatus,
+    TerminalOutputRequest, TerminalOutputResponse, TextContent, ToolCallContent,
+    WaitForTerminalExitRequest, WaitForTerminalExitResponse, WriteTextFileRequest,
     WriteTextFileResponse,
 };
 use agent_client_protocol::v1::ConnectionTo;
@@ -162,12 +163,13 @@ pub enum AcpEvent {
     Note(String),
     /// A command the agent runs in its own shell (an `execute` tool call),
     /// as seen from its tool-call notifications: `status` is the ACP tool
-    /// status (`pending`, `in_progress`, `completed`, `failed`). Made by
-    /// the chat from `ToolCall`/`ToolUpdate`, for the Tasks pane.
+    /// status (`pending`, `in_progress`, `completed`, `failed`), `None`
+    /// when an update only renames the command. Made by the chat from
+    /// `ToolCall`/`ToolUpdate`, for the Tasks pane.
     AgentCommand {
         id: String,
         title: Option<String>,
-        status: String,
+        status: Option<String>,
     },
     /// The connection ended (agent exited or we closed it).
     Closed,
@@ -406,12 +408,14 @@ pub fn resolve_command(command: &str) -> Result<String, String> {
 /// and shuts the child down.
 /// Spawn the agent. With `resume`, load that stored session instead of
 /// creating a new one; the agent replays its history as notifications and
-/// then continues with full context.
+/// then continues with full context. `tools` is Kognit's MCP server
+/// (`mcp.rs`), offered to the agent in the session's MCP server list.
 pub fn start(
     command: &str,
     cwd: PathBuf,
     events: mpsc::UnboundedSender<AcpEvent>,
     resume: Option<String>,
+    tools: Option<crate::mcp::Endpoint>,
 ) -> AcpHandle {
     let (prompt_tx, prompt_rx) = mpsc::unbounded_channel();
     let (cancel_tx, cancel_rx) = mpsc::unbounded_channel();
@@ -438,7 +442,14 @@ pub fn start(
                 modes: mode_rx,
                 configs: config_rx,
             };
-            if let Err(e) = rt.block_on(run(command_owned, cwd, events.clone(), inbox, resume)) {
+            if let Err(e) = rt.block_on(run(
+                command_owned,
+                cwd,
+                events.clone(),
+                inbox,
+                resume,
+                tools,
+            )) {
                 let _ = events.send(AcpEvent::Error(e.to_string()));
             }
             let _ = events.send(AcpEvent::Closed);
@@ -463,9 +474,10 @@ async fn new_session(
     auth_methods: &[agent_client_protocol::v1::schema::AuthMethod],
     agent_name: &str,
     events: &mpsc::UnboundedSender<AcpEvent>,
+    mcp_servers: Vec<McpServer>,
 ) -> agent_client_protocol::Result<agent_client_protocol::v1::schema::NewSessionResponse> {
     match cx
-        .send_request(NewSessionRequest::new(cwd.clone()))
+        .send_request(NewSessionRequest::new(cwd.clone()).mcp_servers(mcp_servers.clone()))
         .block_task()
         .await
     {
@@ -482,12 +494,23 @@ async fn new_session(
             cx.send_request(AuthenticateRequest::new(method.id().clone()))
                 .block_task()
                 .await?;
-            cx.send_request(NewSessionRequest::new(cwd))
+            cx.send_request(NewSessionRequest::new(cwd).mcp_servers(mcp_servers))
                 .block_task()
                 .await
         }
         Err(e) => Err(e),
     }
+}
+
+/// Kognit's MCP server as ACP describes one: its URL, and the token in the
+/// header the agent sends with every request.
+fn kognit_tools_server(ep: &crate::mcp::Endpoint) -> McpServer {
+    McpServer::Http(
+        McpServerHttp::new(crate::mcp::SERVER_NAME, ep.url.clone()).headers(vec![HttpHeader::new(
+            "Authorization",
+            format!("Bearer {}", ep.token),
+        )]),
+    )
 }
 
 /// The content blocks for one user turn. Pictures go first (the model
@@ -627,6 +650,7 @@ async fn run(
     events: mpsc::UnboundedSender<AcpEvent>,
     inbox: Inbox,
     resume: Option<String>,
+    tools: Option<crate::mcp::Endpoint>,
 ) -> agent_client_protocol::Result<()> {
     let Inbox {
         mut prompts,
@@ -930,6 +954,23 @@ async fn run(
             // Whether `session/prompt` may carry image blocks. Claude Code
             // says yes; an agent that says no gets the file path instead.
             let takes_images = init.agent_capabilities.prompt_capabilities.image;
+            // Kognit's own tools, if the agent can reach an MCP server over
+            // HTTP. (Every agent must take a server it starts itself over
+            // stdin, but Kognit's runs inside Kognit, so HTTP it is.)
+            let mcp_servers = match tools {
+                Some(ep) if init.agent_capabilities.mcp_capabilities.http => {
+                    vec![kognit_tools_server(&ep)]
+                }
+                Some(_) => {
+                    let _ = ev_main.send(AcpEvent::Note(format!(
+                        "{name} cannot connect to MCP servers over HTTP, so Kognit's own \
+                         tools (run_command with a Tasks row, get_diagnostics...) are not \
+                         offered to it."
+                    )));
+                    Vec::new()
+                }
+                None => Vec::new(),
+            };
             // Stored sessions for this folder, so the History menu can
             // offer them. Claude Code lists what `claude --resume` would.
             if can_load {
@@ -965,7 +1006,10 @@ async fn run(
             let (sid, session_modes, config_options) = match resume {
                 Some(id) if can_load => {
                     let loaded = cx
-                        .send_request(LoadSessionRequest::new(SessionId::new(id.as_str()), cwd))
+                        .send_request(
+                            LoadSessionRequest::new(SessionId::new(id.as_str()), cwd)
+                                .mcp_servers(mcp_servers),
+                        )
                         .block_task()
                         .await?;
                     (
@@ -978,11 +1022,13 @@ async fn run(
                     let _ = ev_main.send(AcpEvent::Error(
                         "This agent cannot load stored sessions; starting a new one.".into(),
                     ));
-                    let session = new_session(&cx, cwd, &auth_methods, &name, &ev_main).await?;
+                    let session =
+                        new_session(&cx, cwd, &auth_methods, &name, &ev_main, mcp_servers).await?;
                     (session.session_id, session.modes, session.config_options)
                 }
                 None => {
-                    let session = new_session(&cx, cwd, &auth_methods, &name, &ev_main).await?;
+                    let session =
+                        new_session(&cx, cwd, &auth_methods, &name, &ev_main, mcp_servers).await?;
                     (session.session_id, session.modes, session.config_options)
                 }
             };
@@ -1187,6 +1233,70 @@ mod tests {
         assert_eq!(slice_lines(t, Some(9), Some(3)), "");
     }
 
+    /// Kognit's MCP server is offered in `session/new`, and the agent can
+    /// call a tool on it: the fake agent, asked `mcp recall`, connects with
+    /// the token Kognit gave it and repeats the project memory back.
+    #[test]
+    fn kognits_tools_reach_the_agent_over_mcp() {
+        if std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("python3 not found; skipping");
+            return;
+        }
+        let ws = std::env::temp_dir().join(format!("kognit-acp-mcp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&ws);
+        std::fs::create_dir_all(ws.join(".kognit")).unwrap();
+        std::fs::write(
+            ws.join(".kognit/memory.md"),
+            "# Project memory\n\n- 2026-11-08 The build is cargo.\n",
+        )
+        .unwrap();
+        let server = crate::mcp::Server::start(Default::default()).unwrap();
+        let (interact, _approvals) = kognit_ai::interact::channel();
+        server.set_context(crate::mcp::ToolContext {
+            root: Some(ws.clone()),
+            doc_path: None,
+            doc_text: String::new(),
+            caret: Default::default(),
+            interact,
+            output_log: None,
+            tasks: None,
+            problems: None,
+            egui: egui::Context::default(),
+        });
+        let script =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/fake-acp-agent.py");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let handle = start(
+            &format!("python3 {}", script.display()),
+            ws.clone(),
+            tx,
+            None,
+            Some(server.endpoint().clone()),
+        );
+        assert!(handle.prompt(Prompt::text("mcp recall")));
+        let mut text = String::new();
+        let mut tool_title = None;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
+            match rx.try_recv() {
+                Ok(AcpEvent::Text(t)) => text.push_str(&t),
+                Ok(AcpEvent::ToolCall { title, .. }) => tool_title = Some(title),
+                Ok(AcpEvent::PromptDone { .. }) => break,
+                Ok(AcpEvent::Error(e)) => panic!("agent error: {e}"),
+                Ok(_) => {}
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        }
+        assert_eq!(tool_title.as_deref(), Some("mcp__kognit__recall"));
+        assert!(text.contains("Kognit's tool said:"), "{text}");
+        assert!(text.contains("The build is cargo"), "{text}");
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
     /// Drive the fake agent end to end, answering its requests like the GUI
     /// would. Skipped when python3 is not on PATH.
     #[test]
@@ -1211,6 +1321,7 @@ mod tests {
             &format!("python3 {}", script.display()),
             ws.clone(),
             tx,
+            None,
             None,
         );
         assert!(handle.prompt(Prompt::text("add a line")));
@@ -1373,6 +1484,7 @@ mod tests {
             ws.clone(),
             tx2,
             Some("sess_old".into()),
+            None,
         );
         let mut listed = None;
         let mut replayed_user = None;

@@ -13,6 +13,11 @@ agent. Scripted behaviour on each prompt:
   5. reports the tool call as completed with a diff, streams "Done."
   6. finishes the prompt with stop reason end_turn (or cancelled)
 
+A prompt of the form `mcp <tool> [json arguments]` (after Kognit's guide,
+if any) instead calls that tool on the MCP server Kognit offered in
+session/new, the way Claude Code calls Kognit's tools, and replies with
+the result:  mcp recall   or   mcp run_command {"command": "ls"}
+
 Use it from Kognit by setting the ACP agent command to:
     python3 /full/path/to/tools/fake-acp-agent.py
 
@@ -26,6 +31,7 @@ you can test the "review what the agent changed behind our back" path:
 import json
 import sys
 import time
+import urllib.request
 
 OUT = sys.stdout
 LOG = sys.stderr
@@ -80,6 +86,65 @@ def request(method, params):
 CANCELLED = set()
 SESSION_CWD = {}
 CLIENT_HAS_TERMINAL = False
+SESSION_MCP = {}   # session id -> the MCP servers the client offered
+
+
+def mcp_post(server, message):
+    """POST one JSON-RPC message to an HTTP MCP server and return its reply
+    (None for a notification). The reply may come as plain JSON or as an
+    event stream whose `data:` line holds it."""
+    headers = {"Content-Type": "application/json",
+               "Accept": "application/json, text/event-stream"}
+    for h in server.get("headers", []):
+        headers[h["name"]] = h["value"]
+    req = urllib.request.Request(server["url"], data=json.dumps(message).encode(),
+                                 headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=900) as r:
+        text = r.read().decode()
+        if r.headers.get("Content-Type", "").startswith("text/event-stream"):
+            for line in text.splitlines():
+                if line.startswith("data: "):
+                    return json.loads(line[len("data: "):])
+            return None
+        return json.loads(text) if text else None
+
+
+def handle_mcp_prompt(req_id, sid, command):
+    """`mcp <tool> [json]`: call Kognit's tool and say what came back."""
+    servers = [s for s in SESSION_MCP.get(sid, []) if s.get("type") == "http"]
+    if not servers:
+        chunk(sid, "Kognit offered no HTTP MCP server.")
+        respond(req_id, {"stopReason": "end_turn"})
+        return
+    server = servers[0]
+    parts = command.split(" ", 2)
+    tool = parts[1] if len(parts) > 1 else "recall"
+    args = json.loads(parts[2]) if len(parts) > 2 else {}
+    call_id = f"call_mcp_{int(time.time() * 1000)}"
+    notify("session/update", {"sessionId": sid, "update": {
+        "sessionUpdate": "tool_call", "toolCallId": call_id,
+        "title": f"mcp__{server['name']}__{tool}", "kind": "other", "status": "in_progress"}})
+    try:
+        mcp_post(server, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "fake-acp-agent", "version": "0.1"}}})
+        mcp_post(server, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+        reply = mcp_post(server, {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                                  "params": {"name": tool, "arguments": args}})
+        if "error" in reply:
+            text, failed = reply["error"]["message"], True
+        else:
+            result = reply["result"]
+            text = "\n".join(c.get("text", f"[{c.get('type')}]") for c in result["content"])
+            failed = result.get("isError", False)
+    except Exception as e:  # noqa: BLE001 - a test tool reports everything
+        text, failed = f"MCP call failed: {e}", True
+    notify("session/update", {"sessionId": sid, "update": {
+        "sessionUpdate": "tool_call_update", "toolCallId": call_id,
+        "status": "failed" if failed else "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": text}}]}})
+    chunk(sid, ("Kognit's tool failed: " if failed else "Kognit's tool said: ") + text)
+    respond(req_id, {"stopReason": "end_turn"})
 
 
 def chunk(session_id, text, kind="agent_message_chunk"):
@@ -94,6 +159,11 @@ def handle_prompt(req_id, params):
     cwd = SESSION_CWD.get(sid, ".")
     user_text = " ".join(b.get("text", "") for b in params.get("prompt", []) if b.get("type") == "text")
     LOG.write(f"fake-acp-agent: prompt: {user_text!r}\n")
+    # The user's own words come after Kognit's guide, which ends with ---.
+    command = user_text.rsplit("---\n", 1)[-1].strip()
+    if command.startswith("mcp ") or command == "mcp":
+        handle_mcp_prompt(req_id, sid, command)
+        return
 
     chunk(sid, "Thinking about notes.md...", kind="agent_thought_chunk")
     for word in "Sure. I'll read notes.md and add a line at the end.".split(" "):
@@ -215,7 +285,8 @@ def main():
             CLIENT_HAS_TERMINAL = bool(params.get("clientCapabilities", {}).get("terminal"))
             result = {
                 "protocolVersion": 1,
-                "agentCapabilities": {"loadSession": True},
+                "agentCapabilities": {"loadSession": True,
+                                      "mcpCapabilities": {"http": True}},
                 "agentInfo": {"name": "fake-acp-agent", "version": "0.1"},
             }
             if NEEDS_AUTH:
@@ -233,6 +304,7 @@ def main():
             # Replay the stored history as notifications, then answer.
             sid = params["sessionId"]
             SESSION_CWD[sid] = params.get("cwd", ".")
+            SESSION_MCP[sid] = params.get("mcpServers", [])
             chunk(sid, "earlier question", kind="user_message_chunk")
             chunk(sid, "earlier answer", kind="agent_message_chunk")
             respond(req_id, {"modes": {"currentModeId": "ask", "availableModes": [
@@ -244,6 +316,9 @@ def main():
         elif method == "session/new":
             sid = f"sess_{int(time.time())}"
             SESSION_CWD[sid] = params.get("cwd", ".")
+            SESSION_MCP[sid] = params.get("mcpServers", [])
+            LOG.write("fake-acp-agent: MCP servers offered: "
+                      f"{[(s.get('name'), s.get('url')) for s in SESSION_MCP[sid]]}\n")
             # Two modes, like Claude Code's "ask" and "accept edits", and two
             # session options (a model select and a boolean), like the
             # model / thinking choices real agents expose.

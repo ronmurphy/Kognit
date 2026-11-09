@@ -9,7 +9,50 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-08
 
-### File ▸ Restart Kognit - commit: pending
+### Kognit's tools for ACP agents over MCP, with an MCP pane - commit: pending
+- The plan from the start of the evening: Claude Code (or any ACP agent)
+  gets Kognit's own tools. Kognit runs a small MCP server (`mcp.rs`) and
+  lists it in `session/new` / `session/load`; Claude Code then has
+  `mcp__kognit__run_command`, `read_log`, `get_diagnostics`, `run_tests`,
+  `get_selection`, `screenshot`, `remember`, `forget` and `recall`.
+- `run_command` runs in Kognit's terminal with a Tasks row (watch, stop,
+  exit code) and an optional log; commands ask on Kognit's usual card.
+  The tools are the API backend's `WorkspaceTools`, built per call from
+  the turn's state.
+- Streamable HTTP on hyper, written out by hand (four JSON-RPC methods).
+  Tool results are streamed with a keep-alive every 30 s, since Node's
+  HTTP client gives up after five silent minutes. Localhost only, a port
+  the system picks (never the inspector's 5719), a random token per run,
+  browser requests refused.
+- An MCP pane (Brad's ask; View ▸ MCP, a tab in the bottom panel) shows
+  what the server is doing: its address, which agent connected (name,
+  version, MCP version), requests refused for lacking the token, and every
+  call newest first, with a clock while it runs, ✓ or ✗, how long it took,
+  and on a click the arguments and the result. Checked in a test copy
+  with the fake agent (a running command, a failed call, the details).
+- The agent guide lists the tools; the preamble's session block says
+  whether they were offered. The fake ACP agent calls them (`mcp recall`).
+- Tested: unit tests for the protocol and the token, an end-to-end test
+  through the fake agent, the fake agent in a test copy (approval card,
+  Tasks row, log), and real Claude Code in a test copy calling `recall`,
+  `run_command`, `read_log` and `screenshot`.
+- Also: the Tasks pane named Claude Code's own commands "Terminal". The
+  adapter announces a Bash call as soon as the model starts writing it,
+  titled "Terminal", and sends the command as the title of a later update
+  that changes nothing else; the chat passed updates on only when their
+  status changed. A new title is passed on now, and the row shows the
+  command (checked with Claude Code in a test copy).
+- Also: `doc_tools` tests named their scratch folders by the nanosecond,
+  and two parallel tests could share one and delete it under each other
+  (a rare failure of `search_sees_unsaved_edits_of_open_documents`); a
+  counter in the name now keeps them apart.
+- Files: `crates/kognit-app/src/mcp.rs`, `mcp_pane.rs` (new), `acp.rs`,
+  `chat.rs`, `app.rs`, `layout.rs`, `palette.rs`, `doc_tools.rs`,
+  `main.rs`, `Cargo.toml` (hyper server, hyper-util, http-body-util,
+  getrandom; tokio `net`), `tools/fake-acp-agent.py`; README,
+  ARCHITECTURE, ROADMAP, AGENT-GUIDE, UI-DESIGN.
+
+### File ▸ Restart Kognit - commit: be4a61b
 - Brad's to-do item: quit and start again in one step, for after
   `tools/install-desktop.sh` or a rebuild. Also in the command palette.
 - Quits the normal way (the unsaved-files question says "Save all and

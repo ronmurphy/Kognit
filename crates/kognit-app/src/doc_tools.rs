@@ -2079,11 +2079,17 @@ mod tests {
         dir
     }
 
+    /// Unique per call: tests run in parallel threads, and two could read
+    /// the same nanosecond, share a folder and delete it under each other.
+    /// The counter rules that out; the time keeps names apart across runs.
     fn rand_suffix() -> u128 {
-        std::time::SystemTime::now()
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
-            .as_nanos()
+            .as_nanos();
+        nanos * 1000 + u128::from(NEXT.fetch_add(1, Ordering::Relaxed) % 1000)
     }
 
     #[tokio::test]

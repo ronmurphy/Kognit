@@ -346,6 +346,12 @@ pub struct ChatPanel {
     acp_execs: HashSet<String>,
     /// Sender that feeds ACP permission requests into `interact_rx`.
     acp_interact_tx: Option<kognit_ai::InteractSender>,
+    /// Kognit's tools served over MCP to ACP agents (`mcp.rs`). Started
+    /// with the first agent and kept for the rest of the session.
+    mcp: Option<crate::mcp::Server>,
+    /// What that server has done, for the MCP pane. Exists before the
+    /// server does, so the pane has something to show from the start.
+    mcp_activity: crate::mcp::Activity,
     /// Give the input box keyboard focus on the next frame.
     focus_input: bool,
     /// How many of the newest entries are drawn (older ones on request), so
@@ -424,6 +430,8 @@ impl ChatPanel {
             acp_tools: HashMap::new(),
             acp_execs: HashSet::new(),
             acp_interact_tx: None,
+            mcp: None,
+            mcp_activity: crate::mcp::Activity::default(),
             focus_input: false,
             visible: 300,
             store_dir: None,
@@ -635,7 +643,7 @@ impl ChatPanel {
                         actions.acp_terminal.push(AcpEvent::AgentCommand {
                             id: id.clone(),
                             title: Some(title),
-                            status,
+                            status: Some(status),
                         });
                     }
                     self.acp_tools.insert(id, idx);
@@ -646,14 +654,17 @@ impl ChatPanel {
                     title,
                     detail,
                 } => {
-                    if self.acp_execs.contains(&id) {
-                        if let Some(s) = &status {
-                            actions.acp_terminal.push(AcpEvent::AgentCommand {
-                                id: id.clone(),
-                                title: title.clone(),
-                                status: s.clone(),
-                            });
-                        }
+                    // Claude Code announces a command as soon as it starts
+                    // writing it, titled "Terminal", and sends the command
+                    // itself in a later update that changes nothing else.
+                    // So a new title alone is worth passing on: it is
+                    // what the Tasks pane shows.
+                    if self.acp_execs.contains(&id) && (status.is_some() || title.is_some()) {
+                        actions.acp_terminal.push(AcpEvent::AgentCommand {
+                            id: id.clone(),
+                            title: title.clone(),
+                            status: status.clone(),
+                        });
                     }
                     if let Some(&idx) = self.acp_tools.get(&id) {
                         let elapsed = self.tool_started.get(&idx).map(|t| t.elapsed());
@@ -863,7 +874,9 @@ impl ChatPanel {
             .unwrap_or_else(|| PathBuf::from("."));
         let (tx, rx) = mpsc::unbounded_channel();
         let resume = self.acp_resume.take();
-        self.acp = Some(acp::start(&command, cwd, tx, resume));
+        self.ensure_mcp_started();
+        let tools = self.mcp.as_ref().map(|m| m.endpoint().clone());
+        self.acp = Some(acp::start(&command, cwd, tx, resume, tools));
         self.acp_rx = Some(rx);
         self.acp_ready = false;
         let (itx, irx) = interact::channel();
@@ -874,16 +887,27 @@ impl ChatPanel {
         true
     }
 
-    fn submit_acp(&mut self, agent: &AgentContext, prompt: String, shown: String) {
+    fn submit_acp(
+        &mut self,
+        ctx: &egui::Context,
+        agent: &AgentContext,
+        prompt: String,
+        shown: String,
+    ) {
         self.show_thinking = agent.show_thinking;
         // Anything still in the streaming buffer came before this message.
         self.flush_streaming();
         self.entries.push(Entry::User(shown));
+        // Started before the guide is written, so it can say whether
+        // Kognit's tools will be offered to the agent about to start.
+        if self.acp.is_none() {
+            self.ensure_mcp_started();
+        }
         // A new agent session knows nothing about Kognit: its first prompt
         // carries the guide (the transcript shows only the user's words).
         let prompt = if self.acp.is_none() || self.acp_needs_preamble {
             self.acp_needs_preamble = false;
-            format!("{}{prompt}", acp_preamble(agent))
+            format!("{}{prompt}", acp_preamble(agent, self.mcp.is_some()))
         } else {
             prompt
         };
@@ -894,6 +918,7 @@ impl ChatPanel {
         if !self.ensure_acp_started(agent) {
             return;
         }
+        self.set_tool_context(ctx, agent);
         self.busy = true;
         self.acp_turn_started = true;
         if self.acp_ready {
@@ -905,6 +930,46 @@ impl ChatPanel {
         } else {
             self.acp_queued_prompt = Some(prompt);
         }
+    }
+
+    /// Start Kognit's MCP server (`mcp.rs`) if it is not running, so the
+    /// next agent can be offered Kognit's tools. A failure is noted in the
+    /// transcript and tried again with the next agent.
+    fn ensure_mcp_started(&mut self) {
+        if self.mcp.is_some() {
+            return;
+        }
+        match crate::mcp::Server::start(self.mcp_activity.clone()) {
+            Ok(server) => self.mcp = Some(server),
+            Err(e) => self.entries.push(Entry::Info(format!(
+                "Kognit's own tools could not be offered to the agent: {e}"
+            ))),
+        }
+    }
+
+    /// The MCP server's record, for the MCP pane.
+    pub fn mcp_activity(&self) -> crate::mcp::Activity {
+        self.mcp_activity.clone()
+    }
+
+    /// Hand the MCP tools this turn's state: the workspace, the editor's
+    /// caret, and the channels to the approval cards, terminal, Tasks pane
+    /// and Problems tab.
+    fn set_tool_context(&self, ctx: &egui::Context, agent: &AgentContext) {
+        let (Some(server), Some(interact)) = (&self.mcp, &self.acp_interact_tx) else {
+            return;
+        };
+        server.set_context(crate::mcp::ToolContext {
+            root: agent.workspace_root.clone(),
+            doc_path: agent.doc_path.clone(),
+            doc_text: agent.doc_text.clone(),
+            caret: agent.caret.clone(),
+            interact: interact.clone(),
+            output_log: agent.output_log.clone(),
+            tasks: agent.tasks.clone(),
+            problems: agent.problems.clone(),
+            egui: ctx.clone(),
+        });
     }
 
     /// Ask the ACP agent to stop its current turn.
@@ -1892,7 +1957,7 @@ impl ChatPanel {
                 }
             }
             full.push_str(&prompt);
-            self.submit_acp(agent, full, prompt);
+            self.submit_acp(ctx, agent, full, prompt);
             return;
         }
         let Some(provider) = provider else {
@@ -2740,8 +2805,9 @@ fn guide_section(name: &str) -> String {
 }
 
 /// What an ACP agent is told at the top of its first prompt, since Kognit
-/// cannot give it a system prompt.
-fn acp_preamble(agent: &AgentContext) -> String {
+/// cannot give it a system prompt. `tools` says whether Kognit's MCP
+/// server is running to be offered to it.
+fn acp_preamble(agent: &AgentContext, tools: bool) -> String {
     // Facts about this session, so the agent need not guess: an agent
     // reading "memory is shown to you" wonders whether it was dropped when
     // there is none, and "if you have the egui server" is a question only
@@ -2758,6 +2824,12 @@ fn acp_preamble(agent: &AgentContext) -> String {
         "open on 127.0.0.1:5719 (attach with the egui MCP server if you have it at user scope)"
     } else {
         "closed (Settings ▸ Inspection turns it on)"
+    };
+    let tools = if tools {
+        "offered as the MCP server `kognit` (in Claude Code: `mcp__kognit__run_command` \
+         and the rest), if this agent connects to HTTP MCP servers"
+    } else {
+        "not offered this session (the MCP server did not start)"
     };
     let memory_text = match &agent.memory {
         Some(m) if !m.trim().is_empty() => {
@@ -2782,6 +2854,7 @@ fn acp_preamble(agent: &AgentContext) -> String {
         "[Note from Kognit, the editor you are running in. Read once; the user's \
          message follows.]\n\n{}\n\n{}\n\n## This session\n\n- Workspace: `{workspace}`\n\
          - Project memory: {memory}\n- To do ({todo_file}): {todo}\n\
+         - Kognit's tools: {tools}\n\
          - Kognit's inspector port: {inspector}\n\
          - Build and test with the commands this project's own CLAUDE.md or KOGNIT.md \
          names; `cargo` is right only for a Rust project.{memory_text}{todo_text}\n\n---\n",
@@ -3307,7 +3380,7 @@ mod tests {
             "acp section is not the api tool list"
         );
         assert_eq!(guide_section("nope"), "");
-        let pre = acp_preamble(&AgentContext::default());
+        let pre = acp_preamble(&AgentContext::default(), false);
         assert!(
             pre.starts_with("[Note from Kognit") && pre.ends_with("---\n"),
             "{pre}"
@@ -3317,13 +3390,14 @@ mod tests {
         assert!(pre.contains("Project memory: none yet"), "{pre}");
         assert!(pre.contains("To do (TASKLIST.md): nothing open"), "{pre}");
         assert!(pre.contains("inspector port: closed"), "{pre}");
+        assert!(pre.contains("Kognit's tools: not offered"), "{pre}");
         let with = AgentContext {
             memory: Some("- 2026-11-07: use tabs\n".into()),
             todo: Some("Git:\n- [ ] Add git2\n- [ ] Show the branch\n".into()),
             inspection: true,
             ..Default::default()
         };
-        let pre = acp_preamble(&with);
+        let pre = acp_preamble(&with, true);
         assert!(pre.contains("Project memory: 1 lines, below"), "{pre}");
         assert!(pre.contains("use tabs"), "memory text is included");
         assert!(
@@ -3333,6 +3407,7 @@ mod tests {
         assert!(pre.contains("- [ ] Add git2"), "open items are included");
         assert!(system_prompt(&with).contains("## To do (TASKLIST.md, open items)"));
         assert!(pre.contains("inspector port: open"), "{pre}");
+        assert!(pre.contains("MCP server `kognit`"), "{pre}");
     }
 
     /// Feed a scripted sequence of events through `poll_events`, exactly as
@@ -3606,6 +3681,58 @@ mod tests {
             "the whole chat is in the file"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_command_named_after_it_starts_is_renamed_for_the_tasks_pane() {
+        // What Claude Code sends for a Bash call: the tool call first,
+        // titled "Terminal" because the command is still being written,
+        // then an update with only the command as its title, then the end.
+        let mut panel = ChatPanel::new();
+        let (tx, rx) = mpsc::unbounded_channel::<AcpEvent>();
+        panel.acp_rx = Some(rx);
+        for ev in [
+            AcpEvent::ToolCall {
+                id: "t1".into(),
+                title: "Terminal".into(),
+                kind: "execute".into(),
+                status: "pending".into(),
+                detail: String::new(),
+            },
+            AcpEvent::ToolUpdate {
+                id: "t1".into(),
+                status: None,
+                title: Some("cargo test -p kognit-app".into()),
+                detail: None,
+            },
+            AcpEvent::ToolUpdate {
+                id: "t1".into(),
+                status: Some("completed".into()),
+                title: None,
+                detail: None,
+            },
+        ] {
+            tx.send(ev).unwrap();
+        }
+        let actions = panel.poll_events();
+        let seen: Vec<(Option<&str>, Option<&str>)> = actions
+            .acp_terminal
+            .iter()
+            .map(|e| match e {
+                AcpEvent::AgentCommand { title, status, .. } => {
+                    (title.as_deref(), status.as_deref())
+                }
+                _ => (None, None),
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (Some("Terminal"), Some("pending")),
+                (Some("cargo test -p kognit-app"), None),
+                (None, Some("completed")),
+            ]
+        );
     }
 
     #[test]

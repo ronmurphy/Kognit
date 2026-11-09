@@ -501,6 +501,63 @@ and shows them in a log tab named after the command, so `cargo test` run by
 Claude Code is still visible in the terminal panel, just not stoppable from
 there.
 
+### Kognit's tools over MCP
+
+An ACP agent brings its own tools, so on its own it has none of Kognit's:
+no command in Kognit's terminal with a Tasks row and a log, no Problems
+tab, no selection, no screenshot. ACP's `session/new` (and `session/load`)
+carries a list of MCP servers for the agent to connect to, so `mcp.rs` runs
+one inside Kognit and `acp.rs` puts it in that list. Claude Code then has
+`mcp__kognit__run_command` and the rest beside its own tools.
+
+- **Which tools.** `run_command`, `read_log`, `get_diagnostics`,
+  `run_tests`, `get_selection`, `screenshot`, `remember`, `forget`,
+  `recall`: the same `WorkspaceTools` the API backend uses, so approvals
+  are the same cards (on the agent's interact channel), commands land in
+  the same Tasks pane and terminal, diagnostics in the same Problems tab.
+  Editing, reading and searching files are left out (the agent has its own,
+  and Kognit reviews the result), as are git and rename/delete (better seen
+  as commands in the agent's shell). `tools/call` refuses any other name.
+- **Per call, a fresh `WorkspaceTools`.** The chat panel stores a
+  `ToolContext` (workspace, caret, the channels to the panes) in the server
+  at the start of each ACP turn; each call clones it and builds a
+  `WorkspaceTools` from it. A `WorkspaceTools` keeps snapshots for the
+  API backend's held-back edits; these calls make none, so nothing carries
+  over.
+- **Transport.** MCP's Streamable HTTP, hand-written on hyper (already in
+  the build for reqwest) rather than an MCP crate: a tools-only server is
+  four JSON-RPC methods (`initialize`, `ping`, `tools/list`, `tools/call`).
+  Notifications get `202 Accepted`; GET and DELETE get `405` (no
+  server-started messages, no sessions to end). `tools/call` is answered as
+  an event stream, with a comment line every 30 seconds until the result
+  event: Node's HTTP client, which Claude Code uses, gives up on a response
+  whose headers take more than five minutes, and an approval wait followed
+  by a build can take that long.
+- **Safety.** It listens on 127.0.0.1 on a port the system picks, so it
+  never meets the inspector's 5719 or another Kognit. Every request needs
+  `Authorization: Bearer <token>`, 32 random bytes made at start and given
+  only to the agent Kognit runs (in the ACP server entry's headers);
+  comparison does not stop at the first wrong byte. Requests with an
+  `Origin` header (a browser) are refused, which also stops DNS rebinding.
+  The server starts with the first agent and lives as long as Kognit, like
+  the inspector.
+- **When an agent cannot take it.** An agent that does not advertise
+  `mcpCapabilities.http` gets no server and a note in the transcript. (Every
+  ACP agent must take a stdio server it starts itself; a small
+  `kognit --mcp-stdio` bridge to the HTTP server would cover those.)
+- **The MCP pane** (`mcp_pane.rs`) shows the server's `Activity`: an
+  `Arc<Mutex<Log>>` the server writes (its address, each `initialize`
+  with the agent's name and version, each call with its arguments, start,
+  duration, outcome and the first 4,000 characters of the result, and how
+  many requests it refused) and the pane reads while drawing. The chat
+  panel owns it from the start, so the pane can say "not running yet"
+  before any agent; the last 200 calls are kept. A call asks for a
+  repaint when it starts and ends, and the pane keeps repainting while one
+  runs so its clock ticks.
+- The guide's ACP section lists the tools, and the session block of the
+  preamble says whether they were offered. `tools/fake-acp-agent.py` calls
+  them on a prompt like `mcp recall`, which `acp.rs`'s test uses end to end.
+
 ## Open documents
 
 `tabs.rs` holds the open documents: a `Vec<EditorPane>` and the active

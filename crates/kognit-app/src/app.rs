@@ -81,6 +81,8 @@ pub struct KognitApp {
     memory: crate::memory::MemoryPane,
     /// The To do pane: `TASKLIST.md`'s checklist.
     todo: crate::todo::TodoPane,
+    /// The MCP pane: what the agent does with Kognit's tools.
+    mcp_pane: crate::mcp_pane::McpPane,
     /// "Connect an assistant": pick the Claude API or an ACP agent.
     connect: crate::connect::ConnectDialog,
     /// The next review is shown even with auto-apply on: the user asked
@@ -164,6 +166,7 @@ impl KognitApp {
             changes: crate::changes::ChangesPane::default(),
             memory: crate::memory::MemoryPane::default(),
             todo: crate::todo::TodoPane::default(),
+            mcp_pane: crate::mcp_pane::McpPane::default(),
             connect: crate::connect::ConnectDialog::default(),
             force_review: false,
             check_running: false,
@@ -1011,7 +1014,7 @@ impl KognitApp {
                 if ui
                     .add(
                         egui::Button::new(format!(
-                            "{} Panel (Terminal, Tasks, Changes, Problems, Logs, Memory, To do)",
+                            "{} Panel (Terminal, Tasks, Changes, Problems, Logs, Memory, To do, MCP)",
                             tick(self.settings.terminal_open)
                         ))
                         .shortcut_text("Ctrl+`"),
@@ -1021,8 +1024,8 @@ impl KognitApp {
                     self.toggle_terminal(ctx);
                     ui.close();
                 }
-                // Memory and To do are tabs in that panel (or wherever they
-                // were dragged); these go straight to them.
+                // Memory, To do and MCP are tabs in that panel (or wherever
+                // they were dragged); these go straight to them.
                 for (pane, tip) in [
                     (
                         crate::layout::Pane::Memory,
@@ -1031,6 +1034,11 @@ impl KognitApp {
                     (
                         crate::layout::Pane::Todo,
                         "The checklist you and the agent share (TASKLIST.md).",
+                    ),
+                    (
+                        crate::layout::Pane::Mcp,
+                        "Kognit's tools as an ACP agent uses them: who connected, and \
+                         each call with its arguments and result.",
                     ),
                 ] {
                     let showing = self.settings.terminal_open
@@ -1303,6 +1311,7 @@ impl KognitApp {
                             self.request_open_file(path);
                         }
                     }
+                    Pane::Mcp => self.mcp_pane.ui(ui, p, &self.chat.mcp_activity()),
                 }
             });
     }
@@ -2031,9 +2040,9 @@ impl KognitApp {
                 if let Some(t) = title {
                     self.tasks.rename(task, &t);
                 }
-                match status.as_str() {
-                    "completed" => self.tasks.finish(task, crate::tasks::State::Ended),
-                    "failed" => self
+                match status.as_deref() {
+                    Some("completed") => self.tasks.finish(task, crate::tasks::State::Ended),
+                    Some("failed") => self
                         .tasks
                         .finish(task, crate::tasks::State::Failed("failed".into())),
                     _ => {}

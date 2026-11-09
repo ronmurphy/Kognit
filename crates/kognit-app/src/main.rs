@@ -20,6 +20,8 @@ mod file_tree;
 mod fonts;
 mod gitwatch;
 mod layout;
+mod mcp;
+mod mcp_pane;
 mod memory;
 mod palette;
 mod restart;

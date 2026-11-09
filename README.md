@@ -212,7 +212,7 @@ cargo run --release -p kognit-app -- /path/to/a/folder
 ```
 
 The window is made of panes (Files, Editor, Chat, Terminal, Tasks,
-Changes, Problems, Logs, Memory, To do) you can rearrange: drag a pane by its tab, drop it beside
+Changes, Problems, Logs, Memory, To do, MCP) you can rearrange: drag a pane by its tab, drop it beside
 another pane to split or onto a tab bar to stack. View ▸ Layout has two
 presets, **Code first** (editor in the middle) and **Agent first** (chat
 in the middle), and Reset. The arrangement is remembered.
@@ -301,6 +301,21 @@ decided by Claude Code's permission mode, which you can now switch from the
 on; it takes effect between turns), and by Kognit's
 auto-approve switch below the chat box: with auto-approve on, Kognit answers
 every request itself and logs an "Auto-approved:" line instead of a card.
+
+Kognit also hands the agent its own tools, as an MCP server that lives
+inside Kognit (localhost only, with a secret token only that agent gets).
+Claude Code sees them as `mcp__kognit__run_command` and so on:
+`run_command` runs in Kognit's terminal with a row in the Tasks pane you can
+watch and stop, and an optional log for `read_log`; `get_diagnostics` and
+`run_tests` fill the Problems tab; `get_selection`, `screenshot` and the
+memory tools (`remember`, `forget`, `recall`) work as they do for the
+built-in assistant. Commands still ask you first on the usual card. Nothing
+to set up: an agent that can connect to MCP servers over HTTP gets them.
+The **MCP** pane (View ▸ MCP, a tab in the bottom panel) shows what is
+going on: whether the server is running, which agent connected, and every
+call it makes, newest first, with its arguments, a clock while it runs,
+how it ended and how long it took. Click a call to see the arguments and
+the result the agent got back.
 
 ```bash
 npm install -g @anthropic-ai/claude-code @agentclientprotocol/claude-agent-acp

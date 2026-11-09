@@ -187,7 +187,9 @@ is the client. What it does around you:
   and exit code, a Changes pane listing the files you touched each turn
   with their line counts and what the user kept or reverted, a Problems
   tab, a Logs tab, a Memory pane with the notes in `.kognit/memory.md`,
-  and a To do pane with the checklist in `TASKLIST.md`.
+  a To do pane with the checklist in `TASKLIST.md`, and an MCP pane
+  listing each call you make to Kognit's tools with its arguments and
+  result.
   A picture file you name in a reply (`scratch/preview.png`) is drawn
   under the reply, so you can show
   rather than describe. A `path:line` in a reply (`src/ui/panel.gd:505`)
@@ -201,17 +203,30 @@ is the client. What it does around you:
   commands a short, specific title. Background jobs you run through your
   own harness are invisible to Kognit; for a long run the user should be
   able to watch, run it in the foreground or tell the user where its log
-  is.
-- You cannot call Kognit's own tools yet (`get_diagnostics`, `read_log`,
-  `get_selection`, `screenshot`). Check and test with whatever this
-  project's own CLAUDE.md or KOGNIT.md names (for a Rust project that is
-  `cargo check --all-targets --message-format=short` and `cargo test
-  --no-fail-fast`). To see the window, ask the user to attach a screenshot
-  (the camera button by Send); it arrives as an image in the prompt, or as
-  a path under `.kognit/screenshots/` for you to read.
-  Logs the user mentions are plain files under `.kognit/logs/`; memory is
-  `.kognit/memory.md`, which you may read and append to (one dated bullet
-  per fact).
+  is, or use Kognit's `run_command` (below).
+- Kognit offers you its own tools as an MCP server named `kognit` (in
+  Claude Code they are `mcp__kognit__run_command` and so on; the "This
+  session" block below says whether it was offered):
+  - `run_command`: runs in Kognit's terminal with a Tasks row the user can
+    watch and stop; with `log_name` the whole output is kept, timestamped,
+    for `read_log` to search. Use it for builds, test runs and anything
+    long. It asks the user on an approval card first.
+  - `get_diagnostics`: the project's checker (`kognit.toml`'s `[check]
+    command`, else `cargo check` or `tsc`), with the results in Kognit's
+    Problems tab. `run_tests`: Cargo tests, summarised, failures with
+    file:line.
+  - `read_log`, `get_selection` (what the user has highlighted),
+    `screenshot` (the Kognit window as it is now), and `remember`,
+    `forget`, `recall` for `.kognit/memory.md`.
+  The tools' descriptions are shared with Kognit's built-in assistant;
+  what they say about pending edits does not apply to you. Without the
+  server, check and test with whatever this project's own CLAUDE.md or
+  KOGNIT.md names (for a Rust project that is `cargo check --all-targets
+  --message-format=short` and `cargo test --no-fail-fast`), ask the user
+  to attach a screenshot (the camera button by Send; it arrives as an
+  image, or as a path under `.kognit/screenshots/`), and read logs under
+  `.kognit/logs/` and memory in `.kognit/memory.md` yourself (append one
+  dated bullet per fact).
 - Keep chat replies short; the user reads them in a narrow panel beside the
   editor. The editor shows one file at a time; name files by workspace
   path.
