@@ -50,8 +50,8 @@ history. See `ARCHITECTURE.md` for how things are built.
 - **Image attachments** in chat (paste a screenshot, ask about it).
 - **Git awareness in the UI.** ~~A Git pane~~ done 2026-11-09 (status,
   stage, unstage, discard, diff, commit, history, fetch, pull, push, with
-  the system `git`). Still to do: modified markers in the file tree, a
-  branch switcher, and merge-conflict help.
+  the system `git`), and git marks in the file tree (done 2026-11-09).
+  Still to do: a branch switcher, and merge-conflict help.
 - **Command palette** (Ctrl+Shift+P) once there are enough commands.
 
 ## Tool backlog for the AI

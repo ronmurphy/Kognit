@@ -9,7 +9,24 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### The file tree is read again after every agent turn - commit: pending
+### Git marks in the file tree - commit: pending
+- The Files tree shows what git sees: a changed file's name in the accent
+  colour with M, a staged new file in green with A, an untracked one in
+  green with U, a conflict in red with !, and a folder holding any of them
+  in the same colour (the strongest mark wins). Hovering a mark explains
+  it. Files under a wholly untracked folder are marked U too.
+- The Git pane's status is now read by `GitPane::poll`, called every frame
+  from the app, so the marks stay fresh with the Git tab hidden. It still
+  reads every three seconds, and only while the window has focus.
+- `file_tree.rs` stays free of git: `FileTree::ui` takes a closure that
+  gives a path's letter, colour and tooltip.
+- Tested: in the test copy with the Files tab showing (Git hidden), an
+  edited `notes.md` showed M and an untracked folder and `TASKLIST.md`
+  showed in green with U; reverting `notes.md` with git cleared its mark
+  within one refresh; the tooltip read "New, not in git yet".
+- Files: `git_pane.rs`, `file_tree.rs`, `app.rs`.
+
+### The file tree is read again after every agent turn - commit: ad49c6a
 - A file an agent made that stays out of the review (the TASKLIST.md that
   `todo_add` creates) did not appear in the file tree: the tree was only
   re-read when a turn left changes to review (ACP), or when the run

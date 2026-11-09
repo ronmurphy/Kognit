@@ -58,6 +58,55 @@ impl Entry {
     }
 }
 
+/// How a file (or a folder holding one) differs from the last commit, for
+/// the file tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    Modified,
+    Added,
+    Untracked,
+    Conflict,
+}
+
+impl Mark {
+    /// Which mark a folder shows when it holds several kinds.
+    fn rank(self) -> u8 {
+        match self {
+            Mark::Untracked => 0,
+            Mark::Added => 1,
+            Mark::Modified => 2,
+            Mark::Conflict => 3,
+        }
+    }
+
+    /// The letter shown after a file's name, as in most editors.
+    pub fn letter(self) -> &'static str {
+        match self {
+            Mark::Modified => "M",
+            Mark::Added => "A",
+            Mark::Untracked => "U",
+            Mark::Conflict => "!",
+        }
+    }
+
+    pub fn colour(self, p: &Palette) -> egui::Color32 {
+        match self {
+            Mark::Modified => p.accent,
+            Mark::Added | Mark::Untracked => p.ok,
+            Mark::Conflict => p.err,
+        }
+    }
+
+    pub fn tip(self) -> &'static str {
+        match self {
+            Mark::Modified => "Changed since the last commit",
+            Mark::Added => "New, staged",
+            Mark::Untracked => "New, not in git yet",
+            Mark::Conflict => "Merge conflict",
+        }
+    }
+}
+
 /// The parsed output of `git status`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Status {
@@ -273,6 +322,10 @@ pub struct GitPane {
     diff: String,
     /// A Discard waiting for its second click.
     confirm_discard: Option<String>,
+    /// File tree marks by absolute path (files and the folders above them).
+    marks: std::collections::HashMap<PathBuf, Mark>,
+    /// Untracked folders (git lists the folder, not what is in it).
+    untracked_dirs: Vec<PathBuf>,
     tx: Sender<Reply>,
     rx: Receiver<Reply>,
 }
@@ -297,6 +350,8 @@ impl Default for GitPane {
             selected: None,
             diff: String::new(),
             confirm_discard: None,
+            marks: Default::default(),
+            untracked_dirs: Vec::new(),
             tx,
             rx,
         }
@@ -386,6 +441,9 @@ impl GitPane {
                     self.top = Some(snap.top);
                     self.status = Some(snap.status);
                     self.commits = snap.commits;
+                    if changed {
+                        self.rebuild_marks();
+                    }
                     // A selected file that is no longer changed has no
                     // diff to show.
                     if let Some(Selected::File { path, staged }) = &self.selected {
@@ -411,6 +469,7 @@ impl GitPane {
                     self.loading = false;
                     self.not_repo = true;
                     self.status = None;
+                    self.rebuild_marks();
                 }
                 Reply::Status(Err(e)) => {
                     self.loading = false;
@@ -453,6 +512,74 @@ impl GitPane {
         }
     }
 
+    /// Keep the git state fresh, whether or not the pane is on screen: the
+    /// file tree's marks come from it too. Called every frame; a status
+    /// read starts only when one is due, and only while Kognit's window has
+    /// the focus (a window in the background is not polled; the first frame
+    /// back reads at once). Returns what finished commands ask of the app.
+    pub fn poll(&mut self, ctx: &egui::Context, root: Option<&Path>) -> Vec<Action> {
+        let mut actions = Vec::new();
+        let Some(root) = root else {
+            return actions;
+        };
+        self.receive(ctx, &mut actions);
+        if ctx.input(|i| i.focused) {
+            self.refresh(ctx, root, false);
+            // egui draws only on input; wake up for the next read.
+            ctx.request_repaint_after(REFRESH);
+        }
+        actions
+    }
+
+    /// How the file tree should mark `path` (absolute), if at all. A folder
+    /// is marked when something inside it changed; a file inside an
+    /// untracked folder counts as untracked.
+    pub fn mark(&self, path: &Path) -> Option<Mark> {
+        if let Some(m) = self.marks.get(path) {
+            return Some(*m);
+        }
+        path.ancestors()
+            .skip(1)
+            .find(|a| self.untracked_dirs.iter().any(|d| d == a))
+            .map(|_| Mark::Untracked)
+    }
+
+    /// Rebuild the marks from the status: each changed file, and every
+    /// folder above it up to the repository's top.
+    fn rebuild_marks(&mut self) {
+        self.marks.clear();
+        self.untracked_dirs.clear();
+        let (Some(top), Some(status)) = (&self.top, &self.status) else {
+            return;
+        };
+        for e in &status.entries {
+            let path = top.join(e.path.trim_end_matches('/'));
+            let mark = if e.conflict() {
+                Mark::Conflict
+            } else if e.untracked() {
+                Mark::Untracked
+            } else if e.staged == 'A' {
+                Mark::Added
+            } else {
+                Mark::Modified
+            };
+            if e.untracked() && e.path.ends_with('/') {
+                self.untracked_dirs.push(path.clone());
+            }
+            for dir in path.ancestors().skip(1) {
+                if !dir.starts_with(top) {
+                    break;
+                }
+                // A folder takes the strongest mark of what is inside.
+                let held = self.marks.entry(dir.to_path_buf()).or_insert(mark);
+                if mark.rank() > held.rank() {
+                    *held = mark;
+                }
+            }
+            self.marks.insert(path, mark);
+        }
+    }
+
     /// Draw the pane. `busy`: an agent turn is running, so nothing that
     /// changes files or history is offered.
     pub fn ui(
@@ -468,11 +595,8 @@ impl GitPane {
             ui.label(egui::RichText::new("Open a folder to see its git state.").color(p.muted));
             return actions;
         };
-        self.receive(&ctx, &mut actions);
-        self.refresh(&ctx, root, false);
-        // egui draws only on input; look again now and then.
-        ctx.request_repaint_after(REFRESH);
-
+        // (The state is kept fresh by `poll`, which the app calls every
+        // frame, shown or not.)
         let mut request: Option<Request> = None;
         if self.not_repo {
             ui.label(egui::RichText::new("This folder is not in a git repository.").color(p.muted));

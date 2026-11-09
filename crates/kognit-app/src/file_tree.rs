@@ -63,7 +63,9 @@ impl FileTree {
 
     /// Draw the tree. Returns the file the user clicked and whether they
     /// asked for a real tab (double or middle click) rather than a preview.
-    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<(PathBuf, bool)> {
+    /// `mark` says how to mark a path (git's status, from the Git pane):
+    /// a letter, its colour and a tooltip.
+    pub fn ui(&mut self, ui: &mut egui::Ui, mark: &MarkFn) -> Option<(PathBuf, bool)> {
         let Some(tree) = &self.tree else {
             ui.weak("No folder open.\nFile ▸ Open Folder…");
             return None;
@@ -74,7 +76,7 @@ impl FileTree {
             .show(ui, |ui| {
                 if let Some(children) = &tree.children {
                     for child in children {
-                        show_node(ui, child, &mut clicked);
+                        show_node(ui, child, mark, &mut clicked);
                     }
                 }
             });
@@ -82,21 +84,55 @@ impl FileTree {
     }
 }
 
-fn show_node(ui: &mut egui::Ui, node: &Node, clicked: &mut Option<(PathBuf, bool)>) {
+/// How the tree asks what to mark a path with: `None`, or a letter, its
+/// colour and a tooltip. A closure, so the tree knows nothing of git.
+pub type MarkFn<'a> = dyn Fn(&Path) -> Option<(&'static str, egui::Color32, &'static str)> + 'a;
+
+fn show_node(ui: &mut egui::Ui, node: &Node, mark: &MarkFn, clicked: &mut Option<(PathBuf, bool)>) {
+    let marked = mark(&node.path);
     match &node.children {
         Some(children) => {
+            // A folder holding changes takes their colour.
+            let mut title = egui::RichText::new(format!("🗀 {}", node.name));
+            if let Some((_, colour, _)) = marked {
+                title = title.color(colour);
+            }
             // `id_salt` keeps two folders with the same name from sharing
             // open/closed state: egui identifies widgets by a hash.
-            egui::CollapsingHeader::new(format!("🗀 {}", node.name))
+            egui::CollapsingHeader::new(title)
                 .id_salt(&node.path)
                 .show(ui, |ui| {
                     for child in children {
-                        show_node(ui, child, clicked);
+                        show_node(ui, child, mark, clicked);
                     }
                 });
         }
         None => {
-            let r = ui.selectable_label(false, format!("🗋 {}", node.name));
+            // A changed file: its name in the mark's colour, the letter
+            // after it.
+            let text = match marked {
+                Some((letter, colour, _)) => {
+                    let mut job = egui::text::LayoutJob::default();
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    job.append(
+                        &format!("🗋 {}", node.name),
+                        0.0,
+                        egui::TextFormat::simple(font.clone(), colour),
+                    );
+                    let small = egui::TextStyle::Small.resolve(ui.style());
+                    job.append(
+                        &format!("  {letter}"),
+                        0.0,
+                        egui::TextFormat::simple(small, colour),
+                    );
+                    egui::WidgetText::from(job)
+                }
+                None => egui::WidgetText::from(format!("🗋 {}", node.name)),
+            };
+            let mut r = ui.selectable_label(false, text);
+            if let Some((_, _, tip)) = marked {
+                r = r.on_hover_text(tip);
+            }
             if r.double_clicked() || r.middle_clicked() {
                 *clicked = Some((node.path.clone(), true));
             } else if r.clicked() {

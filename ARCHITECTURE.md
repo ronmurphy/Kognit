@@ -442,9 +442,21 @@ Each command runs on a `std::thread` of its own and sends a `Reply` over an
 for a repaint when it finishes, so a slow `status` in a large repository or
 a push waiting on the network never blocks a frame. The pane owns the
 channel, and a new folder replaces the pane, so a late reply about the old
-folder is dropped with it. Status is read every three seconds while the pane
-is on screen (egui calls a pane's `ui` only when it is showing), never while
-a read is already out.
+folder is dropped with it. Status is read every three seconds while the
+window has focus, never while a read is already out. That happens in
+`GitPane::poll`, which the app calls every frame whether or not the pane is
+showing (egui calls a pane's `ui` only when it is on screen), because the
+file tree's marks come from the same status.
+
+The marks: `rebuild_marks` turns each status entry into a `Mark`
+(Modified, Added, Untracked, Conflict) on the file's full path and on every
+folder above it up to the repository's top, the strongest mark winning
+(a conflict over a new file over a change). `git status` reports a wholly
+untracked folder as one entry (`new/`) rather than its files, so those
+folders are also kept in a list and anything under one is marked
+Untracked. The tree is drawn by `file_tree.rs`, which knows nothing of git:
+it takes a closure from path to (letter, colour, tooltip), and the app
+builds that closure from the Git pane.
 
 Status comes from `git status --porcelain=v1 -z --branch`: NUL-separated, so
 no path is quoted, and the format is stable across git versions. Paths in it

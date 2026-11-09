@@ -1517,7 +1517,12 @@ impl KognitApp {
                         self.open_section(ui, p);
                         ui.add_space(8.0);
                         crate::theme::pane_title(ui, p, "Folder");
-                        if let Some((path, pinned)) = self.files.ui(ui) {
+                        // Git's marks, from the Git pane's last status read.
+                        let git = &self.git;
+                        let mark = |path: &std::path::Path| {
+                            git.mark(path).map(|m| (m.letter(), m.colour(p), m.tip()))
+                        };
+                        if let Some((path, pinned)) = self.files.ui(ui, &mark) {
                             if pinned {
                                 self.request_open_file(path);
                             } else {
@@ -3175,6 +3180,14 @@ impl eframe::App for KognitApp {
         use crate::layout::{self as layout, Pane};
         layout::set_visible(&mut self.layout, Pane::Files, self.settings.show_files);
         layout::set_visible(&mut self.layout, Pane::Git, self.settings.show_files);
+        // The Git pane's state stays fresh while hidden: the file tree's
+        // marks come from it.
+        for action in self.git.poll(ctx, self.files.root()) {
+            match action {
+                crate::git_pane::Action::OpenFile(path) => self.request_open_file(path),
+                crate::git_pane::Action::FilesChanged => self.reload_clean_tabs(),
+            }
+        }
         layout::set_visible(&mut self.layout, Pane::Chat, self.settings.show_chat);
         for pane in Pane::BOTTOM {
             layout::set_visible(&mut self.layout, pane, self.settings.terminal_open);

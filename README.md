@@ -137,7 +137,11 @@ layer can be understood on its own.
   Push. Double-click a file to open it. Git runs in the background, so a
   slow push never stalls the window, and it never prompts: a push that
   needs a password reports git's message instead. While an agent works,
-  the pane only reads, as the To do pane does.
+  the pane only reads, as the To do pane does. The file tree marks what
+  git sees, even with the Git tab hidden: a changed file's name in the
+  accent colour with **M**, a new one in green with **A** (staged) or
+  **U** (not in git yet), a conflict in red with **!**, and a folder
+  holding any of them in the same colour. Hover a mark for what it means.
 - The **Web** pane, a tab beside the Editor (View ▸ Web), reads the web
   as text without a browser engine: pages are fetched and turned into
   Markdown, and links open in the pane (Ctrl+click or middle click sends
