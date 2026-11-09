@@ -327,7 +327,9 @@ That builds a release binary into `~/.local/bin`, puts the icons in the
 hicolor theme and writes `~/.local/share/applications/kognit.desktop`.
 Run it again after pulling changes, then use **File ▸ Restart Kognit** (or
 `Restart Kognit` in the command palette): Kognit quits as usual, asking
-about unsaved files, and starts the new build with the same folder, files,
+about unsaved files and about changes still waiting in a review (a
+restart or quit drops the review; the changes stay on disk), and starts
+the new build with the same folder, files,
 layout and chat. Any start reopens the chat that was open: a Claude Code
 chat carries on in its own session with its full memory, an API chat from
 its saved file. An ACP agent can restart Kognit too, with the

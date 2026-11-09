@@ -282,6 +282,9 @@ is the client. What it does around you:
     Kognit reopens this conversation and, if the setting is on, turns
     Remote Control back on in a new session of the same name. Refused
     while the editor has unsaved changes. Works with the screen locked.
+    A review the user has not finished is lost with the restart (the
+    changes stay on disk); the tool's answer says so when one is open:
+    pass that on, so the user checks `git diff`.
   - `read_log`, `get_selection` (what the user has highlighted),
     `screenshot` (the Kognit window as it is now), `remember`,
     `forget`, `recall` for `.kognit/memory.md`, and `todo_add`,

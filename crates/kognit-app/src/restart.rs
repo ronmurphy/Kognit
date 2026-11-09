@@ -12,7 +12,7 @@
 //! `from_tool`.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -49,6 +49,21 @@ static TOOL_ASKED: AtomicBool = AtomicBool::new(false);
 /// locked screen), when nothing can be typed, so the list is still true.
 /// `Mutex::new` and `Vec::new` work in a `static` because they are `const`.
 static UNSAVED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// How many changed files wait in the review (the one on screen and those
+/// queued behind it), as the window last drew. Kept here like `UNSAVED`,
+/// so `restart_kognit` can warn the agent: a restart drops the review.
+static REVIEW_WAITING: AtomicUsize = AtomicUsize::new(0);
+
+/// The app, each frame: how many files wait for review.
+pub fn set_review_waiting(files: usize) {
+    REVIEW_WAITING.store(files, Ordering::Relaxed);
+}
+
+/// How many files wait for review (see `REVIEW_WAITING`).
+pub fn review_waiting() -> usize {
+    REVIEW_WAITING.load(Ordering::Relaxed)
+}
 
 /// How long the `restart_kognit` tool's answer has to reach the agent
 /// before Kognit closes.

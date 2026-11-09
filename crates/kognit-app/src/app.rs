@@ -52,6 +52,10 @@ pub struct KognitApp {
     pending_close: Option<usize>,
     /// The window was asked to close while tabs had unsaved changes.
     pending_quit: bool,
+    /// The restart was asked for by the agent's `restart_kognit` tool,
+    /// whose answer already said that an open review is lost: don't also
+    /// ask about the review at the computer, where nobody may be.
+    review_warning_waived: bool,
     /// The user chose to quit anyway; let the next close request through.
     quit_confirmed: bool,
     /// File ▸ Restart Kognit was chosen: the window is closing so that a
@@ -188,6 +192,7 @@ impl KognitApp {
             settings_page: settings_ui::Page::default(),
             pending_close: None,
             pending_quit: false,
+            review_warning_waived: false,
             quit_confirmed: false,
             restarting: false,
             resize_debug: String::new(),
@@ -1977,13 +1982,45 @@ impl KognitApp {
             let mut decision: Option<bool> = None; // Some(true)=quit, Some(false)=stay
                                                    // The same question serves Quit and Restart; only the words differ.
             let verb = if self.restarting { "restart" } else { "quit" };
-            egui::Window::new("Unsaved changes")
+            // Changes still in the review: closing keeps them on disk but
+            // drops the review, so they would go unreviewed.
+            let waiting = if self.review_warning_waived {
+                0
+            } else {
+                self.review_waiting()
+            };
+            let title = if names.is_empty() {
+                "Review still open"
+            } else {
+                "Unsaved changes"
+            };
+            egui::Window::new(title)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
-                    ui.label(format!("Unsaved: {}", names.join(", ")));
+                    if !names.is_empty() {
+                        ui.label(format!("Unsaved: {}", names.join(", ")));
+                    }
+                    if waiting > 0 {
+                        ui.label(review_warning(waiting, self.restarting));
+                    }
                     ui.horizontal(|ui| {
+                        if names.is_empty() {
+                            // Only the review is at stake: nothing to save.
+                            let anyway = if self.restarting {
+                                "Restart anyway"
+                            } else {
+                                "Quit anyway"
+                            };
+                            if ui.button(anyway).clicked() {
+                                decision = Some(true);
+                            }
+                            if ui.button("Back to the review").clicked() {
+                                decision = Some(false);
+                            }
+                            return;
+                        }
                         if ui.button(format!("Save all and {verb}")).clicked() {
                             match self.editor.save_all() {
                                 Ok(()) if self.editor.dirty().is_empty() => decision = Some(true),
@@ -2015,10 +2052,17 @@ impl KognitApp {
                 Some(false) => {
                     self.pending_quit = false;
                     self.restarting = false;
+                    self.review_warning_waived = false;
                 }
                 None => {}
             }
         }
+    }
+
+    /// How many changed files wait for the user's review: the one on
+    /// screen and those queued behind it.
+    fn review_waiting(&self) -> usize {
+        usize::from(self.review.is_some()) + self.review_queue.len()
     }
 
     /// The agent edited files with its own tools, not through Kognit. Compare
@@ -3090,8 +3134,10 @@ impl eframe::App for KognitApp {
                 .map(|p| p.doc.title())
                 .collect(),
         );
+        crate::restart::set_review_waiting(self.review_waiting());
         // The agent asked for a restart (from the phone, most likely).
         if crate::restart::take_tool_request() {
+            self.review_warning_waived = true;
             self.restart(ctx);
         }
         // New chat with Remote Control on: start its agent now, so the phone
@@ -3238,10 +3284,12 @@ impl eframe::App for KognitApp {
             }
         });
 
-        // A close request with unsaved tabs is turned into a question.
+        // A close request with unsaved tabs, or with changes still waiting
+        // for review (closing drops the review), is turned into a question.
+        let review_at_stake = self.review_waiting() > 0 && !self.review_warning_waived;
         if ctx.input(|i| i.viewport().close_requested())
             && !self.quit_confirmed
-            && !self.editor.dirty().is_empty()
+            && (!self.editor.dirty().is_empty() || review_at_stake)
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pending_quit = true;
@@ -3335,4 +3383,18 @@ impl eframe::App for KognitApp {
         }
         self.resize_edges(ui);
     }
+}
+
+/// The quit and restart question's line about an open review.
+fn review_warning(files: usize, restarting: bool) -> String {
+    let what = if files == 1 {
+        "1 changed file is".to_owned()
+    } else {
+        format!("{files} changed files are")
+    };
+    let verb = if restarting { "Restarting" } else { "Quitting" };
+    format!(
+        "{what} still waiting for your review. {verb} now keeps the changes on \
+         disk but drops the review; you can still check them with git diff."
+    )
 }

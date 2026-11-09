@@ -127,6 +127,11 @@ the same rules:
   (`start_command`, `read_command_output`, `stop_command`) done
   2026-11-09, which both test models asked for. Still to do: presets;
   stopping an agent's background commands when its chat closes.
+- **Keep an open review across a restart.** Quit and restart now warn
+  when changed files still wait for review (2026-11-09), but going ahead
+  still drops the review. Idea: save the queue (path, before, after,
+  applied) under `.kognit/` as it changes and reopen it on the next start,
+  skipping any file whose disk text no longer matches "after".
 - ~~**Debug log capture.**~~ done: `run_command` with `log_name` saves the
   full output with a timestamp per line to `.kognit/logs/`, `log_level`
   sets `RUST_LOG`, and `read_log` tails or regex-searches it with context.

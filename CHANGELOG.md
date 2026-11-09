@@ -9,7 +9,25 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### Reviews after a restart, or of a file a shell and the Edit tool both changed, show the right "before" - commit: pending
+### Quit and restart warn when changed files still wait for review - commit: pending
+- Brad restarted with a review open and it was gone afterwards: a review
+  lives in memory only. The changes stay on disk, so they go unreviewed.
+- Now a close request (Quit, the window's X, File ▸ Restart) with a
+  review open asks first: "2 changed files are still waiting for your
+  review...", with "Restart anyway" / "Quit anyway" and "Back to the
+  review". With unsaved files too, the one question shows both.
+- `restart_kognit` (the agent's tool, mostly used from the phone) is not
+  refused, since a review cannot be finished from the phone, and shows no
+  question; its answer tells the agent the review is lost so it can tell
+  the user to check `git diff`. The count reaches the tools' thread
+  through `restart::set_review_waiting`, like the unsaved list.
+- Keeping the review across a restart is in the roadmap's backlog.
+- Tested: the restart check's unit test covers the note; seen live in
+  the test copy (File ▸ Restart with two files waiting, then Back).
+- Files: `app.rs`, `restart.rs`, `mcp.rs`, `README.md`, `ROADMAP.md`,
+  `docs/AGENT-GUIDE.md`.
+
+### Reviews after a restart, or of a file a shell and the Edit tool both changed, show the right "before" - commit: 80fde33
 - The mystery third file in the locked-screen test: after a restart,
   Kognit reloads the Claude Code session, which replays its history, tool
   calls included. Those replayed calls took "before" snapshots of the

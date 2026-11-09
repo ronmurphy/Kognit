@@ -820,10 +820,21 @@ fn restart_check(workspace: Option<&std::path::Path>) -> Result<String, String> 
          by itself."
             .to_owned()
     };
+    // An open review does not stop the restart (from the phone it could
+    // never be finished first), but it is lost with it: say so, so the
+    // agent tells the user what to check.
+    let review = match crate::restart::review_waiting() {
+        0 => String::new(),
+        n => format!(
+            " Note: {n} changed file(s) were still waiting for the user's review. \
+             The restart drops that review; the changes stay on disk. Tell the \
+             user to check them with `git diff` (or the Git pane)."
+        ),
+    };
     Ok(format!(
         "Kognit restarts in a few seconds, running {}. Your agent process ends \
          with it, so finish your reply now. The new Kognit reopens this folder \
-         and this conversation. {phone}",
+         and this conversation. {phone}{review}",
         program.display()
     ))
 }
@@ -1275,6 +1286,13 @@ mod tests {
         crate::restart::set_unsaved(Vec::new());
         let ok = restart_check(None).unwrap();
         assert!(ok.starts_with("Kognit restarts in a few seconds"), "{ok}");
+        assert!(!ok.contains("waiting for the user's review"), "{ok}");
+        // An open review does not refuse the restart, but the answer says
+        // that it is lost.
+        crate::restart::set_review_waiting(2);
+        let ok = restart_check(None).unwrap();
+        assert!(ok.contains("2 changed file(s) were still waiting"), "{ok}");
+        crate::restart::set_review_waiting(0);
     }
 
     #[tokio::test]
