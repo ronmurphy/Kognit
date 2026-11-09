@@ -9,7 +9,18 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### Quit and restart warn when changed files still wait for review - commit: pending
+### View ▸ Layout stays open while a layout's name is typed - commit: pending
+- Brad's report: clicking the Name box in View ▸ Layout closed the menu
+  (an egui menu closes on any click inside it), so a layout could never
+  be saved by name.
+- The Layout submenu is now a `SubMenuButton` that closes only on a
+  click outside, as the Git pane's branch menu does; its buttons close
+  it themselves. Forgetting a saved layout with × also leaves it open.
+- Tested live in the test copy: click the box, type a name, Save layout;
+  the status bar says it was saved.
+- Files: `app.rs`.
+
+### Quit and restart warn when changed files still wait for review - commit: eb1ff8c
 - Brad restarted with a review open and it was gone afterwards: a review
   lives in memory only. The changes stay on disk, so they go unreviewed.
 - Now a close request (Quit, the window's X, File ▸ Restart) with a

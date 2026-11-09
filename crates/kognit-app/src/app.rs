@@ -1342,7 +1342,15 @@ impl KognitApp {
                     }
                 }
                 ui.separator();
-                ui.menu_button("Layout", |ui| {
+                // A menu normally closes on any click inside it, which shut
+                // this one the moment the name box was clicked, so a layout
+                // could never be saved. This one closes only on a click
+                // outside; its buttons close it themselves (`ui.close()`).
+                let stay_open = egui::containers::menu::MenuConfig::new()
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                let layout_menu =
+                    egui::containers::menu::SubMenuButton::new("Layout").config(stay_open);
+                layout_menu.ui(ui, |ui| {
                     ui.label(egui::RichText::new("Presets").weak().small());
                     for preset in [
                         crate::layout::Preset::CodeFirst,
