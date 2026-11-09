@@ -201,7 +201,7 @@ Files, Editor, Chat, Terminal, Tasks, Changes, Problems, Logs, Memory, To do and
 `egui_tiles` tree (0.18, built against egui 0.37). Every pane keeps a tab
 bar, which is its title and its drag handle: drag a tab to move the pane,
 drop it beside another pane to split, or onto a tab bar to stack. The
-tree is data: it is saved in Settings as JSON on exit and loaded on start,
+tree is data (layouts saved by name in View ▸ Layout are more of the same JSON, in `saved_layouts`): it is saved in Settings as JSON on exit and loaded on start,
 falling back to a preset when it is missing or unparsable. A saved tree
 from before a pane kind existed keeps its shape: the new pane is added to
 the container holding the other bottom panes (the Tasks and Changes

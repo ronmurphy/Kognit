@@ -9,7 +9,20 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### Remote Control: phone in the status bar, QR code, palette switch - commit: pending
+### Saved layouts in View ▸ Layout - commit: pending
+- From Brad's to-do list. View ▸ Layout has a name box and **Save
+  layout**: the current arrangement is kept under that name in the
+  settings (`saved_layouts`, the same `egui_tiles` JSON as the current
+  layout; the same name replaces the old one). Saved layouts are listed
+  under Saved; a click brings one back, × forgets it. A layout saved
+  before a pane existed gains that pane when restored, as the current
+  one does at start.
+- Tested: the settings round trip (with `last_chat`, both TOML tables);
+  live in the gamescope copy: saved "Mine", switched to Agent first,
+  clicked "Mine", and the arrangement came back.
+- Files: `config.rs`, `app.rs`, docs.
+
+### Remote Control: phone in the status bar, QR code, palette switch - commit: 2915c51
 - The rest of the design agreed with Brad. While Remote Control is on,
   the status bar shows a phone and "Remote Control"; clicking it opens a
   window with the link, Copy, a QR code for the phone's camera, and Turn

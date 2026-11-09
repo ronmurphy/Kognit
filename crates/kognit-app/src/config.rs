@@ -102,11 +102,24 @@ pub struct Settings {
     /// locks), so an agent and Remote Control keep working. Off by default.
     #[serde(default)]
     pub keep_awake: bool,
+    /// Pane arrangements the user saved by name (View ▸ Layout), each an
+    /// `egui_tiles` tree as JSON, like `layout_json`. Near the end because
+    /// TOML writes a list of tables after the plain keys.
+    #[serde(default)]
+    pub saved_layouts: Vec<SavedLayout>,
     /// The chat that was open when Kognit last closed, reopened with the
     /// folder at the next start. Last in the struct because TOML writes it
     /// as a table of its own, and tables go after plain keys.
     #[serde(default)]
     pub last_chat: Option<LastChat>,
+}
+
+/// One arrangement saved by name in View ▸ Layout.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedLayout {
+    pub name: String,
+    /// The `egui_tiles` tree as JSON.
+    pub json: String,
 }
 
 /// Which chat to reopen at the next start, and in which folder.
@@ -169,6 +182,7 @@ impl Default for Settings {
             remote_control: false,
             remote_control_name: String::new(),
             keep_awake: false,
+            saved_layouts: Vec::new(),
             last_chat: None,
         }
     }
@@ -345,9 +359,15 @@ mod tests {
             }),
             ..Settings::default()
         };
+        // Saved layouts too: both are tables, which TOML writes last.
+        settings.saved_layouts = vec![SavedLayout {
+            name: "Wide chat".into(),
+            json: r#"{"root":1,"tiles":{}}"#.into(),
+        }];
         let text = toml::to_string_pretty(&settings).unwrap();
         let back: Settings = toml::from_str(&text).unwrap();
         assert_eq!(back.last_chat, settings.last_chat);
+        assert_eq!(back.saved_layouts, settings.saved_layouts);
         // A chat not saved yet has no file name, only its agent session.
         settings.last_chat.as_mut().unwrap().chat_id = None;
         let back: Settings = toml::from_str(&toml::to_string_pretty(&settings).unwrap()).unwrap();

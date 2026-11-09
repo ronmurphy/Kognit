@@ -215,7 +215,9 @@ The window is made of panes (Files, Editor, Chat, Terminal, Tasks,
 Changes, Problems, Logs, Memory, To do, MCP) you can rearrange: drag a pane by its tab, drop it beside
 another pane to split or onto a tab bar to stack. View ▸ Layout has two
 presets, **Code first** (editor in the middle) and **Agent first** (chat
-in the middle), and Reset. The arrangement is remembered.
+in the middle), and Reset. The arrangement is remembered. To keep one of
+your own, type a name in View ▸ Layout and press **Save layout**; it is
+listed there under Saved, to come back to with a click (× forgets it).
 
 **Tasks** lists every command running under Kognit: the assistant's
 (`run_command`, tests, checks, git), an ACP agent's, and whatever your own

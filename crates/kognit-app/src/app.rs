@@ -15,7 +15,7 @@ use kognit_ai::{AnthropicProvider, ModelInfo, Provider};
 use kognit_core::{Decision, DiffReview, Document, Edit};
 
 use crate::chat::{AgentContext, Backend, ChatPanel, HeaderOptions};
-use crate::config::{LastChat, Settings};
+use crate::config::{LastChat, SavedLayout, Settings};
 use crate::doc_tools::{CaretInfo, DocKey, FileChange, FsEvent, SelectionInfo};
 use crate::file_tree::FileTree;
 use crate::review::{review_ui, ReviewAction};
@@ -132,6 +132,8 @@ pub struct KognitApp {
     sleep_block: Option<crate::keep_awake::SleepBlock>,
     /// The Remote Control window (link and QR code) is open.
     show_phone: bool,
+    /// The name typed in View ▸ Layout's "Save as" box.
+    layout_name: String,
 }
 
 impl KognitApp {
@@ -202,6 +204,7 @@ impl KognitApp {
             status: String::new(),
             sleep_block: None,
             show_phone: false,
+            layout_name: String::new(),
         };
         if app.settings.inspection && !app.inspection_active {
             app.start_inspection(&cc.egui_ctx);
@@ -658,6 +661,43 @@ impl KognitApp {
     /// Switch to one of the shipped arrangements and remember it.
     fn apply_preset(&mut self, preset: crate::layout::Preset) {
         self.layout = crate::layout::preset(preset);
+        self.settings.layout_json = crate::layout::save(&self.layout);
+        if let Err(e) = self.settings.save() {
+            tracing::warn!("could not save settings: {e}");
+        }
+    }
+
+    /// View ▸ Layout ▸ Save: keep the current arrangement under `name`,
+    /// replacing one saved under the same name.
+    fn save_layout_as(&mut self, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        let json = crate::layout::save(&self.layout);
+        match self
+            .settings
+            .saved_layouts
+            .iter_mut()
+            .find(|l| l.name == name)
+        {
+            Some(old) => old.json = json,
+            None => self.settings.saved_layouts.push(SavedLayout {
+                name: name.to_owned(),
+                json,
+            }),
+        }
+        self.status = format!("Saved the layout as \u{201c}{name}\u{201d}");
+        if let Err(e) = self.settings.save() {
+            tracing::warn!("could not save settings: {e}");
+        }
+    }
+
+    /// Switch to a layout saved by name, and remember it as the current one.
+    fn restore_layout(&mut self, name: &str, json: &str) {
+        self.status = format!("Layout \u{201c}{name}\u{201d}");
+        // `load` fills in any pane added to Kognit since it was saved.
+        self.layout = crate::layout::load(json, crate::layout::Preset::CodeFirst);
         self.settings.layout_json = crate::layout::save(&self.layout);
         if let Err(e) = self.settings.save() {
             tracing::warn!("could not save settings: {e}");
@@ -1235,6 +1275,51 @@ impl KognitApp {
                             ui.close();
                         }
                     }
+                    // Layouts saved by name: click one to go back to it.
+                    if !self.settings.saved_layouts.is_empty() {
+                        ui.separator();
+                        ui.label(egui::RichText::new("Saved").weak().small());
+                    }
+                    let mut restore = None;
+                    let mut forget = None;
+                    for (i, saved) in self.settings.saved_layouts.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            if ui.button(&saved.name).clicked() {
+                                restore = Some((saved.name.clone(), saved.json.clone()));
+                            }
+                            if ui.small_button("×").on_hover_text("Forget this layout").clicked() {
+                                forget = Some(i);
+                            }
+                        });
+                    }
+                    if let Some((name, json)) = restore {
+                        self.restore_layout(&name, &json);
+                        ui.close();
+                    }
+                    if let Some(i) = forget {
+                        self.settings.saved_layouts.remove(i);
+                        if let Err(e) = self.settings.save() {
+                            tracing::warn!("could not save settings: {e}");
+                        }
+                    }
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        let field = ui.add(
+                            egui::TextEdit::singleline(&mut self.layout_name)
+                                .hint_text("Name")
+                                .desired_width(120.0),
+                        );
+                        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let save = ui
+                            .add_enabled(!self.layout_name.trim().is_empty(), egui::Button::new("Save layout"))
+                            .on_hover_text("Keep this arrangement under the name, to come back to from this menu")
+                            .clicked();
+                        if save || (enter && !self.layout_name.trim().is_empty()) {
+                            let name = std::mem::take(&mut self.layout_name);
+                            self.save_layout_as(&name);
+                            ui.close();
+                        }
+                    });
                     ui.separator();
                     ui.weak(
                         "Drag a pane by its tab to move it; drop it beside\n\

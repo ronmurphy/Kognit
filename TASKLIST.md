@@ -9,4 +9,4 @@
 - [x] File ▸ Restart reopens the chat that was open (resume its Claude Code session, or the saved API chat)
 - [x] Remote Control in Settings (turn on with each new Claude Code session)
 - [x] Remote Control in the palette (on/off), with a phone marker while it is on
-- [ ] add in a 'save layout' option in the view > layout menu, and restore it when it is clicke din the menu
+- [x] add in a 'save layout' option in the view > layout menu, and restore it when it is clicke din the menu
