@@ -8,6 +8,9 @@ members = [
     "crates/kognit-ai",
     "crates/kognit-app",
 ]
+# Other projects cloned under tools/scratch to try them out are not part of
+# this workspace (the folder is git-ignored).
+exclude = ["tools/scratch"]
 
 # Dependencies declared once here, then referenced from each crate with
 # `foo = { workspace = true }`. Keeps versions in sync across crates.

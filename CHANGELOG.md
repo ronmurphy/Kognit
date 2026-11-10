@@ -9,7 +9,7 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### `git_fetch`, `git_push` and a project `[env]` for commands - commit: pending
+### `git_fetch`, `git_push` and a project `[env]` for commands - commit: 6cbee72
 - The rest of the OFR agent's list (`ROADMAP.md`), which is now done.
 - `git_fetch`: a card, `git fetch`, then one sentence on where the
   branch stands against its upstream (level, ahead, behind, diverged),

@@ -321,7 +321,24 @@ the same rules:
   The agent angle makes 2 or 3 more than a copy: the `.rad` format is plain
   JSON, so an agent can draft a window ("a settings dialog with these
   fields") as a `.rad` file, the user adjusts it on the canvas, and the
-  code is generated from that. Waiting on Brad's choice.
+  code is generated from that.
+  **Decided 2026-11-10: not in Kognit.** Brad tried the builder ("more
+  like VB3: usable, not refined") and concluded that Kognit is an editor
+  first. A designer is tied to one toolkit (egui and Rust); a project
+  like OFR, in Godot, would get nothing from it, and Godot has its own.
+  So a designer would be a separate project that is *Kognit compatible*,
+  which needs nothing designer-specific from Kognit:
+  - it keeps its form as a plain text file in the project and writes the
+    generated code beside it, so Kognit's tree, tabs, review and agent
+    see both (the agent can draft or change a form by editing the file);
+  - generated layout and hand-written event code live in separate files,
+    so regenerating never overwrites a handler (the builder's weak spot:
+    it has no events at all);
+  - Kognit starts it like any other program.
+  The one thing worth adding to Kognit for this, and for every toolkit:
+  a `[tools]` table in `kognit.toml` listing a project's own programs
+  ("Designer", "Godot editor", "Run game"), shown in a Tools menu and
+  the palette. An idea, not started.
 - **UI overhaul** (see `docs/UI-DESIGN.md`): ~~1. theme and spacing~~ done;
   ~~2. open documents (Open list + header line)~~ done; ~~3a. custom title
   bar~~ done; ~~3b. command palette~~ done; ~~3c. theme file~~ done; ~~3d.

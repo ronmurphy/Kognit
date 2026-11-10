@@ -20,3 +20,6 @@ demo-workspace/
 # Icon theme tree, tarball and .ico built by assets/icons/package.py from
 # the committed svg/ and png/ files.
 assets/icons/dist/
+
+# Throwaway experiments (other projects cloned to try them out).
+tools/scratch/
