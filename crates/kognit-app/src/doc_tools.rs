@@ -1022,6 +1022,51 @@ impl WorkspaceTools {
         }
     }
 
+    /// `code_map`: what is defined where in the project's code and who
+    /// uses it (`codemap.rs`). Read-only; the files are read afresh on a
+    /// thread of their own, since a big project takes a moment.
+    async fn code_map(&self, input: &Value) -> ToolOutcome {
+        let root = match self.root() {
+            Ok(r) => r.to_path_buf(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        // Owned copies of the arguments, to move into the thread.
+        let text = |key: &str| {
+            input
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        let (name, file, under) = (text("name"), text("file"), text("under"));
+        let unused = input
+            .get("unused")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        // `spawn_blocking`: reading many files would hold up the async
+        // runtime's own threads.
+        let answer = tokio::task::spawn_blocking(move || {
+            let map = crate::codemap::CodeMap::build(&root);
+            if map.defs.is_empty() {
+                return "No definitions found: this folder has no code Kognit maps (Rust, \
+                        Python, GDScript, JavaScript, TypeScript, Go, shell)."
+                    .to_owned();
+            }
+            match (name, file, unused) {
+                (Some(name), _, _) => map.about_name(&name),
+                (None, Some(file), _) => map.about_file(&file),
+                (None, None, true) => map.unused_report(under.as_deref()),
+                (None, None, false) => map.summary(),
+            }
+        })
+        .await;
+        match answer {
+            Ok(text) => ToolOutcome::Ok(text),
+            Err(e) => ToolOutcome::Err(format!("the code map could not be built: {e}")),
+        }
+    }
+
     /// `project_tools`: the project's Tools menu as a list; with `find`,
     /// the programs installed on this computer that match, for adding one.
     fn project_tools(&self, input: &Value) -> ToolOutcome {
@@ -2797,6 +2842,31 @@ impl ToolExecutor for WorkspaceTools {
                 }),
             ),
             ToolSpec::new(
+                "code_map",
+                "A map of the project's code: what is defined where and who uses it. \
+                 Ask it before searching by hand. With `name`: where that function, \
+                 type or class is defined, and every file that uses it, with counts \
+                 and line numbers. With `file`: what that file defines (and how used \
+                 each thing is), which files it uses code from and which use it. With \
+                 `unused: true`: definitions whose name appears nowhere else, as \
+                 suspects for dead code (`under` narrows it to a folder). With no \
+                 arguments: an overview and the most used names. Read-only, from the \
+                 files on disk. It matches names in the text with no compiler (Rust, \
+                 Python, GDScript, JavaScript, TypeScript, Go, shell; Godot scenes and \
+                 HTML are read for mentions): things sharing a name are counted \
+                 together, and 'unused' must be checked before anything is removed.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "A function, type or class name, exactly as defined (e.g. \"load_config\")." },
+                        "file": { "type": "string", "description": "A file, by its path from the project folder." },
+                        "unused": { "type": "boolean", "description": "List the definitions nothing else mentions." },
+                        "under": { "type": "string", "description": "With unused: only files whose path starts with this (e.g. \"src/ui\")." }
+                    },
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
                 "project_tools",
                 "List this project's tools: the programs its work needs, by name, with \
                  the command each runs (the user's Tools menu; kept in kognit.toml's \
@@ -2910,6 +2980,7 @@ impl ToolExecutor for WorkspaceTools {
             "remember" => self.remember(input),
             "forget" => self.forget(input),
             "recall" => self.recall(),
+            "code_map" => self.code_map(input).await,
             "project_tools" => self.project_tools(input),
             "add_project_tool" => self.add_project_tool(input).await,
             "remove_project_tool" => self.remove_project_tool(input),
@@ -3904,6 +3975,32 @@ mod tests {
             .await);
         let out = ok(t.execute("project_tools", &json!({})).await);
         assert!(out.contains("no tools yet"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn code_map_answers_from_the_files_on_disk() {
+        let ws = temp_ws();
+        std::fs::write(ws.join("a.rs"), "pub fn helper() {}\nfn spare() {}\n").unwrap();
+        std::fs::write(ws.join("b.rs"), "fn main() {\n    helper();\n}\n").unwrap();
+        let mut t = WorkspaceTools::new(Some(ws.clone()), None, "", CaretInfo::default());
+        let ask = |out: ToolOutcome| match out {
+            ToolOutcome::Ok(s) => s,
+            other => panic!("{other:?}"),
+        };
+        // No card: it only reads.
+        let out = ask(t.execute("code_map", &json!({"name": "helper"})).await);
+        assert!(out.contains("fn helper is defined at a.rs:1"), "{out}");
+        assert!(out.contains("- b.rs: 1 (line 2)"), "{out}");
+        let out = ask(t.execute("code_map", &json!({"unused": true})).await);
+        assert!(out.contains("fn spare"), "{out}");
+        assert!(!out.contains("fn helper"), "{out}");
+        let out = ask(t.execute("code_map", &json!({"file": "b.rs"})).await);
+        assert!(
+            out.contains("Uses code from 1 files:\n- a.rs: 1 uses"),
+            "{out}"
+        );
+        let out = ask(t.execute("code_map", &json!({})).await);
+        assert!(out.contains("3 definitions in 2 code files"), "{out}");
     }
 
     #[tokio::test]

@@ -79,6 +79,16 @@ use it from the phone). In the app it is **Help ▸ How to…**.
   menus; **F5** starts it, and while it runs the button is a stop (■,
   **Shift+F5**). Whatever the project is written in,
   this is how Kognit fits it: nothing here is specific to one toolkit.
+- A code map for the agent. `code_map` answers in one call what
+  otherwise takes a round of searches: who uses this function or type
+  (files, counts, line numbers), what a file defines and which files it
+  depends on, and which definitions nothing else mentions (suspects for
+  dead code). It works by matching names across the project's code,
+  with no compiler, for Rust, Python, GDScript, JavaScript, TypeScript,
+  Go and shell, so it is quick and works on any of them, and it is
+  approximate: same-named things are counted together and "unused" is
+  something to check, not a verdict. From a terminal:
+  `kognit --code-map <folder> [unused | name <name> | file <path>]`.
 - `/exit` or `/quit` in the chat ends it, as in a terminal: the chat is
   saved, its agent stopped, the folder left open. No new agent starts
   until you type again, even with Remote Control on.
@@ -512,6 +522,7 @@ secrets; `git_fetch` says how far the branch is ahead of or behind its
 remote, and `git_push` pushes it (never forced) after a card listing the
 commits; `project_tools`, `run_project_tool`, `add_project_tool` and
 `remove_project_tool` list, start and change the project's Tools menu;
+`code_map` says who uses what across the project's code;
 `get_selection`, `screenshot`
 and the memory tools (`remember`, `forget`, `recall`) work as they do for
 the built-in assistant. Commands still ask you first on the usual card. Nothing

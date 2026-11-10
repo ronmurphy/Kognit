@@ -24,3 +24,9 @@
 - [x] indent guides in the editor
 - [ ] code folding (waits for Kognit's own text view: egui's TextEdit, which the editor is built on, cannot hide lines; the Outline pane covers finding your way meanwhile)
 - [x] minimap (a maybe: it costs width)
+
+## Code map (2026-11-10)
+
+- [x] `code_map` for the agent: who uses a function or type, what a file depends on, what looks unused
+- [ ] a Code map pane for the user: the same as clickable lists (pick a function, see its users; pick a file, see what it depends on; the suspects)
+- [ ] a node graph of the files: a node per file, a line where one uses another's code, thicker for more uses

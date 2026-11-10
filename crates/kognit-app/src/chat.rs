@@ -4061,6 +4061,7 @@ mod tests {
             "git_commit",
             "git_fetch",
             "git_push",
+            "code_map",
             "project_tools",
             "add_project_tool",
             "remove_project_tool",

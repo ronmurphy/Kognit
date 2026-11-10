@@ -76,6 +76,7 @@ pub const TOOLS: &[&str] = &[
     "remember",
     "forget",
     "recall",
+    "code_map",
     "project_tools",
     "add_project_tool",
     "remove_project_tool",
@@ -122,7 +123,10 @@ lists the programs the project names for its work (the user's Tools menu: its \
 game, an editor, a server); run_project_tool starts one by name, in the \
 background like start_command, and add_project_tool adds one after a card. \
 Start a program the project has a tool for through that tool, so it runs the \
-way the project says. restart_kognit restarts Kognit to run a new \
+way the project says. code_map says who uses a function or type, what a file \
+depends on, and what looks unused, in one call, by matching names across the \
+project's code: use it before a round of searches, and check its 'unused' \
+suspects before removing anything. restart_kognit restarts Kognit to run a new \
 build; call it only when the user asks. Where these descriptions mention \
 edit_document, write_document, open_file or pending edits, that is about \
 Kognit's built-in assistant: your edits are already on disk.";

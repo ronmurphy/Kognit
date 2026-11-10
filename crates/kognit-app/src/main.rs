@@ -12,6 +12,7 @@ mod chat;
 mod chats;
 mod claude_sessions;
 mod code_theme;
+mod codemap;
 mod config;
 mod connect;
 mod doc_tools;
@@ -94,6 +95,25 @@ fn main() -> eframe::Result {
             std::process::exit(2);
         };
         std::process::exit(theme::check_theme_file(std::path::Path::new(path)));
+    }
+
+    // `kognit --code-map <folder> [unused | name <name> | file <path>]`:
+    // print the code map (what the agent's `code_map` tool answers) and
+    // exit, no window. For a look at a project from a terminal.
+    if args.first().map(String::as_str) == Some("--code-map") {
+        let Some(folder) = args.get(1) else {
+            eprintln!("usage: kognit --code-map <folder> [unused | name <name> | file <path>]");
+            std::process::exit(2);
+        };
+        let map = codemap::CodeMap::build(std::path::Path::new(folder));
+        let answer = match (args.get(2).map(String::as_str), args.get(3)) {
+            (Some("unused"), under) => map.unused_report(under.map(String::as_str)),
+            (Some("name"), Some(name)) => map.about_name(name),
+            (Some("file"), Some(file)) => map.about_file(file),
+            _ => map.summary(),
+        };
+        println!("{answer}");
+        return Ok(());
     }
 
     let start_path: Option<PathBuf> = args.first().map(PathBuf::from);

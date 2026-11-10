@@ -143,6 +143,7 @@ the trait in `doc_tools.rs` as `WorkspaceTools`, which exposes these tools:
 | `web_search` / `fetch_url` | network (`web.rs`) | API backend only (Claude Code has its own); a page as Markdown, public addresses only, each redirect checked; `fetch_url` asks first outside documentation and code hosts, because a URL can carry data out |
 | `git_commit` | shell | `git add` + `git commit --only` of the named paths; ignored and secret-named files refused; **approval required** |
 | `git_fetch` / `git_push` | shell, network | `git fetch`, then the branch's standing against its upstream; `git push` of the checked-out branch (`-u origin <branch>` when it has no upstream), never forced, the card listing the commits. Prompts are off (`GIT_TERMINAL_PROMPT=0`), so a remote that wants a password fails instead of hanging; **approval required** |
+| `code_map` | filesystem (`codemap.rs`) | read-only; definitions, their users and the "possibly unused" list, by matching names |
 | `project_tools` / `add_project_tool` / `remove_project_tool` / `run_project_tool` | `kognit.toml`, `.kognit/tools.toml`, shell | the project's Tools menu (`project_tools.rs`): list (and search installed programs), add (**approval required**), remove, and start one by name, which is `start_command` with the tool's command (**approval required**) |
 | `rename_file` / `delete_file` | filesystem | **approval required**; reported back as `FsEvent`s |
 | `remember` / `forget` / `recall` | `.kognit/memory.md` | append a note; remove notes; read the notes |
@@ -160,6 +161,28 @@ of the command. Git commands do not get it: a project that moves
 `XDG_CONFIG_HOME` would otherwise take git's identity away. The point is
 agent-first safety: a project rule ("each test run has its own data
 folder") becomes the default rather than something to remember.
+
+**The code map** (`codemap.rs`). "Who uses this?" without a compiler,
+the way Brad once wrote such a tool: find the definitions, then count
+the names. The definitions come from the Outline's line scanner, so
+every language it knows is covered. The counting is where the care is,
+because names collide: a project's own `push` must not be credited with
+every `list.push(x)`. So each word is recorded with how it is written
+(after a `.` or not; followed by `(`, `!`, `::` or nothing) and each
+definition has a `Form` saying which of those are uses of it: a function
+that stands alone only `name(…)`, a method any call, a macro `name!`, a
+module `name::`, a type any mention. A method also carries its owner's
+names (the `impl` type, the class, a GDScript file's `class_name` and
+file name) and is only looked for in files that say one of them.
+"Possibly unused" is "no appearance beyond its definitions" (for a
+function that stands alone, no appearance not after a `.`), minus what
+is reached without being named: tests, trait methods, `main`, modules,
+an engine's callbacks. Files come from `git ls-files` when there is a
+repository, so ignored copies and build output are not taken for the
+project; a file too large to read is named in the answer, since what it
+uses then looks unused. Everything is rebuilt per call (under a second
+for 340 files), so there is no cache to go stale. `main.rs` has
+`--code-map` to print the same answers from a terminal.
 
 **The project's tools** (`project_tools.rs`). Kognit knows no toolkit; a
 project says which programs its work needs, as name and command, and
@@ -750,7 +773,8 @@ one inside Kognit and `acp.rs` puts it in that list. Claude Code then has
   `read_command_output`, `stop_command`, `get_diagnostics`,
   `run_tests`, `get_selection`, `insert_at_cursor`, `git_status`,
   `git_diff`, `git_log`, `git_show`, `git_blame`, `git_commit`,
-  `git_fetch`, `git_push`, the four project-tool tools, `screenshot`, `remember`, `forget`, `recall`: the same `WorkspaceTools`
+  `git_fetch`, `git_push`, `code_map`, the four project-tool tools,
+  `screenshot`, `remember`, `forget`, `recall`: the same `WorkspaceTools`
   the API backend uses, so approvals are the same cards (on the agent's
   interact channel), commands land in the same Tasks pane and terminal,
   diagnostics in the same Problems tab. Plus one of the server's own,

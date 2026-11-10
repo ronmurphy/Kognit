@@ -9,7 +9,40 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### An optional minimap - commit: pending
+### A code map for the agent: who uses what - commit: pending
+- Brad's idea, from a tool he once wrote in JavaScript: look through
+  the source for code blocks and their names, then work out who calls
+  what and what nothing calls. As an agent tool first; a pane and a
+  node graph for the user come after (on the to-do list).
+- New tool `code_map` (ACP agents and the built-in assistant, no card):
+  `name` gives a definition and every file that uses it with counts and
+  line numbers; `file` gives what a file defines, the files it uses
+  code from and the files that use it; `unused: true` lists definitions
+  whose name appears nowhere else; no arguments gives an overview.
+  Also `kognit --code-map <folder> …` from a terminal.
+- It matches names with no compiler, built on the Outline's scanner
+  (Rust, Python, GDScript, JavaScript, TypeScript, Go, shell). What
+  keeps it honest: a use is told by how it is written (a free function
+  is not credited with `.name(…)` calls), a method is only looked for
+  in files that name its type or script, tests, trait methods and
+  engine callbacks are not called unused, git-ignored files are left
+  out, and every answer says it is a match of names.
+- The outline scanner now checks what follows a name (`fn x(`, `type
+  X =`), so prose in a multi-line string is not taken for a definition.
+- Tried on real projects while building: on Kognit (74 files) the only
+  suspects are three framework-called methods in a Python test script;
+  on OFR (343 files, 5,133 definitions, about a second) six, of which
+  the one checked by hand, `set_look`, is indeed named only in a
+  comment. Early runs showed the traps: a 1 MB file limit hid OFR's two
+  largest scripts and made 87 things look unused, and scratch copies
+  that git ignores were being counted.
+- Tested: unit tests for the forms of use, owners, suspects, scenes and
+  comments. No agent has called the tool yet.
+- Files: `codemap.rs` (new), `outline.rs`, `doc_tools.rs`, `mcp.rs`,
+  `chat.rs`, `main.rs`, `README.md`, `ARCHITECTURE.md`,
+  `docs/AGENT-GUIDE.md`, `TASKLIST.md`.
+
+### An optional minimap - commit: e6d127f
 - Ninth of the Godot ideas, the one marked "maybe". **View ▸ Minimap**
   shows the file small at the right of the editor (a bar per line, as
   long as the line and indented like it; a long file is squeezed to

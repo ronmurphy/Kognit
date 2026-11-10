@@ -166,6 +166,28 @@ disk first so the command sees them, and they stay reviewable):
   `filter` reruns one test or module; `log_name` keeps the whole output
   (passing tests' prints too) for `read_log`.
 
+The code map:
+
+- `code_map(name?, file?, unused?, under?)`: what is defined where in the
+  project's code, and who uses it. One call in place of a round of
+  searches. With `name`: where that function, type or class is defined
+  and every file that uses it, with counts and line numbers. With `file`:
+  what the file defines and how used each thing is, the files it uses
+  code from, the files that use it. With `unused: true`: definitions
+  whose name appears nowhere else (`under` narrows it to a folder). With
+  nothing: an overview and the most used names. Read-only, no approval,
+  read from the files on disk each time.
+- It matches names in the text, with no compiler (Rust, Python,
+  GDScript, JavaScript, TypeScript, Go, shell; Godot scenes and HTML
+  count as mentions; files git ignores are left out). So: things that
+  share a name are counted together and the answer says so; a method is
+  only looked for in files that name its type; and "unused" means "its
+  name is written nowhere else", which is a suspect, not a verdict.
+  Before removing one, read it and think about what could reach it
+  without naming it (a framework, a callback, a name built at run time).
+  For Rust, the compiler's own dead-code warnings (`get_diagnostics`)
+  are exact; trust those over this.
+
 The project's tools (the user's Tools menu):
 
 - A project names the programs its work needs, each with the command that
@@ -332,6 +354,13 @@ is the client. What it does around you:
     has moved). `git_push`: a card listing the commits, then a push of
     the checked-out branch to its upstream (to `origin` as a new branch
     if it has none). Never forced. Push only when the user asks.
+  - `code_map(name?, file?, unused?)`: who uses a function or type
+    (files, counts, line numbers), what a file defines and depends on,
+    and which definitions nothing else mentions. One call in place of
+    several searches: ask it first. It matches names with no compiler,
+    so same-named things are counted together and "unused" is a suspect
+    to check, never proof (for Rust, the compiler's dead-code warnings
+    are exact).
   - `project_tools`, `run_project_tool(name)`, `add_project_tool(name,
     command)`, `remove_project_tool(name)`: the programs this project
     names for its work (the user's Tools menu; the "This session" block

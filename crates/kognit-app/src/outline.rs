@@ -58,6 +58,18 @@ pub fn supported(path: Option<&Path>) -> bool {
     kind_of(path).is_some()
 }
 
+/// Whether this is a kind of *code* Kognit finds definitions in (not
+/// Markdown or TOML, whose outlines are headings and tables), and how a
+/// comment to the end of the line starts in it. For the code map
+/// (`codemap.rs`), which builds on the outline.
+pub fn code_comment(path: Option<&Path>) -> Option<&'static str> {
+    match kind_of(path)? {
+        Kind::Rust | Kind::Script | Kind::Go => Some("//"),
+        Kind::Python | Kind::Gdscript | Kind::Shell => Some("#"),
+        Kind::Markdown | Kind::Toml => None,
+    }
+}
+
 /// The outline of `text`, a file of the kind `path`'s extension says.
 pub fn outline(path: Option<&Path>, text: &str) -> Vec<Item> {
     match kind_of(path) {
@@ -226,11 +238,39 @@ fn keyword_and_name(line: &str, keywords: &[&str]) -> Option<String> {
             return (!name.is_empty()).then(|| format!("{keyword} ({inside}) {name}"));
         }
         let name = name_at(rest);
-        if !name.is_empty() {
+        if !name.is_empty() && follows_a_definition(keyword, rest[name.len()..].trim_start()) {
             return Some(format!("{keyword} {name}"));
         }
     }
     None
+}
+
+/// Whether `after`, the text following a name, is what follows the name
+/// in a real definition of this kind. It is what tells `fn load(…)` from
+/// a line of prose in a multi-line string that happens to start with
+/// "fn " or "type ".
+fn follows_a_definition(keyword: &str, after: &str) -> bool {
+    let next = after.chars().next();
+    match keyword {
+        // A function's name is followed by its parameters (or by its type
+        // parameters, `fn make<T>(`).
+        "fn" | "def" | "func" => matches!(next, Some('(' | '<')),
+        // JavaScript's `function name(`; a shell's `function name {`.
+        "function" => matches!(next, Some('(' | '<' | '{')),
+        // `type Name = …;`, `type Name<T> = …`, `type Name: Bound;`.
+        "type" => {
+            matches!(next, Some('=' | '<' | ':' | ';'))
+                // Go: `type Tree struct {`.
+                || after.starts_with("struct")
+                || after.starts_with("interface")
+                || after.starts_with("func")
+        }
+        "mod" => matches!(next, Some('{' | ';')),
+        "struct" | "enum" | "trait" => {
+            matches!(next, None | Some('{' | '(' | '<' | ';' | ':')) || after.starts_with("where")
+        }
+        _ => true,
+    }
 }
 
 /// The name `text` starts with: letters, digits, `_`, and `.` or `:` as in
