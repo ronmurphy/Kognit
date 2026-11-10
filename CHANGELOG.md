@@ -9,7 +9,29 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### `kognit --help` prints help, and an unknown option starts nothing - commit: pending
+### Find in files - commit: pending
+- A **Search** tab in the bottom panel, and **Ctrl+Shift+F** (Edit ▸
+  Find in Files, the palette) to call it up with the keyboard in its
+  box, looking for the editor's selection if there is one. Before this
+  there was Ctrl+F in one file and Ctrl+P for file names.
+- Type and, a quarter of a second after the last keystroke, the
+  matching lines are listed by file with the matches picked out; a
+  click opens the editor at the line. Switches for case, whole words
+  and regular expressions; an "In files" box (`src/`, `*.rs`, `!*.md`).
+- Searches the files git tracks or would track (the code map's list),
+  so ignored folders are left out; skips files that are not text or are
+  over 4 MB; stops listing at 5,000 lines (500 in one file). A newer
+  search calls an older one off, so the list is never a stale one.
+- Limits, said in the README: it reads the disk (not unsaved text),
+  and does not search again by itself when files change.
+- Tried in the test copy on the zustand clone: 342 lines in 28 files in
+  0.01 s, the switches, a click through to the line. Ctrl+Shift+F is
+  taken before the editor sees it, since the editor's Ctrl+F would
+  otherwise answer to it.
+- Files: `search_pane.rs` (new), `layout.rs`, `app.rs`, `palette.rs`,
+  `codemap.rs`, docs.
+
+### `kognit --help` prints help, and an unknown option starts nothing - commit: 4fe3f88
 - Found by OFR's agent: `kognit --help` started the app (it took
   `--help` for a folder to open), which is a second Kognit beside the
   one in use. Now `--help` and `-h` print what Kognit takes,

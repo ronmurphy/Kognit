@@ -218,6 +218,20 @@ Click the **Outline** tab beside Files and Git. It lists the functions
 and types of the file in the editor (or the headings of a Markdown
 file). Click one to go to it; type in the filter box to narrow the list.
 
+### Find text in all the project's files
+
+Press **Ctrl+Shift+F** (or Edit ▸ Find in Files). The **Search** tab
+opens with the cursor in its box; if you had text selected in the
+editor, it looks for that. Type, and the matching lines appear grouped
+by file a moment after you stop. Click a line to open the editor there.
+
+**Aa** makes upper and lower case count, **ab** finds whole words only,
+and **.\*** reads what you typed as a regular expression. The second box
+narrows the search to some files: `src/`, `*.rs`, or `!*.md` to leave
+files out, with commas between several. Files that git ignores (build
+output, downloaded packages) are not searched. Press Enter or the
+refresh button to search again after files have changed.
+
 ### See who uses a function, and what looks unused
 
 Put the cursor on a function's or a type's name and press **Shift+F12**.

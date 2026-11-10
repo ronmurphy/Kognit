@@ -125,6 +125,8 @@ pub struct KognitApp {
     git: crate::git_pane::GitPane,
     /// The Code map pane, and the reading of the map in the background.
     code_map: crate::codemap_pane::CodeMapPane,
+    /// The Search pane: find in files.
+    search: crate::search_pane::SearchPane,
     /// The Web pane (beside the Editor): pages read as Markdown.
     web: crate::web_pane::WebPane,
     /// The MCP pane: what the agent does with Kognit's tools.
@@ -260,6 +262,7 @@ impl KognitApp {
             todo: crate::todo::TodoPane::default(),
             git: crate::git_pane::GitPane::default(),
             code_map: crate::codemap_pane::CodeMapPane::default(),
+            search: crate::search_pane::SearchPane::default(),
             web: crate::web_pane::WebPane::default(),
             mcp_pane: crate::mcp_pane::McpPane::default(),
             usage_pane: crate::usage_pane::UsagePane::default(),
@@ -1436,6 +1439,10 @@ impl KognitApp {
                     self.editor.open_find();
                     ui.close();
                 }
+                                if item(ui, true, "Find in Files…", "Ctrl+Shift+F") {
+                    self.find_in_files();
+                    ui.close();
+                }
                 if item(ui, true, "Look Up in the Web Pane", "F1") {
                     self.look_up(ctx);
                     ui.close();
@@ -1568,7 +1575,7 @@ impl KognitApp {
                 if ui
                     .add(
                         egui::Button::new(format!(
-                            "{} Panel (Terminal, Tasks, Changes, Problems, Logs, Memory, To do, MCP, Usage, Code map)",
+                            "{} Panel (Terminal, Tasks, Changes, Problems, Logs, Memory, To do, MCP, Usage, Code map, Search)",
                             tick(self.settings.terminal_open)
                         ))
                         .shortcut_text("Ctrl+`"),
@@ -1599,11 +1606,15 @@ impl KognitApp {
                         "Tokens Claude Code has used on this computer, by day, and this \
                          session's context and plan limits.",
                     ),
-                    (
+                                        (
                         crate::layout::Pane::CodeMap,
                         "Who uses each function and type, what each file is tied to, \
                          and what looks unused. Shift+F12 asks about the word at the \
                          cursor.",
+                    ),
+                    (
+                        crate::layout::Pane::Search,
+                        "Find text in every file of the project (Ctrl+Shift+F).",
                     ),
                 ] {
                     let showing = self.settings.terminal_open
@@ -1942,6 +1953,18 @@ impl KognitApp {
         self.code_map.ask(&word);
         self.show_code_map();
         self.status = format!("Who uses \"{word}\": see the Code map pane");
+    }
+
+    /// Ctrl+Shift+F: show the Search pane with the keyboard in its box,
+    /// looking for the editor's selection if there is one.
+    fn find_in_files(&mut self) {
+        if self.files.root().is_none() {
+            self.status = "Open a folder to search its files".into();
+            return;
+        }
+        self.search.open(self.editor.selected_text());
+        self.settings.terminal_open = true;
+        crate::layout::activate(&mut self.layout, crate::layout::Pane::Search);
     }
 
     /// Show the bottom panel on its Code map tab.
@@ -2501,6 +2524,11 @@ impl KognitApp {
                         // A link in it opens a file at a line, like a row
                         // of the Problems tab.
                         if let Some(place) = self.code_map.ui(ui, p) {
+                            *jump = Some(place);
+                        }
+                    }
+                    Pane::Search => {
+                        if let Some(place) = self.search.ui(ui, p) {
                             *jump = Some(place);
                         }
                     }
@@ -3714,6 +3742,16 @@ impl KognitApp {
         }) {
             self.look_up(ctx);
         }
+        // Ctrl+Shift+F: find in files. Taken here, before the editor sees
+        // the keys: its own Ctrl+F would take Ctrl+Shift+F for itself.
+        if ctx.input_mut(|i| {
+            i.consume_shortcut(&egui::KeyboardShortcut::new(
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                egui::Key::F,
+            ))
+        }) {
+            self.find_in_files();
+        }
         // Shift+F12: who uses the word at the cursor (the Code map pane).
         if ctx.input_mut(|i| {
             i.consume_shortcut(&egui::KeyboardShortcut::new(
@@ -3872,6 +3910,7 @@ impl KognitApp {
             C::GoToLine => self.editor.open_goto(),
             C::LookUp => self.look_up(ctx),
             C::WhoUses => self.who_uses(),
+            C::FindInFiles => self.find_in_files(),
             C::ShowCodeMap => {
                 self.show_code_map();
                 self.code_map.focus_search();
@@ -4388,6 +4427,7 @@ impl eframe::App for KognitApp {
         // The code map is read when a folder opens, and kept fresh while
         // its pane is on screen.
         self.code_map.poll(ctx, self.files.root());
+        self.search.poll(ctx, self.files.root());
         layout::set_visible(&mut self.layout, Pane::Chat, self.settings.show_chat);
         for pane in Pane::BOTTOM {
             layout::set_visible(&mut self.layout, pane, self.settings.terminal_open);

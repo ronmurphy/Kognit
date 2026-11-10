@@ -337,6 +337,21 @@ plain text. The file's language goes in front of the word (`retain` in
 a `.rs` file is searched as "rust retain"), so the answer is about that
 language. Also Edit ▸ Look Up in the Web Pane and the palette.
 
+### Find in files (Ctrl+Shift+F)
+
+The **Search** tab, in the bottom panel, finds text in every file of
+the project: type, and a moment after you stop the matching lines are
+listed by file, the matches picked out; a click opens the editor at the
+line. Three switches (**Aa** case, **ab** whole words, **.\*** regular
+expression) and an "In files" box (`src/`, `*.rs`, `!*.md`, with commas
+between) narrow it. Ctrl+Shift+F shows the tab and looks for the
+editor's selection, if there is one. It searches the files git tracks
+or would track, so ignored folders (build output, `node_modules`) are
+left out, as are files that are not text or are over 4 MB; a search
+stops listing at 5,000 lines. It reads the files on disk, so text you
+have typed and not saved is not in it, and after files change the list
+is as it was until you press Enter or the refresh button.
+
 ### Code map (Shift+F12)
 
 The **Code map** tab, in the bottom panel, is the project's code as
@@ -385,7 +400,7 @@ cargo run --release -p kognit-app -- /path/to/a/folder
 ```
 
 The window is made of panes (Files, Editor, Chat, Terminal, Tasks,
-Changes, Problems, Logs, Memory, To do, MCP, Usage, Code map) you can rearrange: drag a pane by its tab, drop it beside
+Changes, Problems, Logs, Memory, To do, MCP, Usage, Code map, Search) you can rearrange: drag a pane by its tab, drop it beside
 another pane to split or onto a tab bar to stack. View ▸ Layout has two
 presets, **Code first** (editor in the middle) and **Agent first** (chat
 in the middle), and Reset. The arrangement is remembered. To keep one of

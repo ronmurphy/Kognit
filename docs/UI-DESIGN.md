@@ -180,6 +180,16 @@ its headings, indented as they nest; a filter box; the cursor's row
 marked; click to jump. Movable like any pane (under the Open list is
 Godot's arrangement).
 
+### Search pane (done: `search_pane.rs`)
+
+A tab in the bottom panel. One line of controls: the query, three small
+switches (Aa, ab, .*), an "In files" box, and at the right the count
+("342 lines in 28 files (0.01 s)") and a refresh button. Below, one
+list: a row per file (name in bold, its count), under it a row per
+matching line, the line number then the line in the small monospace
+face with each match on the "active" colour. Rows never wrap. A click
+on a line opens the editor there; on a file, at its first match.
+
 ### Code map pane (done: `codemap_pane.rs`)
 
 A tab in the bottom panel. One line of controls: a search box, three

@@ -193,6 +193,17 @@ a file's answers are data first (`NameReport`, `FileReport`); the text
 the agent reads and the rows the pane draws are both written from them,
 so the two cannot disagree.
 
+**The Search pane** (`search_pane.rs`) is find in files, built the same
+way: `poll` each frame, the search on a thread of its own, the answer
+over a channel. A search starts a quarter of a second after the last
+change to its controls. Each has a number; starting one moves a shared
+counter on, a worker checks the counter between files and gives up when
+it is no longer its own, and an answer that arrives with an old number
+is dropped. So typing fast never shows a stale list. The files are the
+code map's list (`codemap::project_files`, git's view of the project),
+and plain text is searched as an escaped regular expression, so the
+three switches are one code path.
+
 **The Code map pane** (`codemap_pane.rs`) follows the Git pane's
 pattern: the app calls `poll` every frame; the map is read on a thread
 of its own when a folder opens and its reply comes back over a channel;

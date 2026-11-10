@@ -34,6 +34,8 @@ mod palette;
 mod phone;
 mod project_tools;
 mod restart;
+mod search_pane;
+
 mod review;
 mod screenshot;
 mod session;

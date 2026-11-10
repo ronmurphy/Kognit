@@ -2153,7 +2153,7 @@ fn pascal_case(snake: &str) -> String {
 /// `.gitignore` leaves out (build output, vendored code, scratch copies)
 /// is not counted as the project's code. Outside a repository, or
 /// without git, every file under the folder but the usual noise.
-fn project_files(root: &Path) -> Vec<std::path::PathBuf> {
+pub fn project_files(root: &Path) -> Vec<std::path::PathBuf> {
     let listed = std::process::Command::new("git")
         .arg("-C")
         .arg(root)

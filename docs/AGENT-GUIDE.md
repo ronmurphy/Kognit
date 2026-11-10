@@ -328,8 +328,9 @@ is the client. What it does around you:
   editor (pages read as Markdown: docs.rs, crates.io, web searches; the
   user may paste a page into the chat from there), an MCP pane
   listing each call you make to Kognit's tools with its arguments and
-  result, and a Code map pane showing what `code_map` tells you (who
-  uses a name, a file's ties, the unused suspects) as lists of links.
+  result, a Code map pane showing what `code_map` tells you (who
+  uses a name, a file's ties, the unused suspects) as lists of links,
+  and a Search pane (find in files, Ctrl+Shift+F).
   A picture file you name in a reply (`scratch/preview.png`) is drawn
   under the reply, so you can show
   rather than describe. A `path:line` in a reply (`src/ui/panel.gd:505`)
