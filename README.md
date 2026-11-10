@@ -352,6 +352,10 @@ prompt cache's writes and reads, counted from its transcripts in
 `~/.claude/projects`.
 
 **Problems** shows the last check's diagnostics, click one to jump to it.
+The editor's header line says how many of them are in the open file ("2
+errors, 1 warning"; a click shows the tab), and the tab's header has a
+toggle per kind with its count, to hide the warnings and see only the
+errors, say.
 A project names its own checker in a committed `kognit.toml` at the root
 (a personal `.kognit/kognit.toml` overrides it):
 

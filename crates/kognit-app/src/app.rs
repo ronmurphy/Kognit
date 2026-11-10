@@ -1892,6 +1892,31 @@ impl KognitApp {
         self.nav_here = now;
         // The header line's two buttons: enabled, and clicked?
         self.editor.nav_enabled = (self.nav.can_go_back(), self.nav.can_go_forward());
+        // And its problem count: what the last check found in this file.
+        self.editor.problem_counts = self.problems_in_open_file();
+        if std::mem::take(&mut self.editor.problems_clicked) {
+            self.settings.terminal_open = true;
+            crate::layout::activate(&mut self.layout, crate::layout::Pane::Problems);
+        }
+    }
+
+    /// How many errors and warnings the Problems tab holds for the file in
+    /// the editor. A diagnostic names its file relative to the folder.
+    fn problems_in_open_file(&self) -> (usize, usize) {
+        let (Some(root), Some(path)) = (self.files.root(), self.editor.doc.path()) else {
+            return (0, 0);
+        };
+        let (mut errors, mut warnings) = (0, 0);
+        for d in &self.bottom.problems {
+            if root.join(&d.file) == path {
+                match d.level.as_str() {
+                    "error" => errors += 1,
+                    "warning" => warnings += 1,
+                    _ => {}
+                }
+            }
+        }
+        (errors, warnings)
     }
 
     /// A jump within Kognit is about to move the cursor (a link, a row in

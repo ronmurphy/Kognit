@@ -9,7 +9,17 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### Look up the word at the cursor (F1) - commit: pending
+### The open file's problem count in the editor header - commit: pending
+- Fourth of the Godot ideas (its "⚠ 8" under the code). The header line
+  of the editor shows what the last check found in the open file, "2
+  errors, 1 warning", red when there are errors, and nothing for a clean
+  file. A click brings the Problems tab forward.
+- Tested: unit test for the wording; live in the test copy with a
+  checker that reports problems in two files (only the open file's
+  were counted).
+- Files: `editor.rs`, `app.rs`, `README.md`, `TASKLIST.md`.
+
+### Look up the word at the cursor (F1) - commit: ec716d9
 - Third of the Godot ideas (its "Online Docs" and "Search Help").
   Kognit already had a Web pane that reads pages as text; F1 now sends
   it the word at the cursor, or a short selection, as a web search with

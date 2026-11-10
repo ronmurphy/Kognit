@@ -92,6 +92,11 @@ pub struct EditorPane {
     /// `Some(false)` is Back, `Some(true)` Forward.
     pub nav_enabled: (bool, bool),
     pub nav_clicked: Option<bool>,
+    /// How many errors and warnings the last check reported in this file
+    /// (set by the app each frame), shown in the header line; and whether
+    /// the count was clicked (the app then shows the Problems tab).
+    pub problem_counts: (usize, usize),
+    pub problems_clicked: bool,
     /// True while another widget (the terminal) owns the keyboard, so Ctrl+F
     /// and friends are not stolen from it.
     pub suppress_shortcuts: bool,
@@ -119,6 +124,8 @@ impl EditorPane {
             jumped_from: None,
             nav_enabled: (false, false),
             nav_clicked: None,
+            problem_counts: (0, 0),
+            problems_clicked: false,
             suppress_shortcuts: false,
         }
     }
@@ -560,6 +567,22 @@ impl EditorPane {
                 }
                 let (line, col) = self.line_col(self.caret.cursor);
                 ui.label(egui::RichText::new(format!("Ln {line}, Col {col}")).color(p.muted));
+                // What the last check found in this file; a click shows
+                // the Problems tab. Nothing is drawn for a clean file.
+                if let Some(text) = problem_summary(self.problem_counts) {
+                    let (errors, _) = self.problem_counts;
+                    let colour = if errors > 0 { p.err } else { p.warn };
+                    if ui
+                        .add(
+                            egui::Label::new(egui::RichText::new(text).color(colour))
+                                .sense(egui::Sense::click()),
+                        )
+                        .on_hover_text("From the last check. Click to see them in Problems.")
+                        .clicked()
+                    {
+                        self.problems_clicked = true;
+                    }
+                }
             });
         });
     }
@@ -862,6 +885,19 @@ pub fn language_for(path: Option<&Path>) -> &'static str {
     }
 }
 
+/// The header line's problem count: "2 errors, 1 warning", or `None`
+/// when the file has neither.
+pub fn problem_summary((errors, warnings): (usize, usize)) -> Option<String> {
+    // "1 error" but "2 errors".
+    let count = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+    match (errors, warnings) {
+        (0, 0) => None,
+        (e, 0) => Some(count(e, "error")),
+        (0, w) => Some(count(w, "warning")),
+        (e, w) => Some(format!("{}, {}", count(e, "error"), count(w, "warning"))),
+    }
+}
+
 /// The words to put in front of a look-up from a file of this kind, so a
 /// web search for `retain` in a `.rs` file finds Rust's. Empty for prose
 /// and unknown kinds, where the word is searched as it is.
@@ -988,6 +1024,14 @@ mod op_tests {
         assert_eq!(lookup_prefix(Some(Path::new("a/b.rs"))), "rust");
         assert_eq!(lookup_prefix(Some(Path::new("notes.md"))), "");
         assert_eq!(lookup_prefix(None), "");
+        // The header's problem count.
+        assert_eq!(problem_summary((0, 0)), None);
+        assert_eq!(problem_summary((1, 0)).as_deref(), Some("1 error"));
+        assert_eq!(problem_summary((0, 3)).as_deref(), Some("3 warnings"));
+        assert_eq!(
+            problem_summary((2, 1)).as_deref(),
+            Some("2 errors, 1 warning")
+        );
     }
 
     #[test]
