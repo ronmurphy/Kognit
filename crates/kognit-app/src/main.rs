@@ -21,6 +21,7 @@ mod file_tree;
 mod fonts;
 mod git_pane;
 mod gitwatch;
+mod imports;
 mod keep_awake;
 mod layout;
 mod mcp;

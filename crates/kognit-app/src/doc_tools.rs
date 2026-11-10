@@ -2858,7 +2858,10 @@ impl ToolExecutor for WorkspaceTools {
                  GDScript, JavaScript, TypeScript, C#, Java, C, C++, Visual Basic, \
                  Go, Kotlin, Swift, PHP, Ruby, Lua and shell (scenes, pages and \
                  markup are read for mentions): things sharing a name are counted \
-                 together, and 'unused' must be checked before anything is removed.",
+                 together, and 'unused' must be checked before anything is removed. \
+                 Between JavaScript and TypeScript modules it follows `import` and \
+                 `export`: a use is counted only where the name is imported, and \
+                 something exported that no file imports and uses is a suspect.",
                 json!({
                     "type": "object",
                     "properties": {

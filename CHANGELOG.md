@@ -9,7 +9,64 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### `code_map` on a third JavaScript style (plain functions) - commit: pending
+### `code_map` follows `import` and `export` - commit: pending
+- Tried on Brad's CPL (JavaScript modules: four files of his own and
+  the Shoelace library, 485 files, under `vendor/`), then on a copy of
+  Shoelace outside `vendor/` and on two small open-source projects
+  (preact and zustand, fetched into the ignored `tools/scratch/`).
+- Before: the overview's "most used" were all Shoelace's, 31 of the 32
+  suspects were Shoelace's, `store.js` was said to use code from a
+  Shoelace file it never imports, and `state`, the variable the whole
+  app shares, was "no definition".
+- Now, between JavaScript and TypeScript modules, the `import` and
+  `export` statements are the tie (`imports.rs`, new). A top-level
+  function, class or exported variable is counted in another file only
+  where that file imports it: by name, under an `as` name, as the
+  default export, through `* as`, `import('…')`, or through a file that
+  only hands it on (`export … from`, a folder's `index.js`). A file's
+  "uses code from" and "used by" rows list the imported names. Exported
+  variables (`export let state`) are mapped.
+- Suspects: something exported that no file imports and uses is one
+  (CPL's single suspect, `clearBackupDir`, is real), as is an import
+  left behind and never used. What a file nothing imports exports is
+  not (a page, a configuration file, a library's front door), followed
+  to where it is defined. A file with no `import` or `export` is an
+  old-style script and is matched by name as before.
+- Third-party folders (`vendor`, `node_modules`, `third_party`,
+  `bower_components`) are mapped, so calls into them can be answered,
+  but kept out of "most used" and the suspects; the overview says how
+  much is there.
+- Counting fixes found on the way, for every language:
+  - A name on its own definition line is skipped where it stands, in
+    place of taking one off the count afterwards. That took one too
+    many off for arrow functions (`const esc = (s) => …` is not a call
+    of `esc`: 41 uses, not 40) and for Rust functions with type
+    parameters.
+  - "In which function is this line" reads the indentation, so a line
+    after an inner function is placed in the outer one, and code at the
+    left edge is "at the top" (before: in whichever function came last).
+  - A function only handed over by name (`addEventListener('click',
+    save)`) says "0 calls, but named 1 time", and asking for it lists
+    those lines.
+- Also recognised: `function*`, a method written on one line, a class
+  with no name (`export default class extends Base`, once listed as a
+  class called `extends`), TypeScript function *types* (`onDone: (ok:
+  boolean) => void` is not a function), `.d.ts` files (declarations,
+  never suspects), and lifecycle methods a browser or framework calls
+  (`connectedCallback`, `componentDidMount`, `mounted`, `toString`…).
+- Results: CPL 107 definitions of its own and 1 suspect; zustand 4
+  suspects and preact 30, the ones checked by search all true (test
+  helpers, demo code, one unused export in `debug/src/util.js`). The
+  other projects are unchanged: Kognit 3, OFR 6, whitebook 0, PullList
+  14, maped3d 108, GaPon 5.
+- Not followed yet: CommonJS `require`, imports inside `.vue` and
+  `.svelte` files (their mentions still count), path aliases other
+  than `@/` and `~/` for `src/` (an import that leads to no file still
+  counts by name), Python's imports.
+- Files: `imports.rs` (new), `codemap.rs`, `outline.rs`,
+  `doc_tools.rs`, docs.
+
+### `code_map` on a third JavaScript style (plain functions) - commit: f9e6e5b
 - Brad's GaPon: 24 files of plain global functions loaded by script
   tags, no classes and no `import`. The suspects were right at once:
   five, of which three (`showUnreleased`, `setGaponNow`,

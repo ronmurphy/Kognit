@@ -4,7 +4,6 @@ Finished items are taken off this list; `CHANGELOG.md` keeps what was done and w
 
 ## Next (agreed 2026-11-10)
 
-- [ ] try `code_map` on a modern JavaScript project (`import` and `export`): use `import … from` as the real tie between files. (Classic JavaScript done on maped3d, 2026-11-10.)
 - [ ] a Code map pane for the user: the same as clickable lists (pick a function, see its users; pick a file, see what it depends on; the suspects). With it, keep the map in memory: built in the background when a folder opens, with a fingerprint of the files (path, size, modified time) so it is rebuilt only when something changed; the agent's tool shares it
 - [ ] `run_tests` for any project: a `[test]` command in `kognit.toml`, like `[check]`, so the agent can run pytest, `npm test` or a Godot suite, with the failures in the Problems tab
 - [ ] Find in files: search the whole project from the window (today there is only Ctrl+F in one file and Ctrl+P for file names)
@@ -15,6 +14,7 @@ Finished items are taken off this list; `CHANGELOG.md` keeps what was done and w
 
 ## Later
 
+- [ ] `code_map`: more ties read from the text, as JavaScript's `import` now is: Python's `from x import y`, CommonJS `require`, the imports inside `.vue` and `.svelte` files; and a list of module files that nothing imports (entry points, or dead files)
 - [ ] a node graph of the files: a node per file, a line where one uses another's code, thicker for more uses
 - [ ] a MRU item, a blank Untitled Kognit tab shows basic instructions, this could be used to show recently opened files or folders. (File ▸ Open Recent now lists recent folders, from `recent_folders` in the settings; the start tab could show the same list.)
 - [ ] code folding (waits for Kognit's own text view: egui's TextEdit, which the editor is built on, cannot hide lines; the Outline pane covers finding your way meanwhile)

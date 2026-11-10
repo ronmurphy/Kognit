@@ -179,7 +179,13 @@ The code map:
   code from, the files that use it. With `unused: true`: definitions
   whose name appears nowhere else (`under` narrows it to a folder). With
   nothing: an overview and the most used names. Read-only, no approval,
-  read from the files on disk each time.
+  read from the files on disk each time. Between JavaScript and
+  TypeScript modules it follows `import` and `export`: a use is counted
+  only in a file that imports the name (also under an `as` name, as the
+  default export, or through a file that hands it on), a file's rows
+  list the names it imports from each other file, and something
+  exported that no file imports and uses is a suspect. Code under
+  `vendor/` or `node_modules/` is mapped but not ranked or suspected.
 - It matches names in the text, with no compiler, for Rust, Python,
   GDScript, JavaScript, TypeScript, C#, Java, C, C++, Visual Basic, Go,
   Kotlin, Swift, PHP, Ruby, Lua and shell. Scenes, pages and markup
@@ -369,7 +375,8 @@ is the client. What it does around you:
     several searches: ask it first. It matches names with no compiler,
     so same-named things are counted together and "unused" is a suspect
     to check, never proof (for Rust, the compiler's dead-code warnings
-    are exact).
+    are exact). Between JavaScript modules it follows `import` and
+    `export`, so there a use is one the file really imported.
   - `project_tools`, `run_project_tool(name)`, `add_project_tool(name,
     command)`, `remove_project_tool(name)`: the programs this project
     names for its work (the user's Tools menu; the "This session" block

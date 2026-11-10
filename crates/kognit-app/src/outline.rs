@@ -238,8 +238,15 @@ fn definition(kind: Kind, line: &str, indented: bool) -> Option<String> {
         Kind::Script => {
             let (rest, _) = strip_words(line, &["export", "default", "declare", "abstract"]);
             let (plain, _) = strip_words(rest, &["async"]);
+            // A generator, `function* walk()` or `function *walk()`, is a
+            // function: read it without its star.
+            let generator = plain
+                .strip_prefix("function")
+                .map(str::trim_start)
+                .and_then(|after| after.strip_prefix('*'))
+                .map(|name| format!("function {}", name.trim_start()));
             keyword_and_name(
-                plain,
+                generator.as_deref().unwrap_or(plain),
                 &[
                     "function",
                     "class",
@@ -249,6 +256,8 @@ fn definition(kind: Kind, line: &str, indented: bool) -> Option<String> {
                     "namespace",
                 ],
             )
+            // `export default class extends Base {`: a class with no name.
+            .filter(|label| label != "class extends")
             .or_else(|| script_arrow(rest))
             .or_else(|| script_assigned(rest))
             .or_else(|| script_method(rest, indented))
@@ -409,8 +418,22 @@ fn is_function_value(value: &str) -> bool {
     };
     let after_params = after_params.trim_start();
     // TypeScript may put the return type between: `(x): number => …`.
-    after_params.starts_with("=>") || (after_params.starts_with(':') && after_params.contains("=>"))
+    let Some(body) = after_params.strip_prefix("=>") else {
+        return after_params.starts_with(':') && after_params.contains("=>");
+    };
+    // TypeScript also writes a function's *type* this way, in an
+    // interface or a parameter list: `onDone: (ok: boolean) => void,`.
+    // What follows the arrow is then a type and nothing more.
+    let body = body.trim().trim_end_matches([',', ';']);
+    !TYPE_WORDS.contains(&body) && !body.starts_with("Promise<")
 }
+
+/// TypeScript's built-in types that an arrow can only "return" in a type,
+/// not in code. (`null` and `undefined` are left out: `() => null` is a
+/// real function.)
+const TYPE_WORDS: &[&str] = &[
+    "void", "boolean", "number", "string", "any", "unknown", "never", "object", "bigint", "symbol",
+];
 
 /// What follows `name` when it is being given a value: the text after
 /// `=` (or `:` in an object, if `colon`), but not `==` or `=>`.
@@ -513,8 +536,9 @@ fn script_method(line: &str, indented: bool) -> Option<String> {
         (depth == 0).then_some(i)
     })?;
     let tail = params[close + 1..].trim();
+    // The body opens here, and may close here too: `area() { return 1 }`.
     // TypeScript may give the return type first: `): string {`.
-    let is_body = tail == "{" || (tail.starts_with(':') && tail.ends_with('{'));
+    let is_body = tail.starts_with('{') || (tail.starts_with(':') && tail.contains('{'));
     is_body.then(|| format!("{name}()"))
 }
 
@@ -1007,6 +1031,19 @@ window.name = \"x\";
 const shown = pick === 'all' ? owned : (sets.find(b => b.id === pick) || {}).mine;
 const total = (a + b) * list.map(x => x.n).length;
 const twice = x => x * 2;
+export function* walk(tree) {
+}
+export default class extends Combat {
+}
+class Circle {
+  area() { return 3 * this.r; }
+  grow(by: number): void { this.r += by; }
+}
+interface Options {
+  onDone: (ok: boolean) => void,
+  count: () => number;
+  load: (path: string) => Promise<string>
+}
 ";
         assert_eq!(
             rows("combat.js", js),
@@ -1021,6 +1058,13 @@ const twice = x => x * 2;
                 (25, 0, "exports.helper()".to_owned()),
                 (27, 0, "class Bridge".to_owned()),
                 (32, 0, "function twice".to_owned()),
+                // A generator, and methods written on one line.
+                (33, 0, "function walk".to_owned()),
+                (37, 0, "class Circle".to_owned()),
+                (38, 1, "area()".to_owned()),
+                (39, 1, "grow()".to_owned()),
+                // The functions' types inside it are not functions.
+                (41, 0, "interface Options".to_owned()),
             ]
         );
     }

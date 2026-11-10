@@ -17,6 +17,11 @@
 //!   and the list is a set of suspects either way, never a verdict. For
 //!   Rust the compiler's own dead-code warnings are exact; this is not.
 //!
+//! One tie between files is read, not guessed: in JavaScript and
+//! TypeScript written as modules, a top-level name is counted in another
+//! file only where that file imports it (`imports.rs`), and the files a
+//! file leans on are the ones it imports from.
+//!
 //! The map is built from the files on disk each time it is asked for,
 //! which takes milliseconds for a project of ordinary size and means it
 //! is never stale.
@@ -24,6 +29,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
+use crate::imports::Module;
 use crate::workspace::{display_rel, walk_files};
 
 /// Files larger than this are not read (generated code, data). Generous:
@@ -127,6 +133,9 @@ pub struct Def {
     pub owners: Vec<String>,
     /// How a use of it is written: see [`Form`].
     form: Form,
+    /// A top-level function, class or variable of a JavaScript module:
+    /// another JavaScript file reaches it only by importing it.
+    in_module: bool,
 }
 
 impl Def {
@@ -154,6 +163,9 @@ enum Form {
     Path,
     /// A type, class or signal: the name anywhere.
     Mention,
+    /// A variable a module exports: the name anywhere but after a `.`
+    /// (`state`, not `this.state`).
+    Value,
 }
 
 /// What comes after a word in the text.
@@ -178,6 +190,17 @@ impl Form {
             Form::Macro => follow == Follow::Macro,
             Form::Path => follow == Follow::Path,
             Form::Mention => true,
+            Form::Value => !dotted,
+        }
+    }
+
+    /// The form of a use through a name for the whole module, `store.load(…)`
+    /// after `import * as store`: the `.` is then part of the use.
+    fn through_a_name(self) -> Form {
+        match self {
+            Form::PlainCall => Form::AnyCall,
+            Form::Value => Form::Mention,
+            other => other,
         }
     }
 }
@@ -206,6 +229,18 @@ impl Count {
             Form::Macro => self.macros,
             Form::Path => self.paths,
             Form::Mention => self.mentions,
+            Form::Value => self.plain_mentions,
+        }
+    }
+
+    /// Every appearance of the name that could be a definition of this
+    /// form being called, passed along or named: for a function or a
+    /// variable that stands alone, an appearance after a `.` is not one
+    /// (`list.push(x)` says nothing about the project's own `push`).
+    fn naming(&self, form: Form) -> u32 {
+        match form {
+            Form::PlainCall | Form::Value => self.plain_mentions,
+            _ => self.mentions,
         }
     }
 }
@@ -217,8 +252,174 @@ struct FileEntry {
     text: String,
     /// The marker that starts a comment in it, if it is code.
     comment: Option<&'static str>,
-    /// Appearances of each *defined* name in this file (comments left out).
+    /// Appearances of each *defined* name in this file (comments left
+    /// out, and the lists of names in `import` and `export` statements).
     words: HashMap<String, Count>,
+    /// Its `import` and `export` statements, for JavaScript and
+    /// TypeScript.
+    module: Option<Module>,
+    /// What its imports let it use from the project's other modules.
+    sight: Sight,
+    /// Someone else's code kept inside the project (`vendor/`): mapped,
+    /// so that calls into it can be answered, but not ranked or suspected.
+    third_party: bool,
+    /// Its definitions: this part of `CodeMap::defs`.
+    defs: std::ops::Range<usize>,
+}
+
+/// What a JavaScript file can use from the project's modules, from its
+/// own `import` statements.
+#[derive(Default)]
+struct Sight {
+    /// By name. For each file it takes names from: the name there, and
+    /// the name here (`import { load as fetchAll }` is `load`, `fetchAll`).
+    /// A name handed on by a file in between (`export … from`) is listed
+    /// under the file that really defines it.
+    named: HashMap<usize, HashMap<String, String>>,
+    /// The files it has whole, behind one name: `import * as store`,
+    /// `import('./store.js')`.
+    whole: HashSet<usize>,
+    /// Names imported from somewhere that is not a file that was read (a
+    /// package, a path the bundler rewrites): the name there, and here.
+    /// Such an import may still be of one of the project's own things.
+    loose: HashMap<String, String>,
+}
+
+impl FileEntry {
+    fn new(rel: String, text: String) -> FileEntry {
+        FileEntry {
+            comment: crate::outline::code_comment(Some(Path::new(&rel))),
+            module: is_script(&rel).then(|| crate::imports::scan(&text)),
+            third_party: is_third_party(&rel),
+            sight: Sight::default(),
+            words: HashMap::new(),
+            defs: 0..0,
+            rel,
+            text,
+        }
+    }
+
+    /// Its `import` and `export` statements, if it has any: a JavaScript
+    /// file without them is an old-style script whose functions are
+    /// global.
+    fn as_module(&self) -> Option<&Module> {
+        self.module.as_ref().filter(|m| m.is_module)
+    }
+}
+
+/// How one JavaScript file can reach a top-level thing of a module.
+enum Reach<'a> {
+    /// The import rule does not apply (another language, an old-style
+    /// script, the thing's own file): the name is looked for as it is.
+    Unruled,
+    /// Not at all: the file imports nothing that gives it.
+    No,
+    /// Under this name: `import { load }`, `import { load as fetchAll }`.
+    Named(&'a str),
+    /// Through a name for the whole module: `store.load(…)`.
+    Whole,
+}
+
+/// How far a name is followed from file to file through `export … from`.
+const MAX_HOPS: usize = 8;
+
+/// Where the name `asked`, as file `file` exports it, is really defined:
+/// the file and the name it has there. A file may only hand on what
+/// another defines (`export { load } from './store.js'`), so this follows
+/// the name to its home. The name comes back empty for a default export
+/// that has none (`export default { … }`).
+fn origin<'a>(
+    files: &'a [FileEntry],
+    file: usize,
+    asked: &str,
+    hops: usize,
+) -> Option<(usize, &'a str)> {
+    let module = files[file].module.as_ref()?;
+    if hops > MAX_HOPS {
+        return None; // files that hand a name round in a circle
+    }
+    if let Some((_, local)) = module.exports.iter().find(|(e, _)| e == asked) {
+        // Exported from here; but it may have been imported first:
+        // `import { load } from './store.js'; export { load };`.
+        let brought = module
+            .imports
+            .iter()
+            .filter(|i| !i.reexport && !local.is_empty())
+            .find_map(|i| {
+                let (theirs, _) = i.names.iter().find(|(_, ours)| ours == local)?;
+                Some((i.target?, theirs.as_str()))
+            });
+        return match brought {
+            Some((target, theirs)) => origin(files, target, theirs, hops + 1),
+            None => Some((file, local.as_str())),
+        };
+    }
+    for import in module.imports.iter().filter(|i| i.reexport) {
+        let Some(target) = import.target else {
+            continue;
+        };
+        let found = if import.whole {
+            // `export * from` hands on everything but the default.
+            (asked != "default")
+                .then(|| origin(files, target, asked, hops + 1))
+                .flatten()
+        } else {
+            import
+                .names
+                .iter()
+                .find(|(_, ours)| ours == asked)
+                .and_then(|(theirs, _)| origin(files, target, theirs, hops + 1))
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+/// What file `user` can use from the project's modules: see [`Sight`].
+fn sight_of(files: &[FileEntry], user: usize) -> Sight {
+    let mut sight = Sight::default();
+    let Some(module) = &files[user].module else {
+        return sight;
+    };
+    for import in module.imports.iter().filter(|i| !i.reexport) {
+        let Some(target) = import.target else {
+            for (theirs, ours) in &import.names {
+                sight.loose.insert(theirs.clone(), ours.clone());
+            }
+            continue;
+        };
+        for (theirs, ours) in &import.names {
+            match origin(files, target, theirs, 0) {
+                // A default export with no name: the file's functions are
+                // reached through the name the import gave it.
+                Some((home, "")) => {
+                    sight.whole.insert(home);
+                }
+                Some((home, name)) => {
+                    sight
+                        .named
+                        .entry(home)
+                        .or_default()
+                        .insert(name.to_owned(), ours.clone());
+                }
+                None => {}
+            }
+        }
+        if import.whole {
+            // The file itself, and every file it hands names on from.
+            let mut todo = vec![target];
+            while let Some(file) = todo.pop() {
+                if !sight.whole.insert(file) {
+                    continue; // seen already
+                }
+                let handed_on = files[file].module.iter().flat_map(|m| &m.imports);
+                todo.extend(handed_on.filter(|i| i.reexport).filter_map(|i| i.target));
+            }
+        }
+    }
+    sight
 }
 
 /// The whole map.
@@ -261,12 +462,7 @@ impl CodeMap {
                 continue; // a squeezed library: not the project's code
             }
             total += size;
-            files.push(FileEntry {
-                rel: display_rel(root, &path),
-                text,
-                comment,
-                words: HashMap::new(),
-            });
+            files.push(FileEntry::new(display_rel(root, &path), text));
         }
         Self::from_files(files, skipped)
     }
@@ -277,31 +473,62 @@ impl CodeMap {
     pub fn of(sources: &[(&str, &str)]) -> CodeMap {
         let files = sources
             .iter()
-            .map(|(rel, text)| FileEntry {
-                rel: (*rel).to_owned(),
-                text: (*text).to_owned(),
-                comment: crate::outline::code_comment(Some(Path::new(rel))),
-                words: HashMap::new(),
-            })
+            .map(|(rel, text)| FileEntry::new((*rel).to_owned(), (*text).to_owned()))
             .collect();
         Self::from_files(files, Vec::new())
     }
 
     fn from_files(mut files: Vec<FileEntry>, skipped: Vec<String>) -> CodeMap {
+        // 0. JavaScript's imports: which file each one names, then what
+        //    each file can use through them. Worked out into lists first,
+        //    because looking a path up reads every file's name while the
+        //    answer is written into one of them.
+        let by_path: HashMap<&str, usize> = files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.rel.as_str(), i))
+            .collect();
+        let targets: Vec<Vec<Option<usize>>> = files
+            .iter()
+            .map(|f| {
+                let imports = f.module.iter().flat_map(|m| &m.imports);
+                imports
+                    .map(|i| crate::imports::resolve(&f.rel, &i.source, &by_path))
+                    .collect()
+            })
+            .collect();
+        for (file, targets) in files.iter_mut().zip(targets) {
+            let imports = file.module.iter_mut().flat_map(|m| &mut m.imports);
+            for (import, target) in imports.zip(targets) {
+                import.target = target;
+            }
+        }
+        let sights: Vec<Sight> = (0..files.len()).map(|f| sight_of(&files, f)).collect();
+        for (file, sight) in files.iter_mut().zip(sights) {
+            file.sight = sight;
+        }
         // 1. Every definition, from the Outline's scanner.
         let mut defs = Vec::new();
-        for (index, file) in files.iter().enumerate() {
+        for (index, file) in files.iter_mut().enumerate() {
+            let first = defs.len();
             if file.comment.is_some() {
                 definitions(index, file, &mut defs);
             }
+            file.defs = first..defs.len();
         }
         let mut by_name: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         for (i, def) in defs.iter().enumerate() {
             by_name.entry(def.name.clone()).or_default().push(i);
         }
-        // 2. Where each defined name appears. Only defined names (and the
-        //    names of the types that own methods) are counted, so the
-        //    tables stay small.
+        // 2. Where each defined name appears. Only defined names (the
+        //    names of the types that own methods, and the names imports
+        //    give things: `load as fetchAll`) are counted, so the tables
+        //    stay small.
+        let import_names: Vec<String> = files
+            .iter()
+            .flat_map(|f| f.module.iter().flat_map(|m| &m.imports))
+            .flat_map(|i| i.names.iter().map(|(_, ours)| ours.clone()))
+            .collect();
         let names: HashSet<&str> = by_name
             .keys()
             .map(String::as_str)
@@ -309,15 +536,143 @@ impl CodeMap {
                 defs.iter()
                     .flat_map(|d| d.owners.iter().map(String::as_str)),
             )
+            .chain(import_names.iter().map(String::as_str))
             .collect();
         for file in &mut files {
-            file.words = count_words(&file.text, file.comment, &names);
+            file.words = count_words(file, &names, &defs[file.defs.clone()]);
         }
-        CodeMap {
+        let mut map = CodeMap {
             files,
             defs,
             by_name,
             skipped,
+        };
+        map.mark_what_entry_points_export();
+        map
+    }
+
+    /// A module no file here imports is an entry point: a page, a
+    /// configuration file, a library's front door. What it exports is for
+    /// whoever loads it (a framework, another project), so those are not
+    /// suspects; nor is what it only hands on from other files.
+    fn mark_what_entry_points_export(&mut self) {
+        let mut imported = vec![false; self.files.len()];
+        for (f, file) in self.files.iter().enumerate() {
+            let targets = file.module.iter().flat_map(|m| &m.imports);
+            for target in targets.filter_map(|i| i.target).filter(|t| *t != f) {
+                imported[target] = true;
+            }
+        }
+        // What the entry points offer: (file, name there) of each thing,
+        // followed to where it is really defined, since an entry point
+        // often only hands on what other files define.
+        let mut offered: HashSet<(usize, &str)> = HashSet::new();
+        let mut seen: HashSet<usize> = HashSet::new();
+        let entries =
+            (0..self.files.len()).filter(|&f| self.files[f].as_module().is_some() && !imported[f]);
+        // `export * from` adds a whole file's exports to the entry point's.
+        let mut todo: Vec<usize> = entries.collect();
+        while let Some(f) = todo.pop() {
+            if !seen.insert(f) {
+                continue;
+            }
+            let Some(module) = &self.files[f].module else {
+                continue;
+            };
+            let handed_on = module.imports.iter().filter(|i| i.reexport);
+            let names = module.exports.iter().map(|(exported, _)| exported).chain(
+                handed_on
+                    .clone()
+                    .flat_map(|i| i.names.iter().map(|(_, ours)| ours)),
+            );
+            for name in names {
+                if let Some(home) = origin(&self.files, f, name, 0) {
+                    offered.insert(home);
+                }
+            }
+            todo.extend(handed_on.filter(|i| i.whole).filter_map(|i| i.target));
+        }
+        // (Worked out as a list first: `offered` borrows the files.)
+        let reached: Vec<Option<&'static str>> = self
+            .defs
+            .iter()
+            .map(|d| {
+                let offered = d.in_module && offered.contains(&(d.file, d.name.as_str()));
+                match (offered, imported[d.file]) {
+                    (false, _) => None,
+                    (true, false) => {
+                        Some("exported from a file nothing here imports: an entry point")
+                    }
+                    (true, true) => Some("exported through an entry point"),
+                }
+            })
+            .collect();
+        for (def, reached) in self.defs.iter_mut().zip(reached) {
+            def.reached_by = def.reached_by.or(reached);
+        }
+    }
+
+    /// How file `user` can reach `def`: see [`Reach`].
+    fn reach(&self, def: &Def, user: usize) -> Reach<'_> {
+        let file = &self.files[user];
+        if !def.in_module || user == def.file || file.module.is_none() {
+            return Reach::Unruled;
+        }
+        let by_name = file.sight.named.get(&def.file);
+        if let Some(local) = by_name.and_then(|names| names.get(&def.name)) {
+            return Reach::Named(local);
+        }
+        let Some(home) = &self.files[def.file].module else {
+            return Reach::Unruled;
+        };
+        let exported = home.exported_as(&def.name).next().is_some();
+        if file.sight.whole.contains(&def.file) && (exported || home.default_is_unnamed()) {
+            return Reach::Whole;
+        }
+        // An import Kognit could not follow to a file, of a name this
+        // thing is exported under: it may be this.
+        let loose = home
+            .exported_as(&def.name)
+            .find_map(|exported| file.sight.loose.get(exported));
+        match loose {
+            Some(local) => Reach::Named(local),
+            None => Reach::No,
+        }
+    }
+
+    /// Whether a name in file `user` may be taken as a tie to file `home`.
+    /// Between two JavaScript files where `home` is a module it may only
+    /// if `user` imports from it: a method there is otherwise matched by
+    /// its name alone (`.get(…)`), which says too little to tie two files.
+    fn may_tie(&self, home: usize, user: usize) -> bool {
+        let sight = &self.files[user].sight;
+        home == user
+            || self.files[home].as_module().is_none()
+            || self.files[user].module.is_none()
+            || sight.named.contains_key(&home)
+            || sight.whole.contains(&home)
+    }
+
+    /// Whether `def` is a function inside something with no name (another
+    /// function, an object written in place) in a JavaScript module that
+    /// file `user` imports nothing from. Such a function is matched by
+    /// its bare name, `.push(…)`, and a file with no tie to its module is
+    /// almost surely calling something else of that name.
+    fn out_of_sight(&self, def: &Def, user: usize) -> bool {
+        def.depth > 0
+            && def.owners.is_empty()
+            && def.form == Form::AnyCall
+            && !self.may_tie(def.file, user)
+    }
+
+    /// How a use of `def` is written in file `file`: the name to look for
+    /// and its form. `None` when the file cannot reach it.
+    fn written_as<'a>(&'a self, def: &'a Def, file: usize) -> Option<(&'a str, Form)> {
+        match self.reach(def, file) {
+            Reach::Unruled => Some((&def.name, def.form)),
+            Reach::No => None,
+            Reach::Named(local) => Some((local, def.form)),
+            Reach::Whole => Some((&def.name, def.form.through_a_name())),
         }
     }
 
@@ -333,15 +688,37 @@ impl CodeMap {
         {
             return 0;
         }
-        let seen = words.get(&def.name).map_or(0, |c| c.of(def.form));
-        // A definition line reads like a use of its own name (`fn load(`
-        // looks like a call): take those back off.
-        let own = self.by_name[&def.name]
-            .iter()
-            .map(|&d| &self.defs[d])
-            .filter(|d| d.file == file && def.form.matches(false, d.definition_follow()))
-            .count() as u32;
-        seen.saturating_sub(own)
+        if self.out_of_sight(def, file) {
+            return 0;
+        }
+        // Between JavaScript modules, only where it is imported, and
+        // under the name the import gives it.
+        let Some((name, form)) = self.written_as(def, file) else {
+            return 0;
+        };
+        words.get(name).map_or(0, |c| c.of(form))
+    }
+
+    /// How often `def`'s name is written anywhere it could mean `def`:
+    /// called, or passed along by name. (A name on its own definition
+    /// line is never counted: see `count_words`.)
+    fn named_elsewhere(&self, def: &Def) -> u32 {
+        let in_file = |f: usize| {
+            let (name, form) = self.written_as(def, f)?;
+            Some(self.files[f].words.get(name)?.naming(form))
+        };
+        (0..self.files.len()).filter_map(in_file).sum()
+    }
+
+    /// How often a function's name is written with no call: handed over
+    /// by name (`addEventListener('click', save)`), or named in text.
+    fn passed_by_name(&self, def: &Def) -> u32 {
+        let in_file = |f: usize| {
+            let (name, form) = self.written_as(def, f)?;
+            let count = self.files[f].words.get(name)?;
+            Some(count.naming(form).saturating_sub(count.of(form)))
+        };
+        (0..self.files.len()).filter_map(in_file).sum()
     }
 
     /// Whether the name appears anywhere beyond its own definitions. A
@@ -350,17 +727,7 @@ impl CodeMap {
     /// function that stands alone, an appearance after a `.` does not
     /// count: `list.push(x)` says nothing about the project's own `push`.
     fn mentioned_at_all(&self, def: &Def) -> bool {
-        let defined = self.by_name[&def.name].len() as u32;
-        let seen: u32 = self
-            .files
-            .iter()
-            .filter_map(|f| f.words.get(&def.name))
-            .map(|c| match def.form {
-                Form::PlainCall => c.plain_mentions,
-                _ => c.mentions,
-            })
-            .sum();
-        seen > defined
+        self.named_elsewhere(def) > 0
     }
 
     /// The definitions nothing else mentions and nothing else is known to
@@ -401,11 +768,33 @@ impl CodeMap {
     /// The overview: how much was read, the most used names, how many
     /// suspects.
     pub fn summary(&self) -> String {
-        let code_files = self.files.iter().filter(|f| f.comment.is_some()).count();
+        let is_code = |f: &&FileEntry| f.comment.is_some();
+        let code_files = self.files.iter().filter(is_code).count();
+        let others_files = self.files.iter().filter(|f| f.third_party).count();
+        let others_defs: usize = self
+            .files
+            .iter()
+            .filter(|f| f.third_party)
+            .map(|f| f.defs.len())
+            .sum();
         let mut out = format!(
-            "Code map: {} definitions in {code_files} code files",
-            self.defs.len()
+            "Code map: {} definitions in {} code files",
+            self.defs.len() - others_defs,
+            code_files - others_files
         );
+        if others_files > 0 {
+            out.push_str(&format!(
+                ", and {others_defs} more in {} of third-party code ({}), which are \
+                 mapped but not ranked or suspected",
+                plural(others_files as u32, "file"),
+                THIRD_PARTY_FOLDERS
+                    .iter()
+                    .filter(|folder| self.files.iter().any(|f| in_folder(&f.rel, folder)))
+                    .map(|folder| format!("{folder}/"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
         out.push_str(".\n");
         out.push_str(&self.skipped_note());
         // Names with one definition only: the others cannot be ranked.
@@ -414,6 +803,7 @@ impl CodeMap {
             .values()
             .filter(|ids| ids.len() == 1)
             .map(|ids| &self.defs[ids[0]])
+            .filter(|d| !self.files[d.file].third_party)
             .map(|d| ((0..self.files.len()).map(|f| self.uses_in(d, f)).sum(), d))
             .filter(|(uses, _)| *uses > 0)
             .collect();
@@ -538,9 +928,15 @@ impl CodeMap {
                 continue;
             };
             total += uses;
+            // What to look for here: a JavaScript import may give it
+            // another name.
+            let Some((written, form)) = self.written_as(best, f) else {
+                continue;
+            };
+            let text_lines: Vec<&str> = file.text.lines().collect();
             // The lines, grouped by the function each is in, so the agent
             // sees who calls it and can open the right place at once.
-            let lines = lines_with(&file.text, file.comment, name, best.form)
+            let lines = lines_with(file, written, |dotted, follow| form.matches(dotted, follow))
                 .into_iter()
                 // The definition's own line is not a use.
                 .filter(|l| {
@@ -549,7 +945,9 @@ impl CodeMap {
                 });
             let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
             for line in lines.take(MAX_LINES_SHOWN) {
-                let inside = self.function_at(f, line).map_or("at the top", |d| &d.name);
+                let inside = self
+                    .function_at(f, &text_lines, line)
+                    .map_or("at the top", |d| &d.name);
                 match groups.last_mut() {
                     Some((last, list)) if *last == inside => list.push(line),
                     _ => groups.push((inside, vec![line])),
@@ -578,13 +976,16 @@ impl CodeMap {
             } else {
                 "used"
             };
-            out.push_str(&format!("Not {kind} anywhere in the files read."));
-            if self.mentioned_at_all(first) {
+            out.push_str(&format!("Not {kind} anywhere in the files read.\n"));
+            // A function handed over by name (`addEventListener('click',
+            // save)`) is used without ever being called in the text.
+            let named = self.named_without_a_call(&ids);
+            if !named.is_empty() {
                 out.push_str(
-                    " Its name does appear without a call (passed as a value, or in text).",
+                    "Its name is written without a call (passed as a value, or in text):\n",
                 );
+                out.push_str(&named);
             }
-            out.push('\n');
         } else {
             rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
             let word = if first.is_function() { "call" } else { "use" };
@@ -611,16 +1012,89 @@ impl CodeMap {
         out
     }
 
-    /// The function a line of a file is in: the last function defined at
-    /// or above it. (A line after a function's end, at the top level, is
-    /// credited to that function: the scanner sees starts, not ends.)
-    fn function_at(&self, file: usize, line: usize) -> Option<&Def> {
-        // `rev` then `find`: the last one that fits, without walking the
-        // whole list twice.
-        self.defs
-            .iter()
-            .rev()
-            .find(|d| d.file == file && d.is_function() && d.line <= line)
+    /// Where a function's name is written with no call, for the functions
+    /// `ids`: a row per file with the line numbers.
+    fn named_without_a_call(&self, ids: &[usize]) -> String {
+        let mut out = String::new();
+        let mut rows = 0;
+        for (f, file) in self.files.iter().enumerate() {
+            // The first of the definitions this file can reach.
+            let reached = ids.iter().find_map(|&d| {
+                let def = &self.defs[d];
+                self.written_as(def, f)
+                    .map(|(name, form)| (def, name, form))
+            });
+            let Some((def, name, form)) = reached else {
+                continue;
+            };
+            // The lines that name it and do not call it, less the
+            // definitions' own. After a `.` it is something else's, for a
+            // function that stands alone.
+            let named = |dotted: bool, follow: Follow| {
+                follow != Follow::Call && !(dotted && form == Form::PlainCall)
+            };
+            let lines: Vec<String> = lines_with(file, name, named)
+                .into_iter()
+                .filter(|l| {
+                    !self.defs[file.defs.clone()]
+                        .iter()
+                        .any(|d| d.line == *l && d.name == def.name)
+                })
+                .take(MAX_LINES_SHOWN)
+                .map(|l| l.to_string())
+                .collect();
+            if lines.is_empty() {
+                continue;
+            }
+            rows += 1;
+            if rows <= 10 {
+                out.push_str(&format!("- {}: {}\n", file.rel, lines.join(", ")));
+            }
+        }
+        if rows > 10 {
+            out.push_str(&format!("(and {} more files)\n", rows - 10));
+        }
+        out
+    }
+
+    /// The function line `line` of a file is in. `lines` is the file's
+    /// text by line. The scanner sees where a function starts, not where
+    /// it ends, so the end is read from the indentation: a function holds
+    /// the line if every line between them is indented deeper than the
+    /// function's own first line. That finds the outer function for a
+    /// line after an inner one has ended, and none at all for code at the
+    /// top of the file.
+    fn function_at(&self, file: usize, lines: &[&str], line: usize) -> Option<&Def> {
+        let defs = &self.defs[self.files[file].defs.clone()];
+        let indent_at = |l: usize| lines.get(l - 1).map_or(0, |text| indent_of(text));
+        // A function written on one line holds its own line.
+        let on_the_line = |d: &&Def| d.line == line && d.is_function();
+        if let Some(def) = defs.iter().find(on_the_line) {
+            return Some(def);
+        }
+        // Walk up from the line. `floor` is the least indentation seen on
+        // the way: a function whose first line is not left of all of it
+        // has ended before the line.
+        let mut floor = indent_at(line);
+        let mut above = line;
+        for def in defs.iter().rev().filter(|d| d.line < line) {
+            for l in (def.line + 1..above).rev() {
+                let text = lines.get(l - 1).copied().unwrap_or("");
+                if counts_for_indentation(text, self.files[file].comment) {
+                    floor = floor.min(indent_of(text));
+                }
+            }
+            above = def.line;
+            if floor == 0 {
+                return None; // nothing can be left of the left edge
+            }
+            let indent = indent_at(def.line);
+            if def.is_function() && indent < floor {
+                return Some(def);
+            }
+            floor = floor.min(indent);
+        }
+        None
     }
 
     /// What `def`, a function, calls: the project's own functions and
@@ -659,6 +1133,7 @@ impl CodeMap {
                 let is_call = ids.iter().map(|&d| &self.defs[d]).any(|d| {
                     matches!(d.form, Form::PlainCall | Form::AnyCall | Form::Macro)
                         && d.form.matches(dotted, follow)
+                        && !self.out_of_sight(d, def.file)
                         && (d.owners.is_empty()
                             || d.file == def.file
                             || d.owners.iter().any(|o| file.words.contains_key(o)))
@@ -714,6 +1189,12 @@ impl CodeMap {
             for d in &mine {
                 let uses: u32 = (0..self.files.len()).map(|f| self.uses_in(d, f)).sum();
                 let mut note = plural(uses, "use");
+                // A function never called in the text may still be handed
+                // over by name (`addEventListener('click', save)`).
+                let named = self.passed_by_name(d);
+                if uses == 0 && named > 0 && d.is_function() {
+                    note = format!("0 calls, but named {}", plural(named, "time"));
+                }
                 // A count that may belong to another definition of the
                 // same name has to say so.
                 let sharing = self.by_name[&d.name].len() - 1;
@@ -733,11 +1214,14 @@ impl CodeMap {
             }
         }
         // Names with a single definition tie two files together; a name
-        // defined in several places cannot say which file is meant.
-        let mut leans_on: BTreeMap<usize, u32> = BTreeMap::new();
-        let mut used_by: BTreeMap<usize, u32> = BTreeMap::new();
-        for ids in self.by_name.values().filter(|ids| ids.len() == 1) {
-            let d = &self.defs[ids[0]];
+        // defined in several places cannot say which file is meant. (A
+        // JavaScript module's own things can: the import says which.)
+        // For each other file: how many uses, and the names imported.
+        type Ties<'a> = BTreeMap<usize, (u32, Vec<&'a str>)>;
+        let mut leans_on: Ties = BTreeMap::new();
+        let mut used_by: Ties = BTreeMap::new();
+        let ties_files = |d: &&Def| d.in_module || self.by_name[&d.name].len() == 1;
+        for d in self.defs.iter().filter(ties_files) {
             // A module's name ties a file to wherever `mod x;` is written
             // (usually `main.rs`), not to the module's own file; that tie
             // shows through the things the module defines instead.
@@ -746,15 +1230,42 @@ impl CodeMap {
             }
             if d.file == index {
                 for f in (0..self.files.len()).filter(|&f| f != index) {
+                    if !self.may_tie(d.file, f) {
+                        continue;
+                    }
                     let uses = self.uses_in(d, f);
                     if uses > 0 {
-                        *used_by.entry(f).or_default() += uses;
+                        used_by.entry(f).or_default().0 += uses;
                     }
                 }
-            } else {
+            } else if self.may_tie(d.file, index) {
                 let uses = self.uses_in(d, index);
                 if uses > 0 {
-                    *leans_on.entry(d.file).or_default() += uses;
+                    leans_on.entry(d.file).or_default().0 += uses;
+                }
+            }
+        }
+        // What the `import` statements say, for JavaScript: a tie that is
+        // written down, whether or not a use was counted.
+        let mut outside: Vec<&str> = Vec::new();
+        for (f, file) in self.files.iter().enumerate() {
+            for import in file.module.iter().flat_map(|m| &m.imports) {
+                let names = match import.target {
+                    Some(target) if f == index && target != index => {
+                        &mut leans_on.entry(target).or_default().1
+                    }
+                    Some(target) if target == index && f != index => {
+                        &mut used_by.entry(f).or_default().1
+                    }
+                    None if f == index => {
+                        outside.push(&import.source);
+                        continue;
+                    }
+                    _ => continue,
+                };
+                names.extend(import.names.iter().map(|(theirs, _)| theirs.as_str()));
+                if import.whole {
+                    names.push("everything");
                 }
             }
         }
@@ -763,9 +1274,9 @@ impl CodeMap {
                 out.push_str(&format!("\n{title}: no other file.\n"));
                 continue;
             }
-            let mut edges: Vec<(u32, &str)> = edges
+            let mut edges: Vec<(u32, &str, Vec<&str>)> = edges
                 .into_iter()
-                .map(|(f, n)| (n, self.files[f].rel.as_str()))
+                .map(|(f, (uses, names))| (uses, self.files[f].rel.as_str(), names))
                 .collect();
             edges.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
             out.push_str(&format!(
@@ -773,12 +1284,45 @@ impl CodeMap {
                 plural(edges.len() as u32, "file")
             ));
             const MAX: usize = 30;
-            for (n, rel) in edges.iter().take(MAX) {
-                out.push_str(&format!("- {rel}: {}\n", plural(*n, "use")));
+            for (uses, rel, names) in edges.iter_mut().take(MAX) {
+                names.sort();
+                names.dedup();
+                let imports = match names.len() {
+                    0 => String::new(),
+                    n if n > MAX_NAMES_SHOWN => format!(
+                        "imports {} and {} more",
+                        names[..MAX_NAMES_SHOWN].join(", "),
+                        n - MAX_NAMES_SHOWN
+                    ),
+                    _ => format!("imports {}", names.join(", ")),
+                };
+                let row = match (*uses, imports.is_empty()) {
+                    // `import './setup.js'`: loaded, and nothing taken.
+                    (0, true) => "imported for what it does when loaded".to_owned(),
+                    (_, true) => plural(*uses, "use"),
+                    // Imported, and nothing of it seen in use: a variable
+                    // Kognit does not follow, or an import left behind.
+                    (0, false) => imports,
+                    (_, false) => format!("{} ({imports})", plural(*uses, "use")),
+                };
+                out.push_str(&format!("- {rel}: {row}\n"));
             }
             if edges.len() > MAX {
                 out.push_str(&format!("(and {} more)\n", edges.len() - MAX));
             }
+        }
+        if !outside.is_empty() {
+            outside.sort();
+            outside.dedup();
+            let more = match outside.len().saturating_sub(MAX_NAMES_SHOWN) {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            outside.truncate(MAX_NAMES_SHOWN);
+            out.push_str(&format!(
+                "\nAlso imports from outside the files read (packages): {}{more}.\n",
+                outside.join(", ")
+            ));
         }
         out.push_str(CAVEAT);
         out
@@ -800,8 +1344,9 @@ impl CodeMap {
         }
         const MAX: usize = 150;
         let mut out = format!(
-            "Possibly unused: {} definitions whose name appears nowhere else.\n{}",
-            shown.len(),
+            "Possibly unused: {} that nothing else names (between JavaScript modules: \
+             that no file imports and uses).\n{}",
+            plural(shown.len() as u32, "definition"),
             self.skipped_note()
         );
         let mut file = usize::MAX;
@@ -825,7 +1370,9 @@ impl CodeMap {
              built at run time). Left out already: tests, trait methods and overrides, \
              constructors, `main`, modules, generated code (a form designer's files), event \
              handlers with a `Handles` clause, code under an annotation a framework reads, \
-             and names an engine calls (GDScript's `_ready`, Python's `__init__`).\n",
+             names an engine calls (GDScript's `_ready`, Python's `__init__`), third-party \
+             code (`vendor/`), and what a JavaScript file that nothing imports exports (a \
+             page, a configuration file, a library's front door).\n",
         );
         out.push_str(CAVEAT);
         out
@@ -834,6 +1381,65 @@ impl CodeMap {
 
 /// How many line numbers a file's row lists at most.
 const MAX_LINES_SHOWN: usize = 12;
+
+/// How many imported names a file's row lists at most.
+const MAX_NAMES_SHOWN: usize = 12;
+
+/// Folders that hold someone else's code inside a project. Only names
+/// that mean nothing else: `lib` and `addons` are often the project's own.
+const THIRD_PARTY_FOLDERS: [&str; 6] = [
+    "vendor",
+    "vendors",
+    "node_modules",
+    "third_party",
+    "third-party",
+    "bower_components",
+];
+
+/// Whether the file at `rel` is inside a folder called `folder`, at any
+/// depth.
+fn in_folder(rel: &str, folder: &str) -> bool {
+    // All the parts but the last, which is the file's own name.
+    let mut parts: Vec<&str> = rel.split('/').collect();
+    parts.pop();
+    parts.contains(&folder)
+}
+
+/// Whether a file is someone else's code kept inside the project.
+fn is_third_party(rel: &str) -> bool {
+    THIRD_PARTY_FOLDERS
+        .iter()
+        .any(|folder| in_folder(rel, folder))
+}
+
+/// Whether a file is JavaScript or TypeScript.
+fn is_script(rel: &str) -> bool {
+    ["js", "mjs", "cjs", "ts", "tsx", "jsx", "mts", "cts"]
+        .iter()
+        .any(|ext| rel.ends_with(&format!(".{ext}")))
+}
+
+/// How far a line is indented, in columns (a tab counts as four).
+fn indent_of(line: &str) -> usize {
+    line.chars()
+        .take_while(|c| c.is_whitespace())
+        .map(|c| if c == '\t' { 4 } else { 1 })
+        .sum()
+}
+
+/// Whether a line's indentation says where a block ends. Blank lines,
+/// comments, and lines that only close or carry on what is above them
+/// (`}`, `) -> u32 {`, `where`, a `#` directive) do not.
+fn counts_for_indentation(line: &str, comment: Option<&str>) -> bool {
+    let text = line.trim_start();
+    if text.is_empty() || comment.is_some_and(|marker| text.starts_with(marker)) {
+        return false;
+    }
+    !(text.starts_with(['}', ')', ']', '{', '#', '*'])
+        || text.starts_with("/*")
+        || text.starts_with("where")
+        || text.starts_with("end"))
+}
 
 /// "1 use", "3 uses": a count with its word, plural when it should be.
 fn plural(n: u32, word: &str) -> String {
@@ -852,13 +1458,15 @@ with one name are counted together, and a use is only seen where the name is wri
 fn definitions(index: usize, file: &FileEntry, defs: &mut Vec<Def>) {
     let path = Path::new(&file.rel);
     let lines: Vec<&str> = file.text.lines().collect();
+    // Where this file's definitions start in the list.
+    let first = defs.len();
     let is_gdscript = file.rel.ends_with(".gd");
     let is_go = file.rel.ends_with(".go");
     let generated = is_generated(&file.rel);
-    // JavaScript and TypeScript.
-    let is_script = ["js", "mjs", "cjs", "ts", "tsx", "jsx"]
-        .iter()
-        .any(|ext| file.rel.ends_with(&format!(".{ext}")));
+    // JavaScript and TypeScript, and whether this file is a module: one
+    // with `import` or `export` statements.
+    let is_script = is_script(&file.rel);
+    let module = file.as_module();
     // The types and classes the row being read is nested in, outermost
     // first: (depth, name, whether it is `impl Trait for Type`). A row
     // belongs to the last one that is shallower than it.
@@ -952,7 +1560,12 @@ fn definitions(index: usize, file: &FileEntry, defs: &mut Vec<Def>) {
         let annotated = above.iter().any(|l| calls_by_annotation(l)) || calls_by_annotation(source);
         let in_trait_impl = nest.last().is_some_and(|(_, _, of_trait)| *of_trait);
         let owner = nest.last().map(|(_, name, _)| name.clone());
-        let reached_by = if generated {
+        let reached_by = if file.third_party {
+            Some("third-party code")
+        } else if file.rel.ends_with(".d.ts") {
+            // It describes code for whoever uses it; nothing calls it.
+            Some("declared in a type declaration file")
+        } else if generated {
             // A form designer's or a resource tool's output: its own
             // callers are written by the same tool, or by the compiler.
             Some("generated code")
@@ -988,6 +1601,8 @@ fn definitions(index: usize, file: &FileEntry, defs: &mut Vec<Def>) {
         {
             // `reader.onload = () => {…}`, `request.onsuccess = …`.
             Some("an event handler, called by the browser")
+        } else if is_script && item.depth > 0 && SCRIPT_LIFECYCLE.contains(&name) {
+            Some("a lifecycle method, called by the browser or the framework")
         } else if is_go && name.starts_with(|c: char| c.is_uppercase()) {
             Some("exported from its package")
         } else {
@@ -1037,6 +1652,8 @@ fn definitions(index: usize, file: &FileEntry, defs: &mut Vec<Def>) {
             reached_by,
             owners,
             form,
+            // At the top of a module: other files get it by importing it.
+            in_module: module.is_some() && item.depth == 0 && qualifier.is_none(),
         });
         // A type or class opens a body of its own methods.
         if matches!(
@@ -1058,7 +1675,63 @@ fn definitions(index: usize, file: &FileEntry, defs: &mut Vec<Def>) {
             nest.push((item.depth, name.to_owned(), false));
         }
     }
+    // The variables a module exports (`export const state = …`) are part
+    // of what other files take from it, so they are mapped too. One that
+    // holds a function is listed already.
+    for value in module.iter().flat_map(|m| &m.values) {
+        if defs[first..].iter().any(|d| d.line == value.line) {
+            continue;
+        }
+        defs.push(Def {
+            file: index,
+            line: value.line,
+            depth: 0,
+            keyword: value.keyword.to_owned(),
+            name: value.name.clone(),
+            reached_by: file.third_party.then_some("third-party code"),
+            owners: Vec::new(),
+            form: Form::Value,
+            in_module: true,
+        });
+    }
+    // Back into line order, which the rest relies on.
+    defs[first..].sort_by_key(|d| d.line);
 }
+
+/// Methods a JavaScript class or component has for its surroundings to
+/// call, at set moments: a web component's, React's, Vue's, and the ones
+/// the language itself calls. Only names that mean nothing else.
+const SCRIPT_LIFECYCLE: &[&str] = &[
+    // Web components.
+    "connectedCallback",
+    "disconnectedCallback",
+    "attributeChangedCallback",
+    "adoptedCallback",
+    // React.
+    "componentDidMount",
+    "componentDidUpdate",
+    "componentWillUnmount",
+    "componentDidCatch",
+    "shouldComponentUpdate",
+    "getDerivedStateFromError",
+    "getDerivedStateFromProps",
+    "getSnapshotBeforeUpdate",
+    // Vue.
+    "beforeCreate",
+    "created",
+    "beforeMount",
+    "mounted",
+    "beforeUpdate",
+    "updated",
+    "beforeUnmount",
+    "unmounted",
+    "beforeDestroy",
+    "destroyed",
+    // The language.
+    "toString",
+    "toJSON",
+    "valueOf",
+];
 
 /// The objects a JavaScript function is hung on to make it global.
 const GLOBAL_OBJECTS: &[&str] = &[
@@ -1093,19 +1766,6 @@ fn is_generated(rel: &str) -> bool {
 fn has_word(line: &str, word: &str) -> bool {
     line.split(|c: char| !(c.is_alphanumeric() || c == '_'))
         .any(|w| w == word)
-}
-
-impl Def {
-    /// What follows the name on its own definition line, for telling that
-    /// line from a use: `fn load(` reads like a call; `struct Tree {`,
-    /// `mod x;` and `macro_rules! m {` like a plain mention.
-    fn definition_follow(&self) -> Follow {
-        if self.is_function() {
-            Follow::Call
-        } else {
-            Follow::Other
-        }
-    }
 }
 
 /// `dungeon_map` as `DungeonMap`: how a script's file name is usually
@@ -1247,11 +1907,30 @@ fn each_word(text: &str, comment: Option<&str>, mut seen: impl FnMut(&str, usize
 }
 
 /// How often each of `names` appears in `text`, by how it is written.
-fn count_words(text: &str, comment: Option<&str>, names: &HashSet<&str>) -> HashMap<String, Count> {
+/// Lines inside a JavaScript `import` or `export { … }` list are left
+/// out: a name written there is brought in or handed on, not used.
+/// A name on its own definition line is left out too, once: `fn load(`
+/// reads like a call of `load`, and is not one. `own` is the file's
+/// definitions.
+fn count_words(file: &FileEntry, names: &HashSet<&str>, own: &[Def]) -> HashMap<String, Count> {
     let mut counts: HashMap<String, Count> = HashMap::new();
-    each_word(text, comment, |word, _, dotted, follow| {
-        if !names.contains(word) {
+    // The lines that define something, and which of the definitions
+    // (by place in `own`) have had their name passed over already.
+    let defining: HashSet<usize> = own.iter().map(|d| d.line).collect();
+    let mut passed: HashSet<usize> = HashSet::new();
+    each_word(&file.text, file.comment, |word, line, dotted, follow| {
+        let listed = file.module.as_ref().is_some_and(|m| m.lists_names_at(line));
+        if !names.contains(word) || listed {
             return;
+        }
+        if defining.contains(&line) {
+            let defined_here = |d: &Def| d.line == line && d.name == word;
+            if let Some(which) = own.iter().position(defined_here) {
+                // `insert` says whether it was new: only the first time.
+                if passed.insert(which) {
+                    return;
+                }
+            }
         }
         let count = counts.entry(word.to_owned()).or_default();
         count.mentions += 1;
@@ -1269,12 +1948,14 @@ fn count_words(text: &str, comment: Option<&str>, names: &HashSet<&str>) -> Hash
     counts
 }
 
-/// The lines of `text` where `name` is written as a use of `form`, each
-/// once.
-fn lines_with(text: &str, comment: Option<&str>, name: &str, form: Form) -> Vec<usize> {
+/// The lines of `file` where `name` is written in a way `is_use` accepts
+/// (it is told whether the name follows a `.`, and what follows it), each
+/// once (and, as in `count_words`, not in a list of imported names).
+fn lines_with(file: &FileEntry, name: &str, is_use: impl Fn(bool, Follow) -> bool) -> Vec<usize> {
     let mut lines = Vec::new();
-    each_word(text, comment, |word, line, dotted, follow| {
-        if word == name && form.matches(dotted, follow) && lines.last() != Some(&line) {
+    each_word(&file.text, file.comment, |word, line, dotted, follow| {
+        let listed = file.module.as_ref().is_some_and(|m| m.lists_names_at(line));
+        if word == name && !listed && is_use(dotted, follow) && lines.last() != Some(&line) {
             lines.push(line);
         }
     });
@@ -1412,7 +2093,8 @@ fn shout() {}
         // A function only passed by name is not called, but is not lost.
         let shout = map.about_name("shout");
         assert!(shout.contains("Not called anywhere"), "{shout}");
-        assert!(shout.contains("appear without a call"), "{shout}");
+        assert!(shout.contains("written without a call"), "{shout}");
+        assert!(shout.contains("- src/main.rs: 8"), "{shout}");
         // A typo gets the near names.
         let miss = map.about_name("gro");
         assert!(miss.contains("Names containing it: grow"), "{miss}");
@@ -1650,5 +2332,235 @@ namespace Shop
         );
         assert_eq!(without_comment("#[test] # no", Some("#")), "#[test] ");
         assert_eq!(without_comment("x = \"#fff\"", Some("#")), "x = \"#fff\"");
+    }
+
+    /// A small project of JavaScript modules: a store, an app that
+    /// imports from it, a folder whose `index.js` hands a class on, a
+    /// page nothing imports, an old-style script, and a vendored library.
+    fn modules() -> CodeMap {
+        let store = "\
+export let state = { n: 0 };
+export function saveState() {}
+export function clearAll() {}
+export const byId = (list, id) => list.find((x) => x.id === id);
+function hidden() {}
+function helper() { return 1; }
+export function total() { return helper() + state.n; }
+export function leftBehind() {}
+export default function boot() {}
+";
+        let app = "\
+import boot, { state, saveState as save, byId, leftBehind } from './store.js';
+import * as covers from './covers.js';
+import { Button } from './ui';
+import './setup.js';
+import { html } from 'lit';
+
+function hidden() { return 2; }
+function start() {
+  const inner = () => {
+    save();
+  };
+  inner();
+  save();
+  hidden();
+  covers.fetchCover(byId(state.list, 1));
+  document.addEventListener('click', onClick);
+  new Button();
+  boot();
+}
+function onClick() {}
+start();
+";
+        let covers = "\
+export function fetchCover(x) { return x; }
+export function unusedCover() {}
+";
+        let button = "\
+export default class Button {}
+export function size() {}
+";
+        let index = "export { default as Button } from './button.js';\n";
+        let page = "\
+import { total } from './store.js';
+export function render() { return total(); }
+";
+        // No imports: it cannot reach the store's `saveState`.
+        let other = "function old() { saveState(); clearAll(); }\nold();\n";
+        CodeMap::of(&[
+            ("js/store.js", store),
+            ("js/app.js", app),
+            ("js/covers.js", covers),
+            ("js/ui/button.js", button),
+            ("js/ui/index.js", index),
+            ("js/setup.js", "console.log('ready');\n"),
+            ("js/page.js", page),
+            ("js/other.js", other),
+            ("vendor/lib/tool.js", "export function vendored() {}\n"),
+            (
+                "index.html",
+                "<script type=\"module\" src=\"js/app.js\"></script>\n",
+            ),
+        ])
+    }
+
+    #[test]
+    fn between_javascript_modules_a_use_needs_an_import() {
+        let map = modules();
+        // Called under the name the import gave it, and not credited with
+        // the old-style script's call of some other `saveState`.
+        let save = map.about_name("saveState");
+        assert!(save.contains("2 calls in 1 file:"), "{save}");
+        assert!(
+            save.contains("- js/app.js: 2 (in inner: 10; in start: 13)"),
+            "{save}"
+        );
+        assert!(!save.contains("other.js"), "{save}");
+        // An exported variable is mapped: here and where it is imported.
+        let state = map.about_name("state");
+        assert!(
+            state.contains("let state is defined at js/store.js:1"),
+            "{state}"
+        );
+        assert!(state.contains("2 uses in 2 files:"), "{state}");
+        // An arrow function's own line is not a call of it.
+        assert!(map.about_name("byId").contains("1 call in 1 file:"));
+        // Through a name for the whole file, through the default export,
+        // and through a folder's `index.js` that only hands it on.
+        let fetch = map.about_name("fetchCover");
+        assert!(fetch.contains("- js/app.js: 1 (in start: 15)"), "{fetch}");
+        assert!(map
+            .about_name("boot")
+            .contains("- js/app.js: 1 (in start: 18)"));
+        let button = map.about_name("Button");
+        assert!(
+            button.contains("class Button is defined at js/ui/button.js:1"),
+            "{button}"
+        );
+        assert!(button.contains("- js/app.js: 1 (in start: 17)"), "{button}");
+        // Two files each have a `hidden` of their own.
+        let hidden = map.about_name("hidden");
+        assert!(hidden.contains("- js/app.js: 1 (in start: 14)"), "{hidden}");
+        assert!(!hidden.contains("- js/store.js"), "{hidden}");
+        // Code at the left edge is in no function; a function handed over
+        // by name is not called, and is not lost.
+        let start = map.about_name("start");
+        assert!(start.contains("- js/app.js: 1 (at the top: 21)"), "{start}");
+        // A function inside another is called in its own file.
+        assert!(map
+            .about_name("inner")
+            .contains("- js/app.js: 1 (in start: 12)"));
+        let click = map.about_name("onClick");
+        assert!(click.contains("Not called anywhere"), "{click}");
+        assert!(click.contains("- js/app.js: 16"), "{click}");
+    }
+
+    #[test]
+    fn what_no_module_imports_and_uses_is_a_suspect() {
+        let map = modules();
+        let mut suspects: Vec<(&str, &str)> = map
+            .possibly_unused()
+            .iter()
+            .map(|d| (map.files[d.file].rel.as_str(), d.name.as_str()))
+            .collect();
+        suspects.sort();
+        assert_eq!(
+            suspects,
+            [
+                // Exported, and no file takes it (the old-style script's
+                // `clearAll()` is not this one).
+                ("js/covers.js", "unusedCover"),
+                ("js/store.js", "clearAll"),
+                // Not exported, and its own file does not call it (the
+                // app's `hidden()` is the app's own).
+                ("js/store.js", "hidden"),
+                // Imported by the app, which never uses it.
+                ("js/store.js", "leftBehind"),
+                ("js/ui/button.js", "size"),
+            ]
+        );
+        // What a file nothing imports exports is for whoever loads it.
+        let render = map.about_name("render");
+        assert!(render.contains("an entry point"), "{render}");
+        // Vendored code is mapped, and kept out of the lists.
+        let summary = map.summary();
+        assert!(
+            summary.contains("and 1 more in 1 file of third-party code (vendor/)"),
+            "{summary}"
+        );
+        assert!(!summary.contains("vendored"), "{summary}");
+        assert!(map.about_name("vendored").contains("third-party code"));
+    }
+
+    #[test]
+    fn a_module_leans_on_the_files_it_imports_from() {
+        let map = modules();
+        let app = map.about_file("js/app.js");
+        assert!(app.contains("Uses code from 5 files:"), "{app}");
+        assert!(
+            app.contains(
+                "- js/store.js: 5 uses (imports byId, default, leftBehind, saveState, state)"
+            ),
+            "{app}"
+        );
+        assert!(
+            app.contains("- js/covers.js: 1 use (imports everything)"),
+            "{app}"
+        );
+        // The class comes from `button.js`, by way of the folder's index.
+        assert!(app.contains("- js/ui/button.js: 1 use\n"), "{app}");
+        assert!(app.contains("- js/ui/index.js: imports Button\n"), "{app}");
+        assert!(
+            app.contains("- js/setup.js: imported for what it does when loaded"),
+            "{app}"
+        );
+        assert!(
+            app.contains("Also imports from outside the files read (packages): lit."),
+            "{app}"
+        );
+        assert!(
+            app.contains("function onClick (0 calls, but named 1 time)"),
+            "{app}"
+        );
+        let store = map.about_file("js/store.js");
+        assert!(store.contains("Used by 2 files:"), "{store}");
+        assert!(
+            store.contains("- js/page.js: 1 use (imports total)"),
+            "{store}"
+        );
+        assert!(!store.contains("other.js"), "{store}");
+    }
+
+    #[test]
+    fn a_line_is_in_the_function_whose_indentation_holds_it() {
+        let rust = "\
+fn outer() {
+    fn inner() {
+        helper();
+    }
+    helper();
+}
+
+fn make<T: Default>() -> T {
+    T::default()
+}
+
+static READY: bool = helper();
+
+fn helper() -> bool {
+    let _n: u8 = make::<u8>();
+    true
+}
+";
+        let map = CodeMap::of(&[("src/lib.rs", rust)]);
+        let helper = map.about_name("helper");
+        assert!(
+            helper.contains("- src/lib.rs: 3 (in inner: 3; in outer: 5; at the top: 12)"),
+            "{helper}"
+        );
+        // A function with type parameters: its own line is not a call,
+        // and the call that writes the type out is.
+        let make = map.about_name("make");
+        assert!(make.contains("- src/lib.rs: 1 (in helper: 15)"), "{make}");
     }
 }

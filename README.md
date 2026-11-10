@@ -85,8 +85,9 @@ use it from the phone). In the app it is **Help ▸ How to…**.
   function calls in turn, what a file defines and which files it depends
   on, and which definitions nothing else mentions (suspects for dead
   code). It works by matching names across the project's code, with no
-  compiler, for the languages the Outline knows (Rust and GDScript are
-  the ones tried on real projects so far), so it is quick and works on
+  compiler, for the languages the Outline knows (tried on real projects
+  in Rust, GDScript, Kotlin, Visual Basic and JavaScript; between
+  JavaScript modules it follows `import` and `export`), so it is quick and works on
   any of them, and it is approximate: same-named things are counted together and "unused" is
   something to check, not a verdict. From a terminal:
   `kognit --code-map <folder> [unused | name <name> | file <path>]`.

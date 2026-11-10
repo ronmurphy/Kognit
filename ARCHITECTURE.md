@@ -184,6 +184,25 @@ uses then looks unused. Everything is rebuilt per call (under a second
 for 340 files), so there is no cache to go stale. `main.rs` has
 `--code-map` to print the same answers from a terminal.
 
+One tie between files is read instead of guessed (`imports.rs`):
+JavaScript and TypeScript modules say what they take from each other.
+The `import` and `export` statements of each file are read as text
+(names, `as` renames, the default export, `* as`, `import('…')`,
+`export … from`), each path is looked up among the project's files
+(the ending left off, a folder's `index`, `@/` for `src/`), and each
+imported name is followed through files that only hand it on to the
+file that defines it. A top-level function, class or exported variable
+of a module is then counted in another JavaScript file only if that
+file imports it, under the name the import gives it; the files a file
+"uses code from" are the ones it imports from; and an exported thing
+no file imports and uses is a suspect, unless its file is one nothing
+imports (a page, a configuration file, a library's front door: its
+exports are for whoever loads it). A file without these statements is
+an old-style script and keeps the name matching. A name on its own
+definition line and in an import list is never counted as a use.
+Folders named `vendor`, `node_modules` and the like are mapped but
+kept out of the rankings and the suspects.
+
 **The project's tools** (`project_tools.rs`). Kognit knows no toolkit; a
 project says which programs its work needs, as name and command, and
 those become the Tools menu, "Tool: …" rows in the palette, and four
