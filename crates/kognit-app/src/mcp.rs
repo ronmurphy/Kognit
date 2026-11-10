@@ -76,6 +76,10 @@ pub const TOOLS: &[&str] = &[
     "remember",
     "forget",
     "recall",
+    "project_tools",
+    "add_project_tool",
+    "remove_project_tool",
+    "run_project_tool",
     "todo_add",
     "todo_done",
     "restart_kognit",
@@ -113,7 +117,12 @@ read the repository and ask nothing. git_commit commits only the files named, \
 and refuses ignored and secret-looking files. git_fetch asks the remote what is \
 new and says how far the branch is ahead or behind; git_push pushes the branch, \
 never forced, after a card listing the commits. A project's kognit.toml may set \
-environment variables ([env]) for every command these tools run. restart_kognit restarts Kognit to run a new \
+environment variables ([env]) for every command these tools run. project_tools \
+lists the programs the project names for its work (the user's Tools menu: its \
+game, an editor, a server); run_project_tool starts one by name, in the \
+background like start_command, and add_project_tool adds one after a card. \
+Start a program the project has a tool for through that tool, so it runs the \
+way the project says. restart_kognit restarts Kognit to run a new \
 build; call it only when the user asks. Where these descriptions mention \
 edit_document, write_document, open_file or pending edits, that is about \
 Kognit's built-in assistant: your edits are already on disk.";
@@ -354,7 +363,7 @@ struct Shared {
 
 /// The tools that show an approval card before they act. With the user away
 /// they are refused at once (see `AWAY`), rather than left waiting.
-const NEED_APPROVAL: [&str; 7] = [
+const NEED_APPROVAL: [&str; 9] = [
     "run_command",
     "start_command",
     "get_diagnostics",
@@ -362,6 +371,8 @@ const NEED_APPROVAL: [&str; 7] = [
     "git_commit",
     "git_fetch",
     "git_push",
+    "add_project_tool",
+    "run_project_tool",
 ];
 
 /// What those tools answer while the user is away.

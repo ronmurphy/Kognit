@@ -9,6 +9,40 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
+### A Tools menu for the project's own programs - commit: pending
+- Out of the GUI designer talk: Kognit stays an editor, and what helps
+  every project, whatever it is written in, is a place for the project's
+  own programs. Brad: the agent should be able to start them too (the
+  OFR agent starts Godot, visible and headless, to test the game), with
+  a card under Ask first; and people and agents need a way to find and
+  add tools, kept per project.
+- **Tools** menu: the project's tools by name; a click starts one in the
+  background in the project folder, as a Tasks row marked "you", with
+  its output logged. Also "Tool: …" rows in the command palette.
+- **Add a tool…**: name, command, and a search over the programs
+  installed on the computer (desktop entries and `PATH`) that fills both
+  in. **Remove a tool** and **Edit the tools file** beside it.
+- The list comes from `kognit.toml`'s `[tools]` table (the team's) and
+  `.kognit/tools.toml`, which Kognit writes; later files win by name.
+- Agent tools, for ACP agents and the built-in assistant:
+  `project_tools(find?)` lists them (and searches installed programs),
+  `run_project_tool(name)` starts one like `start_command` under the
+  tool's name (`run-game`), `add_project_tool` adds one,
+  `remove_project_tool` removes one. Running asks on a card unless
+  approvals are off; adding always shows the command on a card, because
+  the user later starts it with one click. The agent's session note
+  lists the project's tools.
+- Tested: unit tests (the three files and who may remove what, name
+  checks, desktop entries, search, the four tools end to end, palette
+  rows). Live in the test copy: the search found Godot, a tool was
+  added, started from the menu (Tasks row) and by the fake agent
+  through MCP with the card naming the tool. Godot itself was not
+  started.
+- Files: `project_tools.rs` (new), `doc_tools.rs`, `app.rs`,
+  `palette.rs`, `tasks.rs`, `workspace.rs`, `mcp.rs`, `chat.rs`,
+  `main.rs`, `README.md`, `ARCHITECTURE.md`, `ROADMAP.md`,
+  `TASKLIST.md`, `docs/AGENT-GUIDE.md`, `docs/HOWTO.md`.
+
 ### `git_fetch`, `git_push` and a project `[env]` for commands - commit: 6cbee72
 - The rest of the OFR agent's list (`ROADMAP.md`), which is now done.
 - `git_fetch`: a card, `git fetch`, then one sentence on where the

@@ -51,6 +51,12 @@ pub struct KognitApp {
     show_settings: bool,
     /// Help ▸ About Kognit is open.
     show_about: bool,
+    /// The open folder's tools (the Tools menu), and when they were read:
+    /// the files are read again after a moment, so an edit shows up.
+    project_tools: Vec<crate::project_tools::ProjectTool>,
+    project_tools_read: Option<(PathBuf, std::time::Instant)>,
+    /// Tools ▸ Add a tool… is open.
+    tool_dialog: Option<ToolDialog>,
     /// The page the Settings window shows (not saved between runs).
     settings_page: settings_ui::Page,
     /// A tab the user asked to close while it had unsaved changes.
@@ -201,6 +207,9 @@ impl KognitApp {
             chat: ChatPanel::new(),
             show_settings: false,
             show_about: false,
+            project_tools: Vec::new(),
+            project_tools_read: None,
+            tool_dialog: None,
             settings_page: settings_ui::Page::default(),
             pending_close: None,
             pending_folder: None,
@@ -1678,6 +1687,59 @@ impl KognitApp {
                     }
                 });
             });
+            ui.menu_button("Tools", |ui| {
+                // The project's own programs (see `project_tools.rs`).
+                let has_folder = self.files.root().is_some();
+                let tools = self.current_project_tools();
+                if !has_folder {
+                    ui.weak("Open a folder to use its tools");
+                } else if tools.is_empty() {
+                    ui.weak("No tools for this project yet");
+                }
+                for tool in &tools {
+                    // The command on hover: what one click will run.
+                    if ui.button(&tool.name).on_hover_text(&tool.command).clicked() {
+                        self.start_project_tool(tool);
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(has_folder, egui::Button::new("Add a tool…"))
+                    .on_hover_text(
+                        "A program this project uses often: its game, an editor, a server. \
+                         The agent can start the project's tools too.",
+                    )
+                    .clicked()
+                {
+                    self.tool_dialog = Some(ToolDialog::default());
+                    ui.close();
+                }
+                // Only the tools Kognit wrote can be taken out from here.
+                let removable: Vec<String> = tools
+                    .iter()
+                    .filter(|t| t.removable)
+                    .map(|t| t.name.clone())
+                    .collect();
+                ui.add_enabled_ui(!removable.is_empty(), |ui| {
+                    ui.menu_button("Remove a tool", |ui| {
+                        for name in removable {
+                            if ui.button(&name).clicked() {
+                                self.remove_project_tool(&name);
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                if ui
+                    .add_enabled(has_folder, egui::Button::new("Edit the tools file"))
+                    .on_hover_text(crate::project_tools::TOOLS_FILE)
+                    .clicked()
+                {
+                    self.edit_tools_file();
+                    ui.close();
+                }
+            });
             ui.menu_button("Help", |ui| {
                 if ui
                     .button("How to…")
@@ -1693,6 +1755,184 @@ impl KognitApp {
                 }
             });
         });
+    }
+
+    /// The open folder's tools, read from its files at most once a second
+    /// (the menu and the palette ask every frame).
+    fn current_project_tools(&mut self) -> Vec<crate::project_tools::ProjectTool> {
+        let Some(root) = self.files.root().map(PathBuf::from) else {
+            self.project_tools.clear();
+            self.project_tools_read = None;
+            return Vec::new();
+        };
+        // Fresh if read for this folder less than a second ago.
+        let fresh = self
+            .project_tools_read
+            .as_ref()
+            .is_some_and(|(read_for, at)| {
+                *read_for == root && at.elapsed() < std::time::Duration::from_secs(1)
+            });
+        if !fresh {
+            self.project_tools = crate::project_tools::load(&root);
+            self.project_tools_read = Some((root, std::time::Instant::now()));
+        }
+        self.project_tools.clone()
+    }
+
+    /// Start a tool from the Tools menu or the palette: in the background,
+    /// in the project folder, as a row in the Tasks pane with its output
+    /// logged. No card: the user's click is the approval. It gets the
+    /// tool's name as its background name, so the agent can read its
+    /// output (`read_command_output`) or stop it.
+    fn start_project_tool(&mut self, tool: &crate::project_tools::ProjectTool) {
+        let Some(root) = self.files.root().map(PathBuf::from) else {
+            return;
+        };
+        let env = crate::workspace::project_env(&root);
+        let started = crate::doc_tools::start_background(
+            self.rt.handle(),
+            crate::tasks::Source::User,
+            &root,
+            &self.tasks,
+            &tool.slug(),
+            &tool.command,
+            env,
+            crate::doc_tools::TOOL_TIMEOUT,
+        );
+        match started {
+            Ok(_) => {
+                self.status = format!("Started {} (see the Tasks pane)", tool.name);
+                self.show_tasks();
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
+    /// Tools ▸ Remove a tool.
+    fn remove_project_tool(&mut self, name: &str) {
+        let Some(root) = self.files.root().map(PathBuf::from) else {
+            return;
+        };
+        self.status = match crate::project_tools::remove(&root, name) {
+            Ok(()) => format!("Removed the tool {name}"),
+            Err(e) => e,
+        };
+        self.project_tools_read = None; // read the list again
+    }
+
+    /// Tools ▸ Edit the tools file: open `.kognit/tools.toml` in a tab,
+    /// making it (with its explanation at the top) if it is not there yet.
+    fn edit_tools_file(&mut self) {
+        let Some(root) = self.files.root().map(PathBuf::from) else {
+            return;
+        };
+        let path = root.join(crate::project_tools::TOOLS_FILE);
+        if !path.exists() {
+            // Adding and removing a placeholder leaves an empty, explained file.
+            let made = crate::project_tools::add(&root, "Example", "echo hello")
+                .and_then(|_| crate::project_tools::remove(&root, "Example"));
+            if let Err(e) = made {
+                self.status = e;
+                return;
+            }
+        }
+        self.open_file(path);
+    }
+
+    /// Tools ▸ Add a tool…: a name, a command, and a search over the
+    /// programs installed on this computer to fill them in.
+    fn tool_window(&mut self, ctx: &egui::Context) {
+        // Taken out while it is drawn, so the closure below can use `self`
+        // freely; put back unless the window was closed.
+        let Some(mut dialog) = self.tool_dialog.take() else {
+            return;
+        };
+        let Some(root) = self.files.root().map(PathBuf::from) else {
+            return; // the folder was closed under it
+        };
+        // The list of programs is read once, the first time it is shown.
+        if dialog.programs.is_none() {
+            dialog.programs = Some(crate::project_tools::installed_programs());
+        }
+        let mut open = true; // the window's own close button clears it
+        let mut added = false;
+        let mut cancelled = false;
+        egui::Window::new("Add a tool")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(460.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label("A program this project uses, started from the Tools menu.");
+                ui.add_space(4.0);
+                egui::Grid::new("tool_fields")
+                    .num_columns(2)
+                    .show(ui, |ui| {
+                        ui.label("Name");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut dialog.name)
+                                .hint_text("Run game")
+                                .desired_width(340.0),
+                        );
+                        ui.end_row();
+                        ui.label("Command");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut dialog.command)
+                                .hint_text("godot --path .")
+                                .desired_width(340.0),
+                        );
+                        ui.end_row();
+                        ui.label("Find a program");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut dialog.find)
+                                .hint_text("type part of its name")
+                                .desired_width(340.0),
+                        );
+                        ui.end_row();
+                    });
+                // Matches among the installed programs: a click fills the
+                // fields above, to adjust before adding.
+                let programs = dialog.programs.as_deref().unwrap_or_default();
+                let hits = crate::project_tools::search(programs, &dialog.find, 8);
+                let mut picked = None;
+                for program in hits {
+                    if ui
+                        .button(format!("{}   ({})", program.name, program.command))
+                        .clicked()
+                    {
+                        picked = Some(program.clone());
+                    }
+                }
+                if let Some(program) = picked {
+                    dialog.name = program.name;
+                    dialog.command = program.command;
+                    dialog.find.clear();
+                }
+                ui.weak("The command runs in the project folder, in the background.");
+                if let Some(error) = &dialog.error {
+                    ui.colored_label(crate::theme::palette(ui.ctx()).err, error);
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Add").clicked() {
+                        match crate::project_tools::add(&root, &dialog.name, &dialog.command) {
+                            Ok(_) => added = true,
+                            Err(e) => dialog.error = Some(e),
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancelled = true;
+                    }
+                });
+            });
+        if added {
+            self.status = format!("Added the tool {}", dialog.name.trim());
+            self.project_tools_read = None; // read the list again
+        } else if open && !cancelled {
+            // Still open: keep it for the next frame.
+            self.tool_dialog = Some(dialog);
+        }
     }
 
     /// Help ▸ How to…: show the guide (`docs/HOWTO.md`, compiled in) in a
@@ -3227,6 +3467,13 @@ impl KognitApp {
             C::RefreshFolder => self.files.refresh(),
             C::Settings => self.show_settings = true,
             C::HowTo => self.show_howto(),
+            C::AddTool => {
+                if self.files.root().is_some() {
+                    self.tool_dialog = Some(ToolDialog::default());
+                } else {
+                    self.status = "Open a folder to add a tool to it".into();
+                }
+            }
             C::ThemeDark => ctx.set_theme(egui::ThemePreference::Dark),
             C::ThemeLight => ctx.set_theme(egui::ThemePreference::Light),
             C::ThemeSystem => ctx.set_theme(egui::ThemePreference::System),
@@ -3687,6 +3934,7 @@ impl eframe::App for KognitApp {
         }
         self.unsaved_changes_dialog(ctx);
         self.about_window(ctx);
+        self.tool_window(ctx);
         self.folder_dialog(ctx);
         self.phone_window(ctx);
         // The palette offers whichever Remote Control switch applies.
@@ -3699,15 +3947,41 @@ impl eframe::App for KognitApp {
         {
             let p = crate::theme::palette(ctx);
             let root = self.files.root().map(PathBuf::from);
+            // The project's tools are palette commands too ("Tool: Run game").
+            let tool_names = self
+                .current_project_tools()
+                .into_iter()
+                .map(|t| t.name)
+                .collect();
+            self.palette.set_tools(tool_names);
             if let Some(action) = self.palette.ui(ctx, &p, root.as_deref()) {
                 match action {
                     crate::palette::Action::OpenFile(path) => self.request_open_file(path),
                     crate::palette::Action::Run(cmd) => self.run_command(cmd, ctx),
+                    crate::palette::Action::RunTool(name) => {
+                        let tools = self.current_project_tools();
+                        if let Some(tool) = crate::project_tools::find(&tools, &name) {
+                            self.start_project_tool(tool);
+                        }
+                    }
                 }
             }
         }
         self.resize_edges(ui);
     }
+}
+
+/// What Tools ▸ Add a tool… holds while it is open.
+#[derive(Default)]
+struct ToolDialog {
+    name: String,
+    command: String,
+    /// The search box over installed programs.
+    find: String,
+    /// The installed programs, read when the window first draws.
+    programs: Option<Vec<crate::project_tools::Program>>,
+    /// Why the last Add was refused.
+    error: Option<String>,
 }
 
 /// The user's guide, shown by Help ▸ How to….

@@ -45,6 +45,8 @@ pub enum Source {
     AcpTerminal,
     /// An ACP agent ran it in its own shell and mirrored the output.
     AcpOwn,
+    /// The user started it, from the Tools menu.
+    User,
 }
 
 impl Source {
@@ -53,6 +55,7 @@ impl Source {
             Source::Api => "assistant",
             Source::AcpTerminal => "agent",
             Source::AcpOwn => "agent's shell",
+            Source::User => "you",
         }
     }
 }

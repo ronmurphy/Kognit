@@ -48,6 +48,9 @@ pub fn load_memory(root: &Path) -> Option<String> {
 ///
 /// [env]                                       # for commands Kognit runs
 /// XDG_DATA_HOME = "${workspace}/.kognit/test-data/${run}"
+///
+/// [tools]                                     # the Tools menu
+/// "Run game" = "godot --path ."
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 pub struct ProjectConfig {
@@ -60,6 +63,10 @@ pub struct ProjectConfig {
     /// approval card always lists them the same way.
     #[serde(default)]
     pub env: std::collections::BTreeMap<String, String>,
+    /// The project's own programs for the Tools menu, name to command
+    /// (see `project_tools.rs`, which also reads `.kognit/tools.toml`).
+    #[serde(default)]
+    pub tools: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
@@ -88,6 +95,7 @@ pub fn load_project_config(root: &Path) -> ProjectConfig {
                 // Key by key: the personal file changes or adds single
                 // variables without repeating the team's.
                 cfg.env.extend(layer.env);
+                cfg.tools.extend(layer.tools);
             }
             Err(e) => tracing::warn!("{}: {e}", path.display()),
         }

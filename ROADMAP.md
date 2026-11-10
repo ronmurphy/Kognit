@@ -338,7 +338,10 @@ the same rules:
   The one thing worth adding to Kognit for this, and for every toolkit:
   a `[tools]` table in `kognit.toml` listing a project's own programs
   ("Designer", "Godot editor", "Run game"), shown in a Tools menu and
-  the palette. An idea, not started.
+  the palette. Done the same day (`project_tools.rs`), with
+  `.kognit/tools.toml` for the tools added from the menu or by the
+  agent. Still open: a tool's own options (run in a terminal tab, an
+  icon, a shortcut), and stopping a running tool from the Tools menu.
 - **UI overhaul** (see `docs/UI-DESIGN.md`): ~~1. theme and spacing~~ done;
   ~~2. open documents (Open list + header line)~~ done; ~~3a. custom title
   bar~~ done; ~~3b. command palette~~ done; ~~3c. theme file~~ done; ~~3d.

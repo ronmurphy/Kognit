@@ -49,6 +49,7 @@ pub enum CommandId {
     RefreshFolder,
     Settings,
     HowTo,
+    AddTool,
     ThemeDark,
     ThemeLight,
     ThemeSystem,
@@ -95,6 +96,7 @@ pub const COMMANDS: &[(CommandId, &str, &str)] = &[
     (CommandId::RefreshFolder, "Refresh Folder", ""),
     (CommandId::Settings, "Settings", ""),
     (CommandId::HowTo, "Help: How to…", ""),
+    (CommandId::AddTool, "Tools: Add a tool…", ""),
     (CommandId::ThemeDark, "Theme: Dark", ""),
     (CommandId::ThemeLight, "Theme: Light", ""),
     (CommandId::ThemeSystem, "Theme: Follow System", ""),
@@ -107,11 +109,15 @@ pub const COMMANDS: &[(CommandId, &str, &str)] = &[
 pub enum Action {
     OpenFile(PathBuf),
     Run(CommandId),
+    /// Start the project tool of this name (the Tools menu's entries are
+    /// listed after the commands, as "Tool: <name>").
+    RunTool(String),
 }
 
 #[derive(Debug, Clone)]
 struct Hit {
-    /// Index into `files` or `COMMANDS`.
+    /// Index into `files`, or into `COMMANDS` followed by `tools` (an
+    /// index past the end of `COMMANDS` is a tool: see `tool_at`).
     index: usize,
     score: i32,
 }
@@ -138,6 +144,9 @@ pub struct CommandPalette {
     /// Commands left out of the list for now, such as the "turn on" of
     /// something already on. Set by the app each frame.
     hidden: Vec<CommandId>,
+    /// The open project's tools by name, listed after the commands. Set
+    /// by the app each frame.
+    tools: Vec<String>,
 }
 
 /// Files beyond this are not listed; a palette over a huge tree is useless
@@ -174,6 +183,21 @@ impl CommandPalette {
         }
     }
 
+    /// The project's tools to offer as commands (the rest come back).
+    pub fn set_tools(&mut self, names: Vec<String>) {
+        if names != self.tools {
+            self.tools = names;
+            self.last_query = None; // list again
+        }
+    }
+
+    /// The tool a command-mode index stands for, if it is past the end of
+    /// `COMMANDS`. `checked_sub` gives `None` when the index is a command's.
+    fn tool_at(&self, index: usize) -> Option<&str> {
+        let i = index.checked_sub(COMMANDS.len())?;
+        self.tools.get(i).map(String::as_str)
+    }
+
     fn command_mode(&self) -> bool {
         self.query.starts_with('>')
     }
@@ -206,10 +230,16 @@ impl CommandPalette {
         if self.last_query.as_deref() == Some(self.query.as_str()) {
             return;
         }
+        // The project's tools as they are listed: "Tool: Run game".
+        let tool_rows: Vec<String> = self.tools.iter().map(|t| tool_row(t)).collect();
         let (needle, candidates): (String, Vec<&str>) = if self.command_mode() {
             (
                 self.query[1..].trim().to_owned(),
-                COMMANDS.iter().map(|(_, name, _)| *name).collect(),
+                COMMANDS
+                    .iter()
+                    .map(|(_, name, _)| *name)
+                    .chain(tool_rows.iter().map(String::as_str))
+                    .collect(),
             )
         } else {
             (
@@ -320,7 +350,11 @@ impl CommandPalette {
                         .show(ui, |ui| {
                             for (row, hit) in self.hits.iter().enumerate() {
                                 let selected = row == self.selected;
-                                let (primary, secondary) = if self.hits_are_commands {
+                                let (primary, secondary) = if let (true, Some(tool)) =
+                                    (self.hits_are_commands, self.tool_at(hit.index))
+                                {
+                                    (tool_row(tool), String::new())
+                                } else if self.hits_are_commands {
                                     let Some((_, name, key)) = COMMANDS.get(hit.index) else {
                                         continue;
                                     };
@@ -363,7 +397,9 @@ impl CommandPalette {
 
         let row = picked?;
         let hit = self.hits.get(row)?.index;
-        let action = if self.hits_are_commands {
+        let action = if let (true, Some(tool)) = (self.hits_are_commands, self.tool_at(hit)) {
+            Action::RunTool(tool.to_owned())
+        } else if self.hits_are_commands {
             Action::Run(COMMANDS.get(hit)?.0)
         } else {
             Action::OpenFile(self.files.get(hit)?.0.clone())
@@ -417,6 +453,11 @@ fn row_ui(
 /// Fuzzy score of `query` against `candidate`, higher is better; `None`
 /// when the query's characters do not all appear in order. An empty query
 /// matches everything with a score of 0 (so the list shows as is).
+/// A project tool as the palette lists it.
+fn tool_row(name: &str) -> String {
+    format!("Tool: {name}")
+}
+
 pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
     let q: Vec<char> = query.to_lowercase().chars().collect();
     if q.is_empty() {
@@ -494,6 +535,12 @@ mod tests {
         assert!(!ids.contains(&CommandId::RemoteControlOn), "{ids:?}");
         assert!(p.command_mode());
         assert!(p.hits_are_commands);
+        // The project's tools are listed after the commands.
+        p.set_tools(vec!["Run game".into(), "Godot editor".into()]);
+        p.query = ">godot".into();
+        p.recompute_hits();
+        assert_eq!(p.tool_at(p.hits[0].index), Some("Godot editor"));
+        assert_eq!(p.tool_at(0), None, "a command's index is not a tool");
         // Back to files: the hits say which table they belong to.
         p.query = "a".into();
         p.recompute_hits();

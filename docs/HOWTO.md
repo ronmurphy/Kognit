@@ -132,6 +132,28 @@ own search box appears above the page. For sites that need a real
 browser (Google's results, anything you log in to), click **Open in
 browser**.
 
+### Start a project's own programs (the Tools menu)
+
+List the programs a project needs (its game, an editor, a server) once,
+then start them with a click.
+
+- **Tools ▸ Add a tool…**: give it a name and a command. Typing in
+  **Find a program** searches what is installed on your computer; click
+  a match to fill both fields, then adjust the command if needed.
+- **Tools ▸ (the tool's name)** starts it. It runs in the project
+  folder, in the background; the **Tasks** pane shows it and has a Stop
+  button. Tools are also in the command palette as "Tool: …".
+- **Tools ▸ Remove a tool** takes one out. **Edit the tools file**
+  opens the list as text.
+
+The agent can use the same tools: ask it to "start the game" and it runs
+the project's tool, after asking you on a card (unless you turned
+approvals off). It can also suggest adding a tool; that always asks.
+
+Each project has its own list. Yours is kept in `.kognit/tools.toml`. To
+share tools with everyone on the project, put them in a `[tools]` table
+in `kognit.toml` instead.
+
 ### Give a project's commands their own settings
 
 A project can ask for the same environment variables on every command
@@ -159,9 +181,10 @@ menus do. **Ctrl+P** opens a file by name.
 - `~/.config/kognit/config.toml`: your settings, shared by all windows.
 - `.kognit/` in each project folder (git-ignored):
   - `session.toml`: the tabs and chat that were open,
+  - `tools.toml`: the project's tools you added (the Tools menu),
   - `chats/`: saved conversations,
   - `memory.md`: notes the assistant keeps about the project,
   - `logs/`: output of commands run with a log name.
 - `TASKLIST.md` in the project folder: the shared to-do list.
 - `kognit.toml` in the project folder (optional): the project's checker
-  command and environment variables.
+  command, environment variables and shared tools.

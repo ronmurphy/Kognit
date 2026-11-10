@@ -3367,6 +3367,22 @@ fn acp_preamble(agent: &AgentContext, tools: bool) -> String {
     } else {
         "not offered this session (the MCP server did not start)"
     };
+    // The project's own programs (the Tools menu), by name: the agent
+    // should start "the game" the way the project says to.
+    let project_tools = match agent
+        .workspace_root
+        .as_deref()
+        .map(crate::project_tools::load)
+    {
+        Some(list) if !list.is_empty() => {
+            let names: Vec<&str> = list.iter().map(|t| t.name.as_str()).collect();
+            format!(
+                "{} (`project_tools` shows their commands, `run_project_tool` starts one)",
+                names.join(", ")
+            )
+        }
+        _ => "none yet (`add_project_tool` adds one)".to_owned(),
+    };
     let memory_text = match &agent.memory {
         Some(m) if !m.trim().is_empty() => {
             format!("\n\n## Project memory (.kognit/memory.md)\n\n{m}")
@@ -3391,6 +3407,7 @@ fn acp_preamble(agent: &AgentContext, tools: bool) -> String {
          ## This session\n\n- Workspace: `{workspace}`\n\
          - Project memory: {memory}\n- To do ({todo_file}): {todo}\n\
          - Kognit's tools: {tools}\n\
+         - Project tools (the user's Tools menu): {project_tools}\n\
          - Kognit's inspector port: {inspector}\n\
          - Build and test with the commands this project's own CLAUDE.md or KOGNIT.md \
          names; `cargo` is right only for a Rust project.{memory_text}{todo_text}",
@@ -4044,6 +4061,10 @@ mod tests {
             "git_commit",
             "git_fetch",
             "git_push",
+            "project_tools",
+            "add_project_tool",
+            "remove_project_tool",
+            "run_project_tool",
             "fetch_url",
             "web_search",
             "rename_file",

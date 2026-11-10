@@ -903,6 +903,12 @@ impl WorkspaceTools {
     /// output saved to `.kognit/logs/<name>.log`. For servers and watchers
     /// that never end on their own, and long builds to check on later.
     async fn start_command(&mut self, input: &Value) -> ToolOutcome {
+        self.start_command_as(input, None).await
+    }
+
+    /// `start_command`, or `run_project_tool` starting the project tool
+    /// called `tool` (its name is then on the approval card).
+    async fn start_command_as(&mut self, input: &Value, tool: Option<&str>) -> ToolOutcome {
         let command = match require_str(input, "command") {
             Ok(s) => s.trim().to_owned(),
             Err(e) => return ToolOutcome::Err(e),
@@ -961,9 +967,13 @@ impl WorkspaceTools {
             .min(MAX_START_WAIT);
 
         let shown = shown_command(&command, &extra_env);
+        let heading = match tool {
+            Some(tool) => format!("Project tool \"{tool}\" (Tools menu):\n"),
+            None => String::new(),
+        };
         let detail = format!(
-            "{shown}\n\nRuns in the background as `{name}` (stopped after {}, or with Stop \
-             in the Tasks pane). Output logged to {}.",
+            "{heading}{shown}\n\nRuns in the background as `{name}` (stopped after {}, or \
+             with Stop in the Tasks pane). Output logged to {}.",
             human_duration(Duration::from_secs(secs)),
             display_rel(&root, &log)
         );
@@ -975,24 +985,19 @@ impl WorkspaceTools {
             Err(e) => return ToolOutcome::Err(e),
         };
         self.fs_events.push(FsEvent::CommandRan);
-        // Listed (and named) before it starts, so a read straight after
-        // this call finds it.
-        let id = tasks.start(&shown, crate::tasks::Source::Api);
-        tasks.set_name(id, &name);
-        let task = (tasks.clone(), id);
-        // `tokio::spawn` runs the command on its own: this tool call
-        // returns while it goes on. Everything it needs is moved in.
-        tokio::spawn(async move {
-            let _ = run_registered(
-                &root,
-                &command,
-                Duration::from_secs(secs),
-                &extra_env,
-                Some(&log),
-                Some(task),
-            )
-            .await;
-        });
+        let id = match start_background(
+            &tokio::runtime::Handle::current(),
+            crate::tasks::Source::Api,
+            &root,
+            &tasks,
+            &name,
+            &command,
+            extra_env,
+            secs,
+        ) {
+            Ok(id) => id,
+            Err(e) => return ToolOutcome::Err(e),
+        };
         // Wait a moment, so a typo or a crash at start-up comes back now
         // rather than on the next read.
         let deadline = std::time::Instant::now() + Duration::from_secs(wait);
@@ -1015,6 +1020,137 @@ impl WorkspaceTools {
             )),
             Err(e) => ToolOutcome::Err(e),
         }
+    }
+
+    /// `project_tools`: the project's Tools menu as a list; with `find`,
+    /// the programs installed on this computer that match, for adding one.
+    fn project_tools(&self, input: &Value) -> ToolOutcome {
+        let root = match self.root() {
+            Ok(r) => r.to_path_buf(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let tools = crate::project_tools::load(&root);
+        let mut out = if tools.is_empty() {
+            "This project has no tools yet (Tools menu). add_project_tool(name, command) \
+             adds one, for a program its work needs often: the game, its editor, a server."
+                .to_owned()
+        } else {
+            let mut out = format!("Project tools (Tools menu), {}:\n", tools.len());
+            for t in &tools {
+                // Where a tool is written decides who can remove it.
+                let from = if t.removable {
+                    ""
+                } else {
+                    " (from kognit.toml)"
+                };
+                out.push_str(&format!("- {}: `{}`{from}\n", t.name, t.command));
+            }
+            out.push_str("Start one with run_project_tool(name).");
+            out
+        };
+        if let Some(query) = input.get("find").and_then(Value::as_str) {
+            let programs = crate::project_tools::installed_programs();
+            let hits = crate::project_tools::search(&programs, query, MAX_PROGRAM_HITS);
+            if hits.is_empty() {
+                out.push_str(&format!("\n\nNo installed program matches `{query}`."));
+            } else {
+                out.push_str(&format!("\n\nInstalled programs matching `{query}`:\n"));
+                for p in hits {
+                    out.push_str(&format!("- {}: `{}`\n", p.name, p.command));
+                }
+            }
+        }
+        ToolOutcome::Ok(out)
+    }
+
+    /// `add_project_tool`: a new entry for the Tools menu, after a card.
+    /// The card matters: the user starts menu entries with one click and
+    /// no further question, so they must have seen the command once.
+    async fn add_project_tool(&mut self, input: &Value) -> ToolOutcome {
+        let (name, command) = match (require_str(input, "name"), require_str(input, "command")) {
+            (Ok(n), Ok(c)) => (n.trim().to_owned(), c.trim().to_owned()),
+            (Err(e), _) | (_, Err(e)) => return ToolOutcome::Err(e),
+        };
+        let root = match self.root() {
+            Ok(r) => r.to_path_buf(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        if let Err(e) = crate::project_tools::check(&name, &command) {
+            return ToolOutcome::Err(e);
+        }
+        let detail = format!(
+            "Name: {name}\nCommand: {command}\n\nAdds it to this project's Tools menu \
+             (saved in {}). From the menu it starts with one click.",
+            crate::project_tools::TOOLS_FILE
+        );
+        if !self.approved("Add a tool", &detail).await {
+            return ToolOutcome::Err(
+                "The user did not allow this tool to be added. Ask them, or run the \
+                 command with run_command when it is needed."
+                    .into(),
+            );
+        }
+        match crate::project_tools::add(&root, &name, &command) {
+            Ok(true) => ToolOutcome::Ok(format!(
+                "Changed the tool `{name}`: it now runs `{command}`."
+            )),
+            Ok(false) => ToolOutcome::Ok(format!(
+                "Added `{name}` to the Tools menu. run_project_tool(\"{name}\") starts it."
+            )),
+            Err(e) => ToolOutcome::Err(e),
+        }
+    }
+
+    /// `remove_project_tool`: take an entry out of the file Kognit writes.
+    /// No card: nothing runs, and the entry is one line to put back.
+    fn remove_project_tool(&self, input: &Value) -> ToolOutcome {
+        let name = match require_str(input, "name") {
+            Ok(n) => n,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let root = match self.root() {
+            Ok(r) => r.to_path_buf(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        match crate::project_tools::remove(&root, name) {
+            Ok(()) => ToolOutcome::Ok(format!("Removed `{}` from the Tools menu.", name.trim())),
+            Err(e) => ToolOutcome::Err(e),
+        }
+    }
+
+    /// `run_project_tool`: start a tool from the Tools menu by name. It is
+    /// `start_command` with the project's command and the tool's name as
+    /// the background name, so the card, the Tasks row, the log and
+    /// `read_command_output` / `stop_command` all work as they do there.
+    async fn run_project_tool(&mut self, input: &Value) -> ToolOutcome {
+        let name = match require_str(input, "name") {
+            Ok(n) => n.trim().to_owned(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let root = match self.root() {
+            Ok(r) => r.to_path_buf(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let tools = crate::project_tools::load(&root);
+        let Some(tool) = crate::project_tools::find(&tools, &name) else {
+            let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+            return ToolOutcome::Err(if names.is_empty() {
+                format!("there is no tool called `{name}`: this project has no tools yet")
+            } else {
+                format!(
+                    "there is no tool called `{name}`. The project's tools: {}",
+                    names.join(", ")
+                )
+            });
+        };
+        // The same arguments `start_command` takes, with the tool's command.
+        let mut start = json!({ "command": tool.command, "name": tool.slug() });
+        for key in ["wait_secs", "timeout_secs", "log_level"] {
+            if let Some(v) = input.get(key) {
+                start[key] = v.clone();
+            }
+        }
+        self.start_command_as(&start, Some(&tool.name)).await
     }
 
     /// A background command's state and the output it printed since the
@@ -2654,6 +2790,71 @@ impl ToolExecutor for WorkspaceTools {
                 }),
             ),
             ToolSpec::new(
+                "project_tools",
+                "List this project's tools: the programs its work needs, by name, with \
+                 the command each runs (the user's Tools menu; kept in kognit.toml's \
+                 [tools] table and .kognit/tools.toml). Read-only. Check it before \
+                 starting a program the project may already have a tool for (its game, \
+                 an editor, a server). With `find`, also lists programs installed on \
+                 this computer whose name matches, to pick a command for a new tool.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "find": { "type": "string", "description": "Also search installed programs for this word (e.g. \"godot\")." }
+                    },
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
+                "add_project_tool",
+                "Add a program to this project's Tools menu, or change the command of \
+                 one already there. The user must approve; the card shows the name and \
+                 the command. Use it for something the project starts often and the \
+                 same way each time. The command runs in the project folder. Saved in \
+                 .kognit/tools.toml.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "As shown in the menu, e.g. \"Run game\". One line, at most 60 characters." },
+                        "command": { "type": "string", "description": "One shell command line, run in the project folder." }
+                    },
+                    "required": ["name", "command"],
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
+                "remove_project_tool",
+                "Remove a tool that was added to the Tools menu (an entry of \
+                 .kognit/tools.toml). A tool listed in kognit.toml is the team's and is \
+                 removed by editing that file. No approval: nothing is run.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "The tool's name." }
+                    },
+                    "required": ["name"],
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
+                "run_project_tool",
+                "Start one of the project's tools by name (see project_tools). It runs \
+                 in the background like start_command, under the tool's name in lower \
+                 case with dashes (\"Run game\" is `run-game`): read_command_output \
+                 shows what it prints and stop_command ends it. The user must approve, \
+                 unless they have turned approvals off.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "The tool's name, as project_tools lists it." },
+                        "wait_secs": { "type": "integer", "description": "How long to wait for its first output before answering. Default 3, max 30." },
+                        "timeout_secs": { "type": "integer", "description": "Stop it after this long. Default 2 hours, max 8." }
+                    },
+                    "required": ["name"],
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
                 "screenshot",
                 "Take a picture of the Kognit window as it is right now and look at it. \
                  Use it to check how something you changed looks (a theme, the chat, a \
@@ -2702,6 +2903,10 @@ impl ToolExecutor for WorkspaceTools {
             "remember" => self.remember(input),
             "forget" => self.forget(input),
             "recall" => self.recall(),
+            "project_tools" => self.project_tools(input),
+            "add_project_tool" => self.add_project_tool(input).await,
+            "remove_project_tool" => self.remove_project_tool(input),
+            "run_project_tool" => self.run_project_tool(input).await,
             "todo_add" => self.todo_add(input),
             "todo_done" => self.todo_done(input),
             "fetch_url" => self.fetch_url(input).await,
@@ -2868,6 +3073,64 @@ fn log_name_arg(input: &Value) -> Result<Option<String>, String> {
 
 /// `log_level` as the environment it sets: `RUST_LOG=<level>`, checked to
 /// be a filter (`debug`, `myapp=trace,hyper=warn`) and nothing else.
+/// How many installed programs `project_tools` lists for a `find`.
+const MAX_PROGRAM_HITS: usize = 15;
+
+/// Start `command` in the background as the task called `name`: a row in
+/// the Tasks pane, its output logged to `.kognit/logs/<name>.log`, stopped
+/// after `secs` at the latest. Used by `start_command` (after its card)
+/// and by the Tools menu, where the user's click is the approval.
+/// `handle` is the tokio runtime to run it on: a tool is inside one
+/// already (`Handle::current()`), the app passes its own. `source` is who
+/// started it, shown on the Tasks row.
+#[allow(clippy::too_many_arguments)] // one call per kind of starter
+pub fn start_background(
+    handle: &tokio::runtime::Handle,
+    source: crate::tasks::Source,
+    root: &Path,
+    tasks: &crate::tasks::Tasks,
+    name: &str,
+    command: &str,
+    env: Vec<(String, String)>,
+    secs: u64,
+) -> Result<crate::tasks::TaskId, String> {
+    if let Some(id) = tasks.named(name) {
+        if matches!(
+            tasks.status_of(id),
+            Some((crate::tasks::State::Running, ..))
+        ) {
+            return Err(format!(
+                "`{name}` is still running; stop it first (Tasks pane)"
+            ));
+        }
+    }
+    let log = log_path(root, name)?;
+    // Listed (and named) before it starts, so a read straight after this
+    // call finds it.
+    let id = tasks.start(&shown_command(command, &env), source);
+    tasks.set_name(id, name);
+    let task = (tasks.clone(), id);
+    // Owned copies to move into the task: it outlives this call.
+    let (root, command) = (root.to_path_buf(), command.to_owned());
+    // `spawn` runs the command on its own; the caller carries on.
+    handle.spawn(async move {
+        let _ = run_registered(
+            &root,
+            &command,
+            Duration::from_secs(secs),
+            &env,
+            Some(&log),
+            Some(task),
+        )
+        .await;
+    });
+    Ok(id)
+}
+
+/// How long a tool started from the Tools menu may run, in seconds: the
+/// longest a background command is allowed.
+pub const TOOL_TIMEOUT: u64 = MAX_BACKGROUND_TIMEOUT;
+
 /// How long `git_fetch` and `git_push` may take, in seconds: a slow
 /// network, not a hung prompt (prompts are off).
 const GIT_REMOTE_TIMEOUT: u64 = 120;
@@ -3580,6 +3843,60 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("Last lines"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn project_tools_are_listed_added_run_and_removed() {
+        let ws = temp_ws();
+        let tasks = crate::tasks::Tasks::default();
+        let mut t = WorkspaceTools::new(Some(ws.clone()), None, "", CaretInfo::default())
+            .with_interact(auto_yes())
+            .with_tasks(tasks.clone());
+        let ok = |out: ToolOutcome| match out {
+            ToolOutcome::Ok(s) => s,
+            other => panic!("{other:?}"),
+        };
+        // None yet; running one that does not exist says so.
+        let out = ok(t.execute("project_tools", &json!({})).await);
+        assert!(out.contains("no tools yet"), "{out}");
+        let out = t
+            .execute("run_project_tool", &json!({"name": "Say hi"}))
+            .await;
+        assert!(
+            matches!(out, ToolOutcome::Err(ref e) if e.contains("no tools yet")),
+            "{out:?}"
+        );
+        // Added (after the card), then listed with its command.
+        let out = ok(t
+            .execute(
+                "add_project_tool",
+                &json!({"name": "Say hi", "command": "echo hi from the tool"}),
+            )
+            .await);
+        assert!(out.contains("Added `Say hi`"), "{out}");
+        let out = ok(t.execute("project_tools", &json!({})).await);
+        assert!(out.contains("- Say hi: `echo hi from the tool`"), "{out}");
+        // Run by name (any case): a background command named by its slug,
+        // whose output comes back and can be read again by that name.
+        let out = ok(t
+            .execute(
+                "run_project_tool",
+                &json!({"name": "say HI", "wait_secs": 5}),
+            )
+            .await);
+        assert!(out.contains("Started `say-hi`"), "{out}");
+        assert!(out.contains("hi from the tool"), "{out}");
+        assert!(tasks.named("say-hi").is_some());
+        // A bad name or command is refused before any card.
+        let out = t
+            .execute("add_project_tool", &json!({"name": " ", "command": "x"}))
+            .await;
+        assert!(matches!(out, ToolOutcome::Err(_)), "{out:?}");
+        // Removed again.
+        ok(t.execute("remove_project_tool", &json!({"name": "Say hi"}))
+            .await);
+        let out = ok(t.execute("project_tools", &json!({})).await);
+        assert!(out.contains("no tools yet"), "{out}");
     }
 
     #[tokio::test]

@@ -63,6 +63,17 @@ use it from the phone). In the app it is **Help ▸ How to…**.
   still one shared settings file: change them in one window at a time,
   since a window started earlier does not see the change until it
   restarts and writes its own copy back when it saves.
+- A Tools menu for the project's own programs. A project names what its
+  work needs ("Godot editor", "Run game", "Docs server"), each with its
+  command, and they appear in **Tools** and in the command palette
+  ("Tool: Run game"). One click starts a tool in the background, in the
+  project folder, with a row in the Tasks pane to watch and stop it.
+  **Tools ▸ Add a tool…** has a search over the programs installed on
+  your computer to fill in the command. The agent sees the same list and
+  can start a tool by name (after an approval card, unless approvals are
+  off) or propose a new one (always a card), so "start the game" means
+  the same command whoever says it. Whatever the project is written in,
+  this is how Kognit fits it: nothing here is specific to one toolkit.
 - `/exit` or `/quit` in the chat ends it, as in a terminal: the chat is
   saved, its agent stopped, the folder left open. No new agent starts
   until you type again, even with Remote Control on.
@@ -346,6 +357,18 @@ XDG_DATA_HOME = "${workspace}/.kognit/test-data/${run}"
 command, so every run can have a folder of its own. The approval card
 shows the variables in front of the command. Names that look like
 secrets are not set from here.
+
+And it can list the project's tools for the Tools menu:
+
+```toml
+[tools]
+"Godot editor" = "godot --editor --path ."
+"Run game" = "godot --path ."
+```
+
+Tools written here are the team's (the file is committed). The ones you
+add from the menu, or the agent adds, go to `.kognit/tools.toml`, which
+has the same table; move a line into `kognit.toml` to share it.
 Output is parsed for cargo, tsc, the common `file:line: level:` shape and
 Godot's script errors.
 
@@ -433,7 +456,9 @@ you review when the turn ends; `git_status`, `git_diff`, `git_log`,
 `git_commit` commits only the files it names, after a card, and refuses
 secrets; `git_fetch` says how far the branch is ahead of or behind its
 remote, and `git_push` pushes it (never forced) after a card listing the
-commits; `get_selection`, `screenshot`
+commits; `project_tools`, `run_project_tool`, `add_project_tool` and
+`remove_project_tool` list, start and change the project's Tools menu;
+`get_selection`, `screenshot`
 and the memory tools (`remember`, `forget`, `recall`) work as they do for
 the built-in assistant. Commands still ask you first on the usual card. Nothing
 to set up: an agent that can connect to MCP servers over HTTP gets them.

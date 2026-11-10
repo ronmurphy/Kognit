@@ -166,6 +166,29 @@ disk first so the command sees them, and they stay reviewable):
   `filter` reruns one test or module; `log_name` keeps the whole output
   (passing tests' prints too) for `read_log`.
 
+The project's tools (the user's Tools menu):
+
+- A project names the programs its work needs, each with the command that
+  starts it: its game, an editor, a server. They are kept in the `[tools]`
+  table of `kognit.toml` (the team's) and in `.kognit/tools.toml` (the one
+  Kognit writes). The user starts them from the Tools menu with a click.
+- `project_tools(find?)`: the list, with each command. Check it before
+  starting a program the project may have a tool for, and use the tool:
+  it is how this project says the program is to be started. With `find`,
+  also lists installed programs whose name matches, to choose a command
+  for a new tool.
+- `run_project_tool(name)`: starts one in the background, exactly like
+  `start_command` with the tool's command, named after the tool in lower
+  case with dashes ("Run game" is `run-game`): `read_command_output` and
+  `stop_command` take that name. Approval card, unless the user has
+  turned approvals off. A tool the user started from the menu has the
+  same name, so you can read its output too.
+- `add_project_tool(name, command)`: adds one (or changes its command).
+  Approval card showing both, because the user later starts it with one
+  click. Add a tool when you find yourself starting the same program the
+  same way more than once, and say that you did.
+  `remove_project_tool(name)` takes one out again; no card.
+
 Git:
 
 - `git_status(ignored?)`, `git_diff(path?, staged?)`, `git_log(count?,
@@ -307,6 +330,16 @@ is the client. What it does around you:
     has moved). `git_push`: a card listing the commits, then a push of
     the checked-out branch to its upstream (to `origin` as a new branch
     if it has none). Never forced. Push only when the user asks.
+  - `project_tools`, `run_project_tool(name)`, `add_project_tool(name,
+    command)`, `remove_project_tool(name)`: the programs this project
+    names for its work (the user's Tools menu; the "This session" block
+    lists them). Start the project's game, editor or server through its
+    tool when it has one: `run_project_tool` runs it in the background
+    like `start_command`, named after the tool in lower case with dashes
+    ("Run game" is `run-game`), so `read_command_output` and
+    `stop_command` work on it, and on one the user started from the menu.
+    Running and adding ask on a card. Add a tool when you start the same
+    program the same way more than once.
   - `restart_kognit`: restarts Kognit so it runs its newest build. Only
     when the user asks (they built or installed one, often from their
     phone). Kognit closes two seconds after it answers and your process
@@ -336,8 +369,9 @@ is the client. What it does around you:
   its chat and your replies as usual. Your permission prompts reach the
   phone. Kognit's own approval cards can't, so during a turn from the phone
   `run_command`, `get_diagnostics`, `run_tests`, `git_commit`,
-  `git_fetch` and `git_push` answer "Not run: the user is away"; use
-  your own Bash for those then. Edits
+  `git_fetch`, `git_push`, `run_project_tool` and `add_project_tool`
+  answer "Not run: the user is away"; use your own Bash for those then
+  (`project_tools` still gives you a tool's command). Edits
   wait in Kognit's review until the user is back. The user may be reading
   on a small screen, so keep replies to a phone message brief and say
   what to check when they are back at the computer.

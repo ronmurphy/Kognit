@@ -143,6 +143,7 @@ the trait in `doc_tools.rs` as `WorkspaceTools`, which exposes these tools:
 | `web_search` / `fetch_url` | network (`web.rs`) | API backend only (Claude Code has its own); a page as Markdown, public addresses only, each redirect checked; `fetch_url` asks first outside documentation and code hosts, because a URL can carry data out |
 | `git_commit` | shell | `git add` + `git commit --only` of the named paths; ignored and secret-named files refused; **approval required** |
 | `git_fetch` / `git_push` | shell, network | `git fetch`, then the branch's standing against its upstream; `git push` of the checked-out branch (`-u origin <branch>` when it has no upstream), never forced, the card listing the commits. Prompts are off (`GIT_TERMINAL_PROMPT=0`), so a remote that wants a password fails instead of hanging; **approval required** |
+| `project_tools` / `add_project_tool` / `remove_project_tool` / `run_project_tool` | `kognit.toml`, `.kognit/tools.toml`, shell | the project's Tools menu (`project_tools.rs`): list (and search installed programs), add (**approval required**), remove, and start one by name, which is `start_command` with the tool's command (**approval required**) |
 | `rename_file` / `delete_file` | filesystem | **approval required**; reported back as `FsEvent`s |
 | `remember` / `forget` / `recall` | `.kognit/memory.md` | append a note; remove notes; read the notes |
 
@@ -159,6 +160,22 @@ of the command. Git commands do not get it: a project that moves
 `XDG_CONFIG_HOME` would otherwise take git's identity away. The point is
 agent-first safety: a project rule ("each test run has its own data
 folder") becomes the default rather than something to remember.
+
+**The project's tools** (`project_tools.rs`). Kognit knows no toolkit; a
+project says which programs its work needs, as name and command, and
+those become the Tools menu, "Tool: …" rows in the palette, and four
+agent tools. The list is merged by name from `kognit.toml`'s `[tools]`
+(the team's), `.kognit/kognit.toml` and `.kognit/tools.toml`, the only
+one Kognit writes (a whole-file rewrite of a file it owns, so no
+comment-preserving TOML editing is needed). A tool runs through
+`doc_tools::start_background`, the same path as `start_command`: in the
+project folder, with the project's `[env]`, as a named Tasks row with a
+log, so `read_command_output` and `stop_command` work on it whoever
+started it. The rule for cards follows from one fact, that a menu click
+runs with no question: the agent adding a tool always shows the command
+on a card; the agent running one asks like any command; the user's click
+asks nothing. Add a tool… searches the computer's desktop entries and
+`PATH` (`installed_programs`), read once when the window opens.
 
 ### System prompt and caching
 
@@ -728,7 +745,7 @@ one inside Kognit and `acp.rs` puts it in that list. Claude Code then has
   `read_command_output`, `stop_command`, `get_diagnostics`,
   `run_tests`, `get_selection`, `insert_at_cursor`, `git_status`,
   `git_diff`, `git_log`, `git_show`, `git_blame`, `git_commit`,
-  `git_fetch`, `git_push`, `screenshot`, `remember`, `forget`, `recall`: the same `WorkspaceTools`
+  `git_fetch`, `git_push`, the four project-tool tools, `screenshot`, `remember`, `forget`, `recall`: the same `WorkspaceTools`
   the API backend uses, so approvals are the same cards (on the agent's
   interact channel), commands land in the same Tasks pane and terminal,
   diagnostics in the same Problems tab. Plus one of the server's own,
