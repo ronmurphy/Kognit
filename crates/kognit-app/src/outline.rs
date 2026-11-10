@@ -140,6 +140,23 @@ fn markdown(text: &str) -> Vec<Item> {
 
 /// Code: each line that starts a definition, as deep as it is indented.
 fn code(kind: Kind, text: &str) -> Vec<Item> {
+    // How many columns one level of indentation is in this file: two for
+    // code indented by two spaces, else four. Without it, a method two
+    // spaces in would look as shallow as its class.
+    let columns_of = |line: &str| -> usize {
+        line.chars()
+            .take_while(|c| c.is_whitespace())
+            .map(|c| if c == '\t' { 4 } else { 1 })
+            .sum()
+    };
+    let unit = text
+        .lines()
+        .take(2000)
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('\t'))
+        .map(columns_of)
+        .filter(|&c| c > 0)
+        .min()
+        .map_or(4, |smallest| if smallest <= 3 { 2 } else { 4 });
     let mut items = Vec::new();
     for (i, line) in text.lines().enumerate() {
         let trimmed = line.trim_start();
@@ -149,15 +166,11 @@ fn code(kind: Kind, text: &str) -> Vec<Item> {
         let Some(label) = definition(kind, trimmed, indented) else {
             continue;
         };
-        // Indentation in columns, a tab counting as four; four columns to
-        // a level. Capped, so odd alignment cannot push a row out of view.
-        let columns: usize = line[..line.len() - trimmed.len()]
-            .chars()
-            .map(|c| if c == '\t' { 4 } else { 1 })
-            .sum();
+        // Indentation in columns (a tab counting as four) over the file's
+        // unit. Capped, so odd alignment cannot push a row out of view.
         items.push(Item {
             line: i + 1,
-            depth: (columns / 4).min(4),
+            depth: (columns_of(line) / unit).min(6),
             label,
         });
     }
@@ -237,6 +250,7 @@ fn definition(kind: Kind, line: &str, indented: bool) -> Option<String> {
                 ],
             )
             .or_else(|| script_arrow(rest))
+            .or_else(|| script_assigned(rest))
             .or_else(|| script_method(rest, indented))
         }
         Kind::Csharp | Kind::Java | Kind::Cpp => c_family(line),
@@ -364,6 +378,27 @@ fn strip_words<'a>(line: &'a str, words: &[&str]) -> (&'a str, bool) {
     }
 }
 
+/// Whether `value`, what is assigned to something, is a function:
+/// `function (…) {`, `(a, b) => …` or `x => …`, perhaps after `async`.
+fn is_function_value(value: &str) -> bool {
+    let (value, _) = strip_words(value.trim_start(), &["async"]);
+    value.starts_with("function")
+        || (value.contains("=>")
+            && (value.starts_with('(') || name_at(value).len() == value.find(' ').unwrap_or(0)))
+}
+
+/// What follows `name` when it is being given a value: the text after
+/// `=` (or `:` in an object, if `colon`), but not `==` or `=>`.
+fn value_after(after_name: &str, colon: bool) -> Option<&str> {
+    let after = after_name.trim_start();
+    let value = match after.strip_prefix('=') {
+        Some(v) => v,
+        None if colon => after.strip_prefix(':')?,
+        None => return None,
+    };
+    (!value.starts_with(['=', '>'])).then_some(value)
+}
+
 /// JavaScript and TypeScript: a function kept in a variable,
 /// `const load = async (path) => {` or `const load = function (path) {`.
 fn script_arrow(line: &str) -> Option<String> {
@@ -372,22 +407,46 @@ fn script_arrow(line: &str) -> Option<String> {
         return None;
     }
     let name = name_at(rest);
-    // What is assigned: after the first `=` that is not part of `=>`.
-    let value = rest[name.len()..].split_once('=')?.1;
-    if name.is_empty() || value.starts_with('>') {
-        return None;
-    }
-    let (value, _) = strip_words(value.trim_start(), &["async"]);
-    let is_function = value.starts_with("function")
-        // `(a, b) => …` or `x => …`, on this line.
-        || (value.contains("=>")
-            && (value.starts_with('(') || name_at(value).len() == value.find(' ').unwrap_or(0)));
-    is_function.then(|| format!("function {name}"))
+    let value = value_after(&rest[name.len()..], false)?;
+    (!name.is_empty() && is_function_value(value)).then(|| format!("function {name}"))
 }
 
-/// JavaScript and TypeScript: a method in a class or an object,
-/// `load(path) {`. Only on an indented line (a class's body is), and
-/// never for a statement that has the same shape (`if (x) {`).
+/// JavaScript: a function or class given to a property, the older ways
+/// of defining one. `Tree.prototype.grow = function () {` is listed as
+/// `Tree.grow()`; `window.load = (x) => {` and `exports.load = function`
+/// as `window.load()` and `exports.load()`; `window.Tree = class Tree {`
+/// as `class Tree`.
+fn script_assigned(line: &str) -> Option<String> {
+    // The target: a dotted name, `a.b.c`.
+    let end = line
+        .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+        .unwrap_or(line.len());
+    let target = &line[..end];
+    let (object, name) = target.rsplit_once('.')?;
+    if object.is_empty() || name.is_empty() {
+        return None;
+    }
+    let value = value_after(&line[end..], false)?.trim_start();
+    if value.starts_with("class") {
+        // `= class Tree {`, or `= class {` named by what it is given to.
+        return keyword_and_name(value, &["class"]).or_else(|| Some(format!("class {name}")));
+    }
+    if !is_function_value(value) {
+        return None;
+    }
+    // `Tree.prototype.grow` is `Tree`'s `grow`; `module.exports.x` is
+    // `exports.x`.
+    let object = object.trim_end_matches(".prototype");
+    let object = object.rsplit('.').next().unwrap_or(object);
+    Some(format!("{object}.{name}()"))
+}
+
+/// JavaScript and TypeScript: a method in a class or an object, in any of
+/// its forms: `load(path) {`, `load: function (path) {`,
+/// `load: (path) => {`, and a class field `load = (path) => {`. Only on an
+/// indented line (a class's or an object's body is), and never for a
+/// statement that has the same shape (`if (x) {`, or a call that ends in
+/// a callback, `setTimeout(() => {`).
 fn script_method(line: &str, indented: bool) -> Option<String> {
     if !indented {
         return None;
@@ -408,13 +467,30 @@ fn script_method(line: &str, indented: bool) -> Option<String> {
         ],
     );
     let name = name_at(rest);
+    if name.is_empty() || name.contains(['.', ':']) || CONTROL_WORDS.contains(&name) {
+        return None;
+    }
     let after = &rest[name.len()..];
-    let is_method = !name.is_empty()
-        && !name.contains(['.', ':'])
-        && !CONTROL_WORDS.contains(&name)
-        && after.starts_with('(')
-        && rest.trim_end().ends_with('{');
-    is_method.then(|| format!("{name}()"))
+    // `name: function…`, `name: (…) =>`, `name = (…) =>`.
+    if let Some(value) = value_after(after, true) {
+        return is_function_value(value).then(|| format!("{name}()"));
+    }
+    // `name(params) {`: the brackets must close before the `{`. In
+    // `setTimeout(() => {` they do not: that is a call.
+    let params = after.strip_prefix('(')?;
+    let mut depth = 1;
+    let close = params.char_indices().find_map(|(i, c)| {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        (depth == 0).then_some(i)
+    })?;
+    let tail = params[close + 1..].trim();
+    // TypeScript may give the return type first: `): string {`.
+    let is_body = tail == "{" || (tail.starts_with(':') && tail.ends_with('{'));
+    is_body.then(|| format!("{name}()"))
 }
 
 /// C#, Java, C and C++: a type by its keyword, or a function or method by
@@ -820,9 +896,9 @@ namespace Shop
             rows("cart.rb", rb),
             [
                 (1, 0, "module Shop".to_owned()),
-                (2, 0, "class Cart".to_owned()),
-                (3, 1, "def build".to_owned()),
-                (5, 1, "def empty?".to_owned()),
+                (2, 1, "class Cart".to_owned()),
+                (3, 2, "def build".to_owned()),
+                (5, 2, "def empty?".to_owned()),
             ]
         );
         assert_eq!(
@@ -865,6 +941,57 @@ namespace Shop
             [
                 (1, 0, "class Cart".to_owned()),
                 (2, 1, "function total".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn javascript_in_its_older_and_newer_forms() {
+        // Two-space indentation, as most JavaScript has: a method is one
+        // level in, not level with its class.
+        let js = "\
+class Combat {
+  async start(enemies) {
+    setTimeout(() => {
+      this.tick();
+    }, 10);
+    if (enemies.length) {
+    }
+    list.forEach(function (e) {
+    });
+  }
+  tick = () => {
+  };
+}
+const api = {
+  load: function (path) {
+  },
+  save: async (path) => {
+  },
+  scale: (2 + 3) * 4,
+};
+Combat.prototype.stop = function () {
+};
+window.combat = (x) => {
+};
+module.exports.helper = function (x) {
+};
+window.Bridge = class Bridge {
+};
+window.name = \"x\";
+";
+        assert_eq!(
+            rows("combat.js", js),
+            [
+                (1, 0, "class Combat".to_owned()),
+                (2, 1, "start()".to_owned()),
+                (11, 1, "tick()".to_owned()),
+                (15, 1, "load()".to_owned()),
+                (17, 1, "save()".to_owned()),
+                (21, 0, "Combat.stop()".to_owned()),
+                (23, 0, "window.combat()".to_owned()),
+                (25, 0, "exports.helper()".to_owned()),
+                (27, 0, "class Bridge".to_owned()),
             ]
         );
     }

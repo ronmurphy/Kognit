@@ -257,6 +257,9 @@ impl CodeMap {
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;
             };
+            if is_minified(&display_rel(root, &path), &text) {
+                continue; // a squeezed library: not the project's code
+            }
             total += size;
             files.push(FileEntry {
                 rel: display_rel(root, &path),
@@ -852,6 +855,10 @@ fn definitions(index: usize, file: &FileEntry, defs: &mut Vec<Def>) {
     let is_gdscript = file.rel.ends_with(".gd");
     let is_go = file.rel.ends_with(".go");
     let generated = is_generated(&file.rel);
+    // JavaScript and TypeScript.
+    let is_script = ["js", "mjs", "cjs", "ts", "tsx", "jsx"]
+        .iter()
+        .any(|ext| file.rel.ends_with(&format!(".{ext}")));
     // The types and classes the row being read is nested in, outermost
     // first: (depth, name, whether it is `impl Trait for Type`). A row
     // belongs to the last one that is shallower than it.
@@ -916,6 +923,11 @@ fn definitions(index: usize, file: &FileEntry, defs: &mut Vec<Def>) {
             .or(receiver)
             .and_then(|q| q.rsplit(['.', ':']).next())
             .filter(|q| !q.is_empty());
+        // `window.load = …` and `exports.load = …` make a function every
+        // file can reach, as `load(…)` or `window.load(…)`: it belongs to
+        // no type, but is called both ways.
+        let on_global = written_owner.is_some_and(|o| GLOBAL_OBJECTS.contains(&o));
+        let written_owner = written_owner.filter(|_| !on_global);
         let source = lines.get(item.line - 1).copied().unwrap_or("");
         // What stands on the lines just above: attributes (`#[test]`,
         // `[Fact]`), annotations (`@Override`), decorators (`@app.route`).
@@ -968,6 +980,14 @@ fn definitions(index: usize, file: &FileEntry, defs: &mut Vec<Def>) {
             Some("overrides a base method, called through the base")
         } else if has_word(source, "Handles") {
             Some("an event handler")
+        } else if is_script
+            && qualifier.is_some()
+            && name
+                .strip_prefix("on")
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_lowercase()))
+        {
+            // `reader.onload = () => {…}`, `request.onsuccess = …`.
+            Some("an event handler, called by the browser")
         } else if is_go && name.starts_with(|c: char| c.is_uppercase()) {
             Some("exported from its package")
         } else {
@@ -980,18 +1000,31 @@ fn definitions(index: usize, file: &FileEntry, defs: &mut Vec<Def>) {
         // Whose method it is: the type it is nested in, else the one its
         // own name is written with; a GDScript file's functions belong to
         // the script.
-        let owners = match (&owner, written_owner) {
+        let mut owners = match (&owner, written_owner) {
             (Some(owner), _) => vec![owner.clone()],
             (None, Some(written)) => vec![written.to_owned()],
             _ if is_gdscript && is_function => script_names.clone(),
             _ => Vec::new(),
         };
+        // A `CombatSystem` is usually held in a variable called
+        // `combatSystem`: a file that says either may be using its methods.
+        if let [only] = &owners[..] {
+            let mut chars = only.chars();
+            if let Some(first) = chars.next().filter(|c| c.is_uppercase()) {
+                let lower: String = first.to_lowercase().chain(chars).collect();
+                owners.push(lower);
+            }
+        }
+        // In JavaScript a function inside something (a class, or an object
+        // written out as `{ load() {…} }`) is reached through that thing,
+        // `api.load()`, whether or not the thing has a name to go by.
+        let script_member = is_script && item.depth > 0;
         let form = match keyword {
             "macro_rules!" => Form::Macro,
             "mod" => Form::Path,
             // A method (or a GDScript function: a script is a class) is
             // called both ways, `name(…)` and `value.name(…)`.
-            _ if is_function && !owners.is_empty() => Form::AnyCall,
+            _ if is_function && (!owners.is_empty() || on_global || script_member) => Form::AnyCall,
             _ if is_function => Form::PlainCall,
             _ => Form::Mention,
         };
@@ -1025,6 +1058,23 @@ fn definitions(index: usize, file: &FileEntry, defs: &mut Vec<Def>) {
             nest.push((item.depth, name.to_owned(), false));
         }
     }
+}
+
+/// The objects a JavaScript function is hung on to make it global.
+const GLOBAL_OBJECTS: &[&str] = &[
+    "window",
+    "globalThis",
+    "self",
+    "global",
+    "exports",
+    "module",
+];
+
+/// Whether a file is minified: a library squeezed onto a few very long
+/// lines, with one-letter names. It is someone else's code, and its
+/// `function w` would otherwise top every list.
+fn is_minified(rel: &str, text: &str) -> bool {
+    rel.contains(".min.") || text.lines().take(50).any(|line| line.len() > 5000)
 }
 
 /// Whether a file is written by a tool, not by hand: a form designer's
@@ -1469,6 +1519,41 @@ namespace Shop
             .map(|d| d.name.as_str())
             .collect();
         assert_eq!(suspects, ["Spare", "Till", "Ring", "Form1", "Unused"]);
+        // JavaScript: a method two spaces in belongs to its class and is
+        // found through `this.` and `combat.`; a function in a written-out
+        // object and one hung on `window` are found by any call.
+        let js = "class Combat {\n  start() {\n    this.tick();\n  }\n  tick() {\n  }\n  spare() {\n  }\n}\nconst api = {\n  load() {\n  },\n};\nwindow.boot = () => {\n};\n";
+        let page =
+            "<body onload=\"boot()\"><script>api.load(); new Combat().start();</script></body>\n";
+        let map = CodeMap::of(&[("js/combat.js", js), ("index.html", page)]);
+        let tick = map.about_name("tick");
+        assert!(tick.contains("function tick (of Combat)"), "{tick}");
+        assert!(tick.contains("- js/combat.js: 1 (in start: 3)"), "{tick}");
+        let suspects: Vec<&str> = map
+            .possibly_unused()
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(suspects, ["spare"]);
+        // A method is found through a variable named after its class
+        // (`combat.start()`, in a file that never writes `Combat`), and a
+        // function given to `on…` is the browser's to call.
+        let user = "function go(combat) {\n  combat.start();\n  reader.onload = () => {\n  };\n}\n";
+        let map = CodeMap::of(&[
+            ("js/combat.js", js),
+            ("js/user.js", user),
+            ("index.html", "<script>go()</script>"),
+        ]);
+        let start = map.about_name("start");
+        assert!(start.contains("- js/user.js: 1 (in go: 2)"), "{start}");
+        let onload = map.about_name("onload");
+        assert!(
+            onload.contains("an event handler, called by the browser"),
+            "{onload}"
+        );
+        assert!(is_minified("libs/three.min.js", "x"));
+        assert!(is_minified("libs/big.js", &"a".repeat(6000)));
+        assert!(!is_minified("src/app.js", "function a() {}\n"));
         // A designer's file and the class it is half of are not suspects;
         // a handler that lost its `Handles` clause is.
         let designer =

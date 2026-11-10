@@ -4,7 +4,7 @@ Finished items are taken off this list; `CHANGELOG.md` keeps what was done and w
 
 ## Next (agreed 2026-11-10)
 
-- [ ] try `code_map` on two JavaScript projects (one classic, one modern) and fix what they show: `exports.name =` and `module.exports`, minified and vendored files, `import … from` as the real tie between files
+- [ ] try `code_map` on a modern JavaScript project (`import` and `export`): use `import … from` as the real tie between files. (Classic JavaScript done on maped3d, 2026-11-10.)
 - [ ] a Code map pane for the user: the same as clickable lists (pick a function, see its users; pick a file, see what it depends on; the suspects). With it, keep the map in memory: built in the background when a folder opens, with a fingerprint of the files (path, size, modified time) so it is rebuilt only when something changed; the agent's tool shares it
 - [ ] `run_tests` for any project: a `[test]` command in `kognit.toml`, like `[check]`, so the agent can run pytest, `npm test` or a Godot suite, with the failures in the Problems tab
 - [ ] Find in files: search the whole project from the window (today there is only Ctrl+F in one file and Ctrl+P for file names)

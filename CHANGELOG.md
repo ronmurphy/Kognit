@@ -9,7 +9,41 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### `code_map` on a real Visual Basic project - commit: pending
+### `code_map` on a large JavaScript project - commit: pending
+- Brad's maped3d (classic JavaScript: 28 hand-written files, 84,000
+  lines, classes, `prototype`, `window.x =`, and three minified
+  libraries). The first run was badly wrong: 587 "unused" out of 1,107
+  definitions. What it showed, each fixed:
+- **Two-space indentation.** Depth was columns over four, so a method
+  two spaces in looked level with its class, belonged to nothing, and
+  its `this.name()` calls were not counted. Depth is now measured in
+  the file's own indent step. This was the big one, and it affected
+  every language indented by two.
+- **Calls taken for definitions.** `setInterval(() => {` has the shape
+  of a method. A method's brackets must now close before its `{`.
+- **Older and newer forms.** `Tree.prototype.grow = function`,
+  `window.load = …`, `exports.load = …`, `window.Tree = class Tree`,
+  object methods `load: function` and `load: (x) =>`, and class fields
+  `load = () =>` are read. A function inside a written-out object, or
+  hung on `window`, is counted by any call, since it is reached through
+  a thing with no class name.
+- **Minified libraries** (`*.min.*`, or a line over 5,000 characters)
+  are left out: `three.min.js`'s one-letter functions were in the lists.
+- **Instances.** `window.combatSystem.initiateCombat()` in a file that
+  never writes `CombatSystem` was not counted; a class's methods are
+  now also looked for where its name in camel case is written.
+- **Browser handlers.** `reader.onload = …` (28 of them) is the
+  browser's to call, not a suspect.
+- After: 1,169 definitions, 109 suspects. Every suspect's name was then
+  searched for across the project: each appears only where it is
+  defined or in a comment (often a commented-out call).
+  `initiateCombat` reports its three calls in two files, as a search
+  finds them. Kognit, OFR, Whitebook and PullList are unchanged (3, 6,
+  0, 14).
+- Not yet tried: modern JavaScript with `import` and `export`.
+- Files: `outline.rs`, `codemap.rs`, `TASKLIST.md`.
+
+### `code_map` on a real Visual Basic project - commit: 219e893
 - Brad's PullList (a VB.NET Windows Forms app, 13 files) gave 23
   suspects. Nine were wrong, all of one kind: code a tool writes and the
   compiler or the designer calls (`InitializeComponent`, the resource
