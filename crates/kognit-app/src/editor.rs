@@ -99,6 +99,10 @@ pub struct EditorPane {
     pub problems_clicked: bool,
     /// Draw indent guides (the View menu's setting, passed in by the app).
     pub indent_guides: bool,
+    /// Show the minimap (also the View menu's), and where a click on it
+    /// asked the text to scroll to, applied on the next frame.
+    pub minimap: bool,
+    minimap_scroll: Option<f32>,
     /// True while another widget (the terminal) owns the keyboard, so Ctrl+F
     /// and friends are not stolen from it.
     pub suppress_shortcuts: bool,
@@ -129,6 +133,8 @@ impl EditorPane {
             problem_counts: (0, 0),
             problems_clicked: false,
             indent_guides: true,
+            minimap: false,
+            minimap_scroll: None,
             suppress_shortcuts: false,
         }
     }
@@ -653,217 +659,307 @@ impl EditorPane {
         }
         let flash = self.flash;
 
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let avail = ui.available_size();
-                let output = ui
-                    .horizontal_top(|ui| {
-                        ui.add_space(gutter);
-                        egui::TextEdit::multiline(&mut self.text)
-                            .id(id)
-                            .code_editor()
-                            .frame(egui::Frame::NONE)
-                            .interactive(!read_only)
-                            .desired_width(f32::INFINITY)
-                            .min_size(egui::vec2((avail.x - gutter).max(0.0), avail.y))
-                            .layouter(&mut layouter)
-                            .show(ui)
-                    })
-                    .inner;
-                let response = output.response.response.clone();
+        // The minimap, when on, takes a strip at the right of the pane;
+        // the text scrolls in the rest.
+        let full = ui.available_rect_before_wrap();
+        let map_width = if self.minimap { MINIMAP_WIDTH } else { 0.0 };
+        let mut text_rect = full;
+        text_rect.max.x -= map_width;
+        let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        // A click on the minimap last frame: scroll there now.
+        if let Some(y) = self.minimap_scroll.take() {
+            scroll = scroll.vertical_scroll_offset(y);
+        }
+        let scrolled = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
+                scroll.show(ui, |ui| {
+                    let avail = ui.available_size();
+                    let output = ui
+                        .horizontal_top(|ui| {
+                            ui.add_space(gutter);
+                            egui::TextEdit::multiline(&mut self.text)
+                                .id(id)
+                                .code_editor()
+                                .frame(egui::Frame::NONE)
+                                .interactive(!read_only)
+                                .desired_width(f32::INFINITY)
+                                .min_size(egui::vec2((avail.x - gutter).max(0.0), avail.y))
+                                .layouter(&mut layouter)
+                                .show(ui)
+                        })
+                        .inner;
+                    let response = output.response.response.clone();
 
-                // Line numbers, right-aligned in the gutter, one per
-                // paragraph (a wrapped line keeps its number on its first
-                // row). Only the rows on screen are painted.
-                {
-                    let clip = ui.clip_rect();
-                    let painter = ui.painter();
-                    let x_right = output.galley_pos.x - char_w * 0.75;
-                    let mut line_no = 1usize;
-                    let mut starts_line = true;
-                    for row in &output.galley.rows {
-                        if starts_line {
-                            let y = output.galley_pos.y + row.pos.y;
-                            if y + row.rect().height() >= clip.top() && y <= clip.bottom() {
-                                painter.text(
-                                    egui::pos2(x_right, y),
-                                    egui::Align2::RIGHT_TOP,
-                                    line_no.to_string(),
-                                    font.clone(),
-                                    muted,
-                                );
+                    // Line numbers, right-aligned in the gutter, one per
+                    // paragraph (a wrapped line keeps its number on its first
+                    // row). Only the rows on screen are painted.
+                    {
+                        let clip = ui.clip_rect();
+                        let painter = ui.painter();
+                        let x_right = output.galley_pos.x - char_w * 0.75;
+                        let mut line_no = 1usize;
+                        let mut starts_line = true;
+                        for row in &output.galley.rows {
+                            if starts_line {
+                                let y = output.galley_pos.y + row.pos.y;
+                                if y + row.rect().height() >= clip.top() && y <= clip.bottom() {
+                                    painter.text(
+                                        egui::pos2(x_right, y),
+                                        egui::Align2::RIGHT_TOP,
+                                        line_no.to_string(),
+                                        font.clone(),
+                                        muted,
+                                    );
+                                }
+                                line_no += 1;
                             }
-                            line_no += 1;
-                        }
-                        starts_line = row.ends_with_newline;
-                    }
-                }
-                // Indent guides: a faint vertical line at each level of
-                // indentation a line sits inside, so the eye can follow a
-                // block down the page. Code only: prose has no blocks.
-                if self.indent_guides && !matches!(language.as_str(), "md" | "txt") {
-                    let lines: Vec<&str> = self.text.split('\n').collect();
-                    let levels = guide_levels(&lines);
-                    let unit = indent_unit(&lines);
-                    let clip = ui.clip_rect();
-                    let stroke = egui::Stroke::new(1.0, palette.border);
-                    let painter = ui.painter();
-                    // Rows and lines go together as for the line numbers:
-                    // a wrapped line's rows all belong to one line.
-                    let mut line = 0usize;
-                    for row in &output.galley.rows {
-                        let top = output.galley_pos.y + row.pos.y;
-                        let bottom = top + row.rect().height();
-                        if bottom >= clip.top() && top <= clip.bottom() {
-                            let level_count = levels.get(line).copied().unwrap_or(0);
-                            for level in 0..level_count {
-                                // Half a point in, so the line is crisp
-                                // and clear of the first character.
-                                let x = output.galley_pos.x + (level * unit) as f32 * char_w + 0.5;
-                                painter.line_segment(
-                                    [egui::pos2(x, top), egui::pos2(x, bottom)],
-                                    stroke,
-                                );
-                            }
-                        }
-                        if row.ends_with_newline {
-                            line += 1;
+                            starts_line = row.ends_with_newline;
                         }
                     }
-                }
-                // Bring a requested caret into view (centred), now that the
-                // galley says where it is.
-                if let Some(idx) = pending_scroll {
-                    let rect = output
-                        .galley
-                        .pos_from_cursor(egui::text::CCursor::new(idx))
-                        .translate(output.galley_pos.to_vec2());
-                    ui.scroll_to_rect(rect, Some(egui::Align::Center));
-                    ui.ctx().request_repaint();
-                }
-                // The tint: a translucent band over the jumped-to row that
-                // fades out over a second and a half.
-                if let Some((idx, since)) = flash {
-                    const FLASH_SECS: f32 = 1.5;
-                    let t = since.elapsed().as_secs_f32();
-                    if t < FLASH_SECS {
-                        let row = output
+                    // Indent guides: a faint vertical line at each level of
+                    // indentation a line sits inside, so the eye can follow a
+                    // block down the page. Code only: prose has no blocks.
+                    if self.indent_guides && !matches!(language.as_str(), "md" | "txt") {
+                        let lines: Vec<&str> = self.text.split('\n').collect();
+                        let levels = guide_levels(&lines);
+                        let unit = indent_unit(&lines);
+                        let clip = ui.clip_rect();
+                        let stroke = egui::Stroke::new(1.0, palette.border);
+                        let painter = ui.painter();
+                        // Rows and lines go together as for the line numbers:
+                        // a wrapped line's rows all belong to one line.
+                        let mut line = 0usize;
+                        for row in &output.galley.rows {
+                            let top = output.galley_pos.y + row.pos.y;
+                            let bottom = top + row.rect().height();
+                            if bottom >= clip.top() && top <= clip.bottom() {
+                                let level_count = levels.get(line).copied().unwrap_or(0);
+                                for level in 0..level_count {
+                                    // Half a point in, so the line is crisp
+                                    // and clear of the first character.
+                                    let x =
+                                        output.galley_pos.x + (level * unit) as f32 * char_w + 0.5;
+                                    painter.line_segment(
+                                        [egui::pos2(x, top), egui::pos2(x, bottom)],
+                                        stroke,
+                                    );
+                                }
+                            }
+                            if row.ends_with_newline {
+                                line += 1;
+                            }
+                        }
+                    }
+                    // Bring a requested caret into view (centred), now that the
+                    // galley says where it is.
+                    if let Some(idx) = pending_scroll {
+                        let rect = output
                             .galley
                             .pos_from_cursor(egui::text::CCursor::new(idx))
                             .translate(output.galley_pos.to_vec2());
-                        let band = egui::Rect::from_min_max(
-                            egui::pos2(ui.clip_rect().left(), row.top() - 1.0),
-                            egui::pos2(ui.clip_rect().right(), row.bottom() + 1.0),
-                        );
-                        let alpha = (70.0 * (1.0 - t / FLASH_SECS)) as u8;
-                        ui.painter().rect_filled(
-                            band,
-                            2.0,
-                            palette.accent.gamma_multiply(alpha as f32 / 255.0),
-                        );
-                        ui.ctx()
-                            .request_repaint_after(std::time::Duration::from_millis(40));
+                        ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                        ui.ctx().request_repaint();
                     }
-                }
-
-                if response.changed() {
-                    self.doc.set_text(&self.text);
-                    self.last_change = Some(Instant::now());
-                }
-
-                // Right-click menu. Actions are deferred to after the closure
-                // because they need `&mut self` and the context.
-                let mut action: Option<&str> = None;
-                let has_selection = self.caret.selection.is_some();
-                response.context_menu(|ui| {
-                    if ui
-                        .add_enabled(has_selection, egui::Button::new("Cut"))
-                        .clicked()
-                    {
-                        action = Some("cut");
-                        ui.close();
-                    }
-                    if ui
-                        .add_enabled(has_selection, egui::Button::new("Copy"))
-                        .clicked()
-                    {
-                        action = Some("copy");
-                        ui.close();
-                    }
-                    if ui.button("Paste").clicked() {
-                        action = Some("paste");
-                        ui.close();
-                    }
-                    if ui.button("Select All").clicked() {
-                        action = Some("select_all");
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui
-                        .add_enabled(
-                            has_selection,
-                            egui::Button::new("Ask Claude about selection"),
-                        )
-                        .clicked()
-                    {
-                        action = Some("ask");
-                        ui.close();
-                    }
-                });
-                if let Some(a) = action {
-                    let ctx = ui.ctx().clone();
-                    match a {
-                        "cut" => {
-                            self.cut(&ctx);
+                    // The tint: a translucent band over the jumped-to row that
+                    // fades out over a second and a half.
+                    if let Some((idx, since)) = flash {
+                        const FLASH_SECS: f32 = 1.5;
+                        let t = since.elapsed().as_secs_f32();
+                        if t < FLASH_SECS {
+                            let row = output
+                                .galley
+                                .pos_from_cursor(egui::text::CCursor::new(idx))
+                                .translate(output.galley_pos.to_vec2());
+                            let band = egui::Rect::from_min_max(
+                                egui::pos2(ui.clip_rect().left(), row.top() - 1.0),
+                                egui::pos2(ui.clip_rect().right(), row.bottom() + 1.0),
+                            );
+                            let alpha = (70.0 * (1.0 - t / FLASH_SECS)) as u8;
+                            ui.painter().rect_filled(
+                                band,
+                                2.0,
+                                palette.accent.gamma_multiply(alpha as f32 / 255.0),
+                            );
+                            ui.ctx()
+                                .request_repaint_after(std::time::Duration::from_millis(40));
                         }
-                        "copy" => {
-                            self.copy(&ctx);
+                    }
+
+                    if response.changed() {
+                        self.doc.set_text(&self.text);
+                        self.last_change = Some(Instant::now());
+                    }
+
+                    // Right-click menu. Actions are deferred to after the closure
+                    // because they need `&mut self` and the context.
+                    let mut action: Option<&str> = None;
+                    let has_selection = self.caret.selection.is_some();
+                    response.context_menu(|ui| {
+                        if ui
+                            .add_enabled(has_selection, egui::Button::new("Cut"))
+                            .clicked()
+                        {
+                            action = Some("cut");
+                            ui.close();
                         }
-                        "paste" => self.paste(&ctx),
-                        "select_all" => self.select_all(&ctx),
-                        "ask" => self.ask_claude = self.selected_text(),
-                        _ => {}
+                        if ui
+                            .add_enabled(has_selection, egui::Button::new("Copy"))
+                            .clicked()
+                        {
+                            action = Some("copy");
+                            ui.close();
+                        }
+                        if ui.button("Paste").clicked() {
+                            action = Some("paste");
+                            ui.close();
+                        }
+                        if ui.button("Select All").clicked() {
+                            action = Some("select_all");
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui
+                            .add_enabled(
+                                has_selection,
+                                egui::Button::new("Ask Claude about selection"),
+                            )
+                            .clicked()
+                        {
+                            action = Some("ask");
+                            ui.close();
+                        }
+                    });
+                    if let Some(a) = action {
+                        let ctx = ui.ctx().clone();
+                        match a {
+                            "cut" => {
+                                self.cut(&ctx);
+                            }
+                            "copy" => {
+                                self.copy(&ctx);
+                            }
+                            "paste" => self.paste(&ctx),
+                            "select_all" => self.select_all(&ctx),
+                            "ask" => self.ask_claude = self.selected_text(),
+                            _ => {}
+                        }
                     }
-                }
 
-                // Read the cursor/selection back out of the widget's state.
-                // egui keeps it even when the widget loses focus, so a
-                // selection survives clicking into the chat box.
-                if let Some(state) = egui::TextEdit::load_state(ui.ctx(), id) {
-                    if let Some(range) = state.cursor.char_range() {
-                        // egui wraps char positions in a `CharIndex` newtype;
-                        // `.into()` unwraps it to a plain usize.
-                        let a: usize = range.primary.index.into();
-                        let b: usize = range.secondary.index.into();
-                        let len = self.doc.char_len();
-                        let (a, b) = (a.min(len), b.min(len));
-                        self.caret = Caret {
-                            cursor: a,
-                            selection: (a != b).then(|| (a.min(b), a.max(b))),
-                        };
+                    // Read the cursor/selection back out of the widget's state.
+                    // egui keeps it even when the widget loses focus, so a
+                    // selection survives clicking into the chat box.
+                    if let Some(state) = egui::TextEdit::load_state(ui.ctx(), id) {
+                        if let Some(range) = state.cursor.char_range() {
+                            // egui wraps char positions in a `CharIndex` newtype;
+                            // `.into()` unwraps it to a plain usize.
+                            let a: usize = range.primary.index.into();
+                            let b: usize = range.secondary.index.into();
+                            let len = self.doc.char_len();
+                            let (a, b) = (a.min(len), b.min(len));
+                            self.caret = Caret {
+                                cursor: a,
+                                selection: (a != b).then(|| (a.min(b), a.max(b))),
+                            };
+                        }
                     }
-                }
 
-                // Close the undo group when typing pauses or focus leaves.
-                let idle = self
-                    .last_change
-                    .is_some_and(|t| t.elapsed() > TYPING_GROUP_IDLE);
-                if idle || response.lost_focus() {
-                    self.doc.end_edit_group();
-                    self.last_change = None;
-                }
-                if self.last_change.is_some() {
-                    // Make sure we get a frame to notice the idle timeout.
-                    ui.ctx().request_repaint_after(TYPING_GROUP_IDLE);
-                }
-            });
+                    // Close the undo group when typing pauses or focus leaves.
+                    let idle = self
+                        .last_change
+                        .is_some_and(|t| t.elapsed() > TYPING_GROUP_IDLE);
+                    if idle || response.lost_focus() {
+                        self.doc.end_edit_group();
+                        self.last_change = None;
+                    }
+                    if self.last_change.is_some() {
+                        // Make sure we get a frame to notice the idle timeout.
+                        ui.ctx().request_repaint_after(TYPING_GROUP_IDLE);
+                    }
+                })
+            })
+            .inner;
         self.hl_cache = cache;
+        if self.minimap {
+            let map_rect =
+                egui::Rect::from_min_max(egui::pos2(text_rect.max.x, full.min.y), full.max);
+            self.minimap_ui(ui, map_rect, &palette, &scrolled);
+        }
         if self
             .flash
             .is_some_and(|(_, since)| since.elapsed().as_secs_f32() >= 1.5)
         {
             self.flash = None;
+        }
+    }
+
+    /// The minimap: the whole file drawn small in a strip, one thin bar
+    /// per line as long as the line, with a box over the part on screen.
+    /// A click or a drag scrolls the text there. `scrolled` is what the
+    /// text's scroll area reported this frame: where it is and how tall
+    /// the text is.
+    fn minimap_ui<R>(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        palette: &crate::theme::Palette,
+        scrolled: &egui::scroll_area::ScrollAreaOutput<R>,
+    ) {
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, palette.surface);
+        painter.line_segment(
+            [rect.left_top(), rect.left_bottom()],
+            egui::Stroke::new(1.0, palette.border),
+        );
+        let lines: Vec<&str> = self.text.split('\n').collect();
+        let bands = minimap_bands(&lines, rect.height());
+        if bands.is_empty() {
+            return;
+        }
+        // Each line gets at most `MINIMAP_LINE` points of height; a file
+        // too long for that is squeezed to fit the strip.
+        let used = (lines.len() as f32 * MINIMAP_LINE).min(rect.height());
+        let band_height = used / bands.len() as f32;
+        // The strip's width stands for `MINIMAP_COLUMNS` columns of text.
+        let column = (rect.width() - 6.0) / MINIMAP_COLUMNS as f32;
+        let ink = palette.muted.gamma_multiply(0.45);
+        for (i, (indent, end)) in bands.iter().enumerate() {
+            if end <= indent {
+                continue; // blank
+            }
+            let top = rect.top() + i as f32 * band_height;
+            let bar = egui::Rect::from_min_max(
+                egui::pos2(rect.left() + 3.0 + *indent as f32 * column, top),
+                // At least a point tall, so single lines stay visible.
+                egui::pos2(
+                    rect.left() + 3.0 + *end as f32 * column,
+                    top + band_height.max(1.0) - 0.5,
+                ),
+            );
+            painter.rect_filled(bar, 0.0, ink);
+        }
+        // The part of the text on screen, as a box.
+        let content = scrolled.content_size.y.max(1.0);
+        let view = scrolled.inner_rect.height();
+        let box_top = rect.top() + scrolled.state.clamped_offset().y / content * used;
+        let box_height = (view / content * used).clamp(8.0, rect.height());
+        let window = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + 1.0, box_top),
+            egui::vec2(rect.width() - 1.0, box_height),
+        );
+        painter.rect_filled(window, 0.0, palette.accent.gamma_multiply(0.18));
+        // A click or a drag: put the middle of the screen at that place.
+        let response = ui.interact(
+            rect,
+            self.widget_id().with("minimap"),
+            egui::Sense::click_and_drag(),
+        );
+        if response.clicked() || response.dragged() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let place = ((pos.y - rect.top()) / used).clamp(0.0, 1.0);
+                let target = (place * content - view / 2.0).clamp(0.0, (content - view).max(0.0));
+                self.minimap_scroll = Some(target);
+                ui.ctx().request_repaint();
+            }
         }
     }
 
@@ -919,6 +1015,45 @@ pub fn language_for(path: Option<&Path>) -> &'static str {
         "xml" | "qml" => "xml",
         _ => "txt",
     }
+}
+
+/// The minimap's width in points, the most height one line gets in it,
+/// and how many columns of text its width stands for (longer lines are
+/// cut there).
+const MINIMAP_WIDTH: f32 = 72.0;
+const MINIMAP_LINE: f32 = 2.0;
+const MINIMAP_COLUMNS: usize = 110;
+
+/// What the minimap draws: for each band, from top to bottom, the column
+/// its bar starts at (the indentation) and ends at (the line's length).
+/// A band is one line while the file fits the strip at one point per
+/// line; a longer file has several lines to a band, drawn as the least
+/// indentation and the greatest length among them.
+fn minimap_bands(lines: &[&str], height: f32) -> Vec<(usize, usize)> {
+    let count = lines.len();
+    // No more bands than whole points of height, and none for no room.
+    let bands = count.min(height.max(0.0) as usize);
+    let mut out = Vec::with_capacity(bands);
+    for b in 0..bands {
+        // The lines of band `b`: an even share of the file.
+        let from = b * count / bands;
+        let to = ((b + 1) * count / bands).max(from + 1);
+        let (mut indent, mut end) = (usize::MAX, 0);
+        for line in &lines[from..to.min(count)] {
+            if let Some(columns) = indent_columns(line) {
+                indent = indent.min(columns);
+                // Bytes, not characters: close enough for a picture, and
+                // it costs nothing to ask.
+                end = end.max(columns + line.trim().len());
+            }
+        }
+        out.push(if end == 0 {
+            (0, 0) // only blank lines
+        } else {
+            (indent.min(MINIMAP_COLUMNS), end.min(MINIMAP_COLUMNS))
+        });
+    }
+    out
 }
 
 /// How many columns a tab takes in the editor (egui lays one out as four
@@ -1153,6 +1288,16 @@ mod op_tests {
         assert_eq!(indent_unit(&two), 2);
         assert_eq!(guide_levels(&two), [0, 1, 2, 0]);
         assert_eq!(indent_columns("  \t x"), Some(7));
+        // The minimap: a band per line while there is room...
+        let lines = ["fn a() {", "    body();", "", "}"];
+        assert_eq!(
+            minimap_bands(&lines, 100.0),
+            [(0, 8), (4, 11), (0, 0), (0, 1)]
+        );
+        // ...and several lines to a band when there is not: the least
+        // indentation and the greatest length of each pair.
+        assert_eq!(minimap_bands(&lines, 2.0), [(0, 11), (0, 1)]);
+        assert!(minimap_bands(&lines, 0.0).is_empty());
         assert_eq!(indent_columns("   "), None);
     }
 

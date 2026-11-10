@@ -41,6 +41,10 @@ pub struct Settings {
     /// Whether the Files side bar is shown.
     #[serde(default = "default_true")]
     pub show_files: bool,
+    /// Show the minimap at the right of the editor (View ▸ Minimap). Off
+    /// by default: it takes width from the text.
+    #[serde(default)]
+    pub minimap: bool,
     /// Draw indent guides in code (View ▸ Indent guides).
     #[serde(default = "default_true")]
     pub indent_guides: bool,
@@ -203,6 +207,7 @@ impl Default for Settings {
             acp_command: "claude-agent-acp".to_owned(),
             terminal_open: false,
             show_files: true,
+            minimap: false,
             indent_guides: true,
             show_open: true,
             show_chat: true,

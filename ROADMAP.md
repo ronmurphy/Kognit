@@ -352,7 +352,9 @@ the same rules:
 - ~~Tabs / MDI (milestone 5)~~ part of the overhaul, phase 2. *(requested;
   also removes the save prompt between multi-file reviews.)*
 - Better text view: line numbers, current-line highlight, bracket matching,
-  soft wrap toggle, minimap maybe. Eventually the rope-backed view.
+  soft wrap toggle. (Done 2026-11-10: indent guides, an optional
+  minimap.) Eventually the rope-backed view, which code folding waits
+  for: `TextEdit` lays out one whole text and cannot hide lines.
 - Split view: edit and preview side by side for Markdown.
 - ~~Bottom panel: command output, diagnostics~~ done (Terminal, Problems,
   Logs). Search results as a fourth tab when find-in-files arrives.

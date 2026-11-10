@@ -289,6 +289,13 @@ block can be followed down the page; the lines run through blank lines
 inside a block and stop where it ends. Two-space and four-space (or tab)
 indentation are told apart. **View ▸ Indent guides** turns them off.
 
+### Minimap
+
+**View ▸ Minimap** draws the whole file small in a strip at the right of
+the editor, a thin bar per line, with a box over the part on screen;
+click or drag in it to scroll. It is off by default because it takes
+width from the text, and Kognit's editor shares the window with the chat.
+
 ### Outline
 
 The **Outline** tab, beside Files and Git, lists what is in the open

@@ -9,7 +9,21 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### Indent guides in the editor - commit: pending
+### An optional minimap - commit: pending
+- Ninth of the Godot ideas, the one marked "maybe". **View ▸ Minimap**
+  shows the file small at the right of the editor (a bar per line, as
+  long as the line and indented like it; a long file is squeezed to
+  fit), with a box over the visible part; a click or drag scrolls
+  there. Off by default: it costs 72 points of width.
+- Code folding, the tenth, is **not** done and stays on the list: the
+  editor is egui's whole-text `TextEdit`, which cannot hide lines.
+  Folding needs Kognit's own text view (the roadmap's rope-backed
+  view); the Outline gives most of the benefit meanwhile.
+- Tested: unit test for the bars; live in the test copy on a 420-line
+  file (a click in the strip scrolled to that place, the box followed).
+- Files: `editor.rs`, `app.rs`, `config.rs`, `README.md`, `TASKLIST.md`.
+
+### Indent guides in the editor - commit: 1936cc7
 - Eighth of the Godot ideas. In code (not Markdown or plain text) a
   faint vertical line is drawn at each level of indentation a line sits
   inside, through blank lines within a block. The indent step is found

@@ -1477,6 +1477,17 @@ impl KognitApp {
                     ui.close();
                 }
                 if ui
+                    .button(format!("{} Minimap", tick(self.settings.minimap)))
+                    .on_hover_text(
+                        "The whole file drawn small at the right of the editor: click \
+                         or drag in it to scroll. It takes some width from the text.",
+                    )
+                    .clicked()
+                {
+                    self.toggle_setting(|s| &mut s.minimap);
+                    ui.close();
+                }
+                if ui
                     .button(format!("{} Open files", tick(self.settings.show_open)))
                     .on_hover_text(
                         "The list of open documents. A pane of its own: drag its tab to \
@@ -1929,6 +1940,7 @@ impl KognitApp {
         // The header line's two buttons: enabled, and clicked?
         self.editor.nav_enabled = (self.nav.can_go_back(), self.nav.can_go_forward());
         self.editor.indent_guides = self.settings.indent_guides;
+        self.editor.minimap = self.settings.minimap;
         // And its problem count: what the last check found in this file.
         self.editor.problem_counts = self.problems_in_open_file();
         if std::mem::take(&mut self.editor.problems_clicked) {
