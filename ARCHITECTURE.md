@@ -971,7 +971,7 @@ the user edits a background tab that the agent also changed, the review's
 "expected text" check catches it and drops that file's edits with a note
 rather than clobbering either side.
 
-The side bar's Open list and the editor's header line draw from `Tabs`
+The Open pane's list and the editor's header line draw from `Tabs`
 (see `docs/UI-DESIGN.md`). A pane has a `preview` flag: `open_preview`
 reuses the one preview tab for a single-clicked file, and `open` (used by
 reviews, the agent and double clicks) pins. `pin_if_touched` runs each

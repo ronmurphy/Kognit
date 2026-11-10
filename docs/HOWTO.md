@@ -182,6 +182,14 @@ the web for it, with the file's language in front ("rust retain"), and
 shows the results in the **Web** tab. Click the **Editor** tab to return
 to your file.
 
+### Switch between open files
+
+The **Open** pane lists every open file; click one to bring it to the
+front (Ctrl+Tab cycles through them). With many files open, a filter box
+appears above the list. The pane can be moved like any other: drag its
+"Open" tab beside the editor, for instance, and save the arrangement in
+**View ▸ Layout**. **View ▸ Open files** hides or shows it.
+
 ### Get back to where you were
 
 When a link in the chat, a problem or a change takes you to another

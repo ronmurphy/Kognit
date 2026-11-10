@@ -51,6 +51,8 @@ pub struct KognitApp {
     show_settings: bool,
     /// Help ▸ About Kognit is open.
     show_about: bool,
+    /// What is typed in the Open pane's filter box.
+    open_filter: String,
     /// Where the cursor has been, for Back and Forward (`nav.rs`).
     nav: crate::nav::NavHistory,
     /// Where the cursor was when the last frame began: the place a jump
@@ -214,6 +216,7 @@ impl KognitApp {
             chat: ChatPanel::new(),
             show_settings: false,
             show_about: false,
+            open_filter: String::new(),
             nav: crate::nav::NavHistory::default(),
             nav_here: None,
             project_tools: Vec::new(),
@@ -1451,6 +1454,17 @@ impl KognitApp {
                 {
                     files = !files;
                 }
+                if ui
+                    .button(format!("{} Open files", tick(self.settings.show_open)))
+                    .on_hover_text(
+                        "The list of open documents. A pane of its own: drag its tab to \
+                         put it beside the editor or anywhere else.",
+                    )
+                    .clicked()
+                {
+                    self.toggle_setting(|s| &mut s.show_open);
+                    ui.close();
+                }
                 let mut chat = self.settings.show_chat;
                 if ui
                     .add(
@@ -2268,8 +2282,6 @@ impl KognitApp {
                             );
                         });
                         ui.add_space(4.0);
-                        self.open_section(ui, p);
-                        ui.add_space(8.0);
                         crate::theme::pane_title(ui, p, "Folder");
                         // Git's marks, from the Git pane's last status read.
                         let git = &self.git;
@@ -2284,6 +2296,7 @@ impl KognitApp {
                             }
                         }
                     }
+                    Pane::Open => self.open_pane(ui, p),
                     Pane::Editor => {
                         if let Some((_, review, applied)) = &mut self.review {
                             // While an agent turn runs, the review takes no
@@ -3720,6 +3733,7 @@ impl KognitApp {
             C::ToggleTerminal => self.toggle_terminal(ctx),
             C::ToggleFiles => self.toggle_setting(|s| &mut s.show_files),
             C::ToggleChat => self.toggle_setting(|s| &mut s.show_chat),
+            C::ToggleOpen => self.toggle_setting(|s| &mut s.show_open),
             C::ShowTasks => self.show_tasks(),
             C::ShowGit => self.show_git(),
             C::ShowWeb => self.show_web(),
@@ -3760,56 +3774,29 @@ impl KognitApp {
         }
     }
 
-    /// The side bar's "Open" section: a title that folds it, and one row per
-    /// tab in a scroll area whose height the user can drag.
-    fn open_section(&mut self, ui: &mut egui::Ui, p: &crate::theme::Palette) {
-        let n = self.editor.panes().count();
-        let collapsed = self.settings.open_list_collapsed;
-        let title = |ui: &mut egui::Ui, collapsed: bool| -> bool {
-            let chevron = if collapsed { "▸" } else { "▾" };
-            let text = egui::RichText::new(format!("{chevron} OPEN ({n})"))
-                .small()
-                .strong()
-                .color(p.muted);
-            ui.add(egui::Label::new(text).sense(egui::Sense::click()))
-                .on_hover_text("Fold or unfold the open files")
-                .clicked()
-        };
-        if collapsed {
-            if title(ui, true) {
-                self.settings.open_list_collapsed = false;
-                let _ = self.settings.save();
-            }
-            return;
+    /// The Open pane: one row per open document (Kognit's tab bar), with a
+    /// filter box once there are enough of them to need one.
+    fn open_pane(&mut self, ui: &mut egui::Ui, p: &crate::theme::Palette) {
+        let count = self.editor.panes().count();
+        // The box stays while it has text, so a filter is never stuck on
+        // with nothing to clear it.
+        if count >= OPEN_FILTER_FROM || !self.open_filter.is_empty() {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.open_filter)
+                    .hint_text(format!("Filter {count} open files"))
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(2.0);
         }
-        // A top panel inside the side bar: it takes a draggable share of the
-        // height and the folder tree gets the rest.
-        let max = (ui.available_height() * 0.6).max(80.0);
-        let toggled = egui::Panel::top("open_section")
-            .resizable(true)
-            .default_size(160.0)
-            .min_size(48.0)
-            .max_size(max)
-            .frame(egui::Frame::NONE)
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                let clicked = title(ui, false);
-                // egui's default scroll bar floats over the content, right
-                // where each row's × sits. A solid bar gets a column of its
-                // own when the list overflows, so the × stays clickable.
-                // (Set on this panel's `ui`, so it reaches nothing else.)
-                ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-                egui::ScrollArea::vertical()
-                    .id_salt("open_rows")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| self.open_list(ui, p));
-                clicked
-            })
-            .inner;
-        if toggled {
-            self.settings.open_list_collapsed = true;
-            let _ = self.settings.save();
-        }
+        // egui's default scroll bar floats over the content, right where
+        // each row's × sits. A solid bar gets a column of its own when the
+        // list overflows, so the × stays clickable. (Set on this pane's
+        // `ui`, so it reaches nothing else.)
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        egui::ScrollArea::vertical()
+            .id_salt("open_rows")
+            .auto_shrink([false, false])
+            .show(ui, |ui| self.open_list(ui, p));
     }
 
     /// One row per tab. Preview tabs are italic; double-click pins one;
@@ -3826,7 +3813,12 @@ impl KognitApp {
             .panes()
             .map(|pane| (pane.doc.title(), pane.doc.is_dirty(), pane.preview))
             .collect();
+        // The filter: part of the name, in any case.
+        let filter = self.open_filter.trim().to_lowercase();
         for (i, (title, dirty, preview)) in rows.into_iter().enumerate() {
+            if !filter.is_empty() && !title.to_lowercase().contains(&filter) {
+                continue;
+            }
             let is_active = i == active;
             ui.horizontal(|ui| {
                 // The active row gets a 2px accent bar on its left edge.
@@ -4146,6 +4138,7 @@ impl eframe::App for KognitApp {
         use crate::layout::{self as layout, Pane};
         layout::set_visible(&mut self.layout, Pane::Files, self.settings.show_files);
         layout::set_visible(&mut self.layout, Pane::Git, self.settings.show_files);
+        layout::set_visible(&mut self.layout, Pane::Open, self.settings.show_open);
         // The Git pane's state stays fresh while hidden: the file tree's
         // marks come from it.
         for action in self.git.poll(ctx, self.files.root()) {
@@ -4242,6 +4235,9 @@ impl eframe::App for KognitApp {
         self.resize_edges(ui);
     }
 }
+
+/// From this many open documents on, the Open pane shows a filter box.
+const OPEN_FILTER_FROM: usize = 8;
 
 /// What Tools ▸ Add a tool… holds while it is open.
 #[derive(Default)]

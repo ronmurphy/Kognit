@@ -9,7 +9,28 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### Toggles by kind in the Problems tab - commit: pending
+### The Open list is a pane of its own, with a filter - commit: pending
+- Brad, looking at Godot, where the open scripts are listed beside the
+  editor: should Kognit's list be there too? The list was a section of
+  the Files pane, so it vanished when the sidebar showed Git or was
+  hidden, and it is the only visible way to switch documents.
+- It is now the **Open** pane: above Files and Git by default, and
+  movable like any pane (drag its tab beside the editor for Godot's
+  arrangement). View ▸ Open files and the palette show and hide it;
+  Ctrl+B now hides Files and Git only. A filter box appears from eight
+  open documents on.
+- A layout saved before this gets the pane above its Files group, with
+  the rest of the arrangement kept (`layout::insert_above`).
+- Gone: the "OPEN (n)" title that folded the section, and its setting;
+  the pane's divider and the View toggle do that job.
+- Tested: unit test for the older layout; live in the test copy, whose
+  saved layout gained the pane; the list stayed with Git showing, and
+  dragging its tab put it between the sidebar and the editor.
+- Files: `layout.rs`, `app.rs`, `config.rs`, `palette.rs`, `README.md`,
+  `ARCHITECTURE.md`, `docs/UI-DESIGN.md`, `docs/HOWTO.md`,
+  `TASKLIST.md`.
+
+### Toggles by kind in the Problems tab - commit: 6fbb477
 - Fifth of the Godot ideas (the error, warning and info buttons under
   its Output). The Problems tab's header has a button per kind with its
   count ("1 error", "2 warnings", "3 notes"): click one to hide that

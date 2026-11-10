@@ -41,6 +41,9 @@ pub struct Settings {
     /// Whether the Files side bar is shown.
     #[serde(default = "default_true")]
     pub show_files: bool,
+    /// Whether the Open pane (the list of open documents) is shown.
+    #[serde(default = "default_true")]
+    pub show_open: bool,
     /// Whether the Chat panel is shown.
     #[serde(default = "default_true")]
     pub show_chat: bool,
@@ -74,9 +77,6 @@ pub struct Settings {
     pub open_files: Vec<PathBuf>,
     #[serde(default)]
     pub active_file: Option<PathBuf>,
-    /// The side bar's Open section folded to its title.
-    #[serde(default)]
-    pub open_list_collapsed: bool,
     /// Draw Kognit's own title bar (menus, title, window buttons) instead
     /// of the system one. Needs a restart to take effect fully.
     #[serde(default = "default_true")]
@@ -200,6 +200,7 @@ impl Default for Settings {
             acp_command: "claude-agent-acp".to_owned(),
             terminal_open: false,
             show_files: true,
+            show_open: true,
             show_chat: true,
             window_size: None,
             window_maximized: false,
@@ -210,7 +211,6 @@ impl Default for Settings {
             recent_folders: Vec::new(),
             open_files: Vec::new(),
             active_file: None,
-            open_list_collapsed: false,
             custom_title_bar: true,
             inspection: false,
             theme_palette: "auto".to_owned(),

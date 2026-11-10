@@ -19,7 +19,7 @@
 - [x] docs for the word under the cursor: a key that sends it to the Web pane (docs.rs for Rust, a web search otherwise)
 - [x] a problem count for the open file in the editor's header line, clicking through to the Problems tab
 - [x] severity toggles with counts (errors, warnings, notes) in the Problems tab
-- [ ] the Open list as a pane of its own, so it can sit beside the editor (Godot style) or above the folder tree, and stays visible when the left pane shows Git; with a filter box
+- [x] the Open list as a pane of its own, so it can sit beside the editor (Godot style) or above the folder tree, and stays visible when the left pane shows Git; with a filter box
 - [ ] an outline under the Open list: functions for code, headings for Markdown
 - [ ] indent guides in the editor
 - [ ] code folding

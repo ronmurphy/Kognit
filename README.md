@@ -22,8 +22,10 @@ use it from the phone). In the app it is **Help ▸ How to…**.
   position. A single click in the tree opens a file as a *preview* (shown
   in italics) that the next single click replaces, so looking around does
   not pile up tabs; double-click, middle-click, editing or saving keeps it.
-  The Open section scrolls, its height can be dragged, and clicking its
-  title folds it. Right-click a row for Close others / Close saved.
+  The list is a pane of its own, **Open**: it sits above Files and Git,
+  stays in view when the sidebar shows Git, and can be dragged elsewhere
+  like any pane (beside the editor, say). From eight open files on it
+  has a filter box. Right-click a row for Close others / Close saved.
   Ctrl+N new, Ctrl+W close, Ctrl+Tab cycles, Ctrl+1..9 jumps. Open files
   come back with the folder next time.
 - Preview Markdown, including images referenced relative to the file.

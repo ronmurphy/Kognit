@@ -28,6 +28,10 @@ pub enum Pane {
     /// Shares the Files sidebar (a tab beside Files) and shows and hides
     /// with it.
     Git,
+    /// The open documents, one row each: Kognit's tab bar. A pane of its
+    /// own so it can sit above the folder tree or beside the editor, and
+    /// stays in view when the sidebar shows Git.
+    Open,
     Editor,
     /// A tab beside the Editor: pages read as text (`web_pane.rs`).
     Web,
@@ -44,9 +48,10 @@ pub enum Pane {
 }
 
 impl Pane {
-    pub const ALL: [Pane; 14] = [
+    pub const ALL: [Pane; 15] = [
         Pane::Files,
         Pane::Git,
+        Pane::Open,
         Pane::Editor,
         Pane::Web,
         Pane::Chat,
@@ -80,6 +85,7 @@ impl Pane {
         match self {
             Pane::Files => "Files",
             Pane::Git => "Git",
+            Pane::Open => "Open",
             Pane::Editor => "Editor",
             Pane::Web => "Web",
             Pane::Chat => "Chat",
@@ -116,17 +122,27 @@ impl Preset {
 /// The egui id the tree keeps its drag state under.
 const TREE_ID: &str = "kognit_layout";
 
+/// How much of the sidebar's height the Open list starts with.
+const OPEN_SHARE: f32 = 0.3;
+
 /// Build a preset. Shares are relative widths: a child with share 1.0 gets
 /// 1/(sum of shares) of the row. They are kept around 1.0 each on purpose:
 /// a pane the user drops into a row arrives with share 1.0, so shares of
 /// 16/54/30 would have made it a 1% sliver.
 pub fn preset(which: Preset) -> Tree<Pane> {
     let mut tiles: Tiles<Pane> = Tiles::default();
-    // The sidebar: Files and Git as two tabs of one group.
+    // The sidebar: the Open list over Files and Git, which are two tabs
+    // of one group. The Open list gets about a third of the height.
     let files = {
+        let open = tiles.insert_pane(Pane::Open);
         let files = tiles.insert_pane(Pane::Files);
         let git = tiles.insert_pane(Pane::Git);
-        tiles.insert_tab_tile(vec![files, git])
+        let group = tiles.insert_tab_tile(vec![files, git]);
+        tiles.insert_new(Tile::Container(Container::Linear(Linear::new_binary(
+            LinearDir::Vertical,
+            [open, group],
+            OPEN_SHARE,
+        ))))
     };
     // The Editor with the Web pane as a second tab.
     let editor = {
@@ -206,6 +222,11 @@ fn add_missing_panes(tree: &mut Tree<Pane>) {
             Pane::Web => Some(Pane::Editor),
             _ => None,
         };
+        // The Open list goes above the sidebar, where it used to be a part
+        // of the Files pane.
+        if pane == Pane::Open && insert_above(tree, Pane::Files, pane) {
+            continue;
+        }
         if let Some(sibling) = sibling {
             let group = tree
                 .tiles
@@ -242,6 +263,71 @@ fn add_missing_panes(tree: &mut Tree<Pane>) {
             c.add_child(new);
         }
     }
+}
+
+/// Put a new `pane` above the tab group that holds `below`, by putting a
+/// top-and-bottom split in the group's place. Returns false, changing
+/// nothing, when `below` is not in the tree or sits in a grid (which has
+/// no "replace this child"); the caller then adds the pane elsewhere.
+fn insert_above(tree: &mut Tree<Pane>, below: Pane, pane: Pane) -> bool {
+    let Some(target) = tree.tiles.find_pane(&below) else {
+        return false;
+    };
+    // The thing to wrap: the pane's tab group if it has one, else the pane.
+    let group = tree
+        .tiles
+        .parent_of(target)
+        .filter(|&g| {
+            tree.tiles
+                .get_container(g)
+                .is_some_and(|c| c.kind() == egui_tiles::ContainerKind::Tabs)
+        })
+        .unwrap_or(target);
+    let parent = tree.tiles.parent_of(group);
+    // A grid keeps its children in cells: leave it alone.
+    if let Some(parent) = parent {
+        if matches!(
+            tree.tiles.get_container(parent),
+            Some(Container::Grid(_)) | None
+        ) {
+            return false;
+        }
+    }
+    let new = tree.tiles.insert_pane(pane);
+    let split = tree
+        .tiles
+        .insert_new(Tile::Container(Container::Linear(Linear::new_binary(
+            LinearDir::Vertical,
+            [new, group],
+            OPEN_SHARE,
+        ))));
+    match parent {
+        // The group was the whole window: the split is now.
+        None => tree.root = Some(split),
+        Some(parent) => match tree.tiles.get_mut(parent) {
+            Some(Tile::Container(Container::Linear(row))) => {
+                // Same place in the row, same share of it.
+                for child in &mut row.children {
+                    if *child == group {
+                        *child = split;
+                    }
+                }
+                row.shares.replace_with(group, split);
+            }
+            Some(Tile::Container(Container::Tabs(tabs))) => {
+                for child in &mut tabs.children {
+                    if *child == group {
+                        *child = split;
+                    }
+                }
+                if tabs.active == Some(group) {
+                    tabs.active = Some(split);
+                }
+            }
+            _ => {}
+        },
+    }
+    true
 }
 
 pub fn save(tree: &Tree<Pane>) -> String {
@@ -435,6 +521,44 @@ mod tests {
         let group = back.tiles.parent_of(tasks).unwrap();
         let terminal = back.tiles.find_pane(&Pane::Terminal).unwrap();
         assert_eq!(back.tiles.parent_of(terminal), Some(group));
+    }
+
+    #[test]
+    fn an_old_layout_gains_the_open_list_above_the_sidebar() {
+        // A layout from before the Open list was a pane: Files and Git as
+        // a tab group straight in the row.
+        let mut tiles: Tiles<Pane> = Tiles::default();
+        let files = tiles.insert_pane(Pane::Files);
+        let git = tiles.insert_pane(Pane::Git);
+        let sidebar = tiles.insert_tab_tile(vec![files, git]);
+        let editor = tiles.insert_pane(Pane::Editor);
+        let web = tiles.insert_pane(Pane::Web);
+        let middle = tiles.insert_tab_tile(vec![editor, web]);
+        let chat = tiles.insert_pane(Pane::Chat);
+        let bottom = {
+            let kids = Pane::BOTTOM.iter().map(|&p| tiles.insert_pane(p)).collect();
+            tiles.insert_tab_tile(kids)
+        };
+        let mut row = Linear::new(LinearDir::Horizontal, vec![sidebar, middle, chat, bottom]);
+        row.shares.set_share(sidebar, 0.5);
+        let root = tiles.insert_new(Tile::Container(Container::Linear(row)));
+        let old = Tree::new(egui::Id::unique("old"), root, tiles);
+
+        let back = load(&save(&old), Preset::AgentFirst);
+        assert_eq!(back.root(), Some(root), "the user's arrangement is kept");
+        let open = back.tiles.find_pane(&Pane::Open).expect("Open added");
+        // Open and the Files group are the two halves of a new split,
+        // which took the sidebar's place and its share of the row.
+        let split = back.tiles.parent_of(open).unwrap();
+        assert_eq!(back.tiles.parent_of(sidebar), Some(split));
+        assert_eq!(back.tiles.parent_of(split), Some(root));
+        let Some(Container::Linear(row)) = back.tiles.get_container(root) else {
+            panic!("the root is still the row");
+        };
+        assert_eq!(row.children[0], split);
+        assert_eq!(row.shares[split], 0.5);
+        // Files and Git are still tabs of one group.
+        assert_eq!(back.tiles.parent_of(files), back.tiles.parent_of(git));
     }
 
     #[test]
