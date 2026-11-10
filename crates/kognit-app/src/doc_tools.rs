@@ -3996,7 +3996,7 @@ mod tests {
         assert!(!out.contains("fn helper"), "{out}");
         let out = ask(t.execute("code_map", &json!({"file": "b.rs"})).await);
         assert!(
-            out.contains("Uses code from 1 files:\n- a.rs: 1 uses"),
+            out.contains("Uses code from 1 file:\n- a.rs: 1 use"),
             "{out}"
         );
         let out = ask(t.execute("code_map", &json!({})).await);

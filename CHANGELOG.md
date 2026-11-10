@@ -9,7 +9,24 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### A code map for the agent: who uses what - commit: pending
+### `code_map` after its first real call - commit: pending
+- Claude Code called the tool on Kognit itself (overview, suspects,
+  `app.rs`, two names). `navigate` came back exact: six calls, the same
+  lines a search finds. Three things were wrong or awkward to read:
+- A name with several definitions was only looked for where the *first*
+  one's type is named, so `run_command` (in `app.rs` and
+  `doc_tools.rs`) lost its call in `doc_tools.rs`. Uses are now taken
+  over all the definitions of the name.
+- A file's list gave `fn new (114 uses)` with no word that fifteen other
+  things are called `new`. It now says "of this name, shared with 15
+  other definitions".
+- `app.rs` "used code from" `main.rs` 192 times: module names, which
+  are written in `main.rs`. Modules no longer tie files together; the
+  things they define do. A list cut at thirty now says how many more
+  there are, and "1 uses" is "1 use".
+- Files: `codemap.rs`, `doc_tools.rs`.
+
+### A code map for the agent: who uses what - commit: dbee3fd
 - Brad's idea, from a tool he once wrote in JavaScript: look through
   the source for code blocks and their names, then work out who calls
   what and what nothing calls. As an agent tool first; a pane and a

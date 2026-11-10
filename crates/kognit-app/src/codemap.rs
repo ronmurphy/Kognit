@@ -344,8 +344,12 @@ impl CodeMap {
             out.push_str("\nMost used:\n");
             for (uses, d) in used.iter().take(15) {
                 out.push_str(&format!(
-                    "- {} {} ({}:{}): {uses} uses\n",
-                    d.keyword, d.name, self.files[d.file].rel, d.line
+                    "- {} {} ({}:{}): {}\n",
+                    d.keyword,
+                    d.name,
+                    self.files[d.file].rel,
+                    d.line,
+                    plural(*uses, "use")
                 ));
             }
         }
@@ -401,13 +405,20 @@ impl CodeMap {
         let mut total = 0;
         let mut rows = Vec::new();
         for (f, file) in self.files.iter().enumerate() {
-            let uses = self.uses_in(first, f);
-            if uses == 0 {
+            // When several definitions share the name, a use in this file
+            // may be of any of them: take the one that sees the most
+            // here (each looks only where its own type is named).
+            let Some((uses, best)) = ids
+                .iter()
+                .map(|&d| (self.uses_in(&self.defs[d], f), &self.defs[d]))
+                .max_by_key(|(uses, _)| *uses)
+                .filter(|(uses, _)| *uses > 0)
+            else {
                 continue;
-            }
+            };
             total += uses;
             // The lines, so the agent can open the right place at once.
-            let lines = lines_with(&file.text, file.comment, name, first.form)
+            let lines = lines_with(&file.text, file.comment, name, best.form)
                 .into_iter()
                 // The definition's own line is not a use.
                 .filter(|l| {
@@ -435,8 +446,12 @@ impl CodeMap {
             out.push('\n');
         } else {
             rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-            let word = if first.is_function() { "calls" } else { "uses" };
-            out.push_str(&format!("{total} {word} in {} files:\n", rows.len()));
+            let word = if first.is_function() { "call" } else { "use" };
+            out.push_str(&format!(
+                "{} in {}:\n",
+                plural(total, word),
+                plural(rows.len() as u32, "file")
+            ));
             for (_, row) in rows.iter().take(40) {
                 out.push_str(row);
             }
@@ -466,12 +481,21 @@ impl CodeMap {
             out.push_str(&format!("\nDefines {}:\n", mine.len()));
             for d in &mine {
                 let uses: u32 = (0..self.files.len()).map(|f| self.uses_in(d, f)).sum();
-                let note = match d.reached_by {
-                    Some(why) => format!(", {why}"),
-                    None => String::new(),
-                };
+                let mut note = plural(uses, "use");
+                // A count that may belong to another definition of the
+                // same name has to say so.
+                let sharing = self.by_name[&d.name].len() - 1;
+                if sharing > 0 {
+                    note.push_str(&format!(
+                        " of this name, shared with {}",
+                        plural(sharing as u32, "other definition")
+                    ));
+                }
+                if let Some(why) = d.reached_by {
+                    note.push_str(&format!(", {why}"));
+                }
                 out.push_str(&format!(
-                    "- line {}: {} {} ({uses} uses{note})\n",
+                    "- line {}: {} {} ({note})\n",
                     d.line, d.keyword, d.name
                 ));
             }
@@ -482,6 +506,12 @@ impl CodeMap {
         let mut used_by: BTreeMap<usize, u32> = BTreeMap::new();
         for ids in self.by_name.values().filter(|ids| ids.len() == 1) {
             let d = &self.defs[ids[0]];
+            // A module's name ties a file to wherever `mod x;` is written
+            // (usually `main.rs`), not to the module's own file; that tie
+            // shows through the things the module defines instead.
+            if d.form == Form::Path {
+                continue;
+            }
             if d.file == index {
                 for f in (0..self.files.len()).filter(|&f| f != index) {
                     let uses = self.uses_in(d, f);
@@ -506,9 +536,16 @@ impl CodeMap {
                 .map(|(f, n)| (n, self.files[f].rel.as_str()))
                 .collect();
             edges.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
-            out.push_str(&format!("\n{title} {} files:\n", edges.len()));
-            for (n, rel) in edges.iter().take(30) {
-                out.push_str(&format!("- {rel}: {n} uses\n"));
+            out.push_str(&format!(
+                "\n{title} {}:\n",
+                plural(edges.len() as u32, "file")
+            ));
+            const MAX: usize = 30;
+            for (n, rel) in edges.iter().take(MAX) {
+                out.push_str(&format!("- {rel}: {}\n", plural(*n, "use")));
+            }
+            if edges.len() > MAX {
+                out.push_str(&format!("(and {} more)\n", edges.len() - MAX));
             }
         }
         out.push_str(CAVEAT);
@@ -558,6 +595,15 @@ impl CodeMap {
         );
         out.push_str(CAVEAT);
         out
+    }
+}
+
+/// "1 use", "3 uses": a count with its word, plural when it should be.
+fn plural(n: u32, word: &str) -> String {
+    if n == 1 {
+        format!("1 {word}")
+    } else {
+        format!("{n} {word}s")
     }
 }
 
@@ -961,7 +1007,7 @@ fn shout() {}
             grow.contains("fn grow is defined at src/lib.rs:10"),
             "{grow}"
         );
-        assert!(grow.contains("2 calls in 1 files"), "{grow}");
+        assert!(grow.contains("2 calls in 1 file:"), "{grow}");
         assert!(grow.contains("- src/main.rs: 2 (line 6, 7)"), "{grow}");
         // A type is counted by mentions, in its own file too (not its
         // definition line).
@@ -1016,15 +1062,16 @@ fn shout() {}
         // main.rs uses Tree (twice), grow (twice) and new (once) from
         // lib.rs. `lib` itself is defined here, by `mod lib`.
         assert!(
-            main.contains("Uses code from 1 files:\n- src/lib.rs: 5 uses"),
+            main.contains("Uses code from 1 file:\n- src/lib.rs: 5 uses"),
             "{main}"
         );
         assert!(main.contains("Used by: no other file."), "{main}");
         let lib = map.about_file("src/lib.rs");
         assert!(
-            lib.contains("Used by 1 files:\n- src/main.rs: 5 uses"),
+            lib.contains("Used by 1 file:\n- src/main.rs: 5 uses"),
             "{lib}"
         );
+        assert!(lib.contains("- line 21: fn helper (1 use)"), "{lib}");
         assert!(map
             .about_file("nope.rs")
             .contains("not among the files read"));
@@ -1063,7 +1110,20 @@ fn shout() {}
             ("ui/other.gd", other),
         ]);
         let size = map.about_name("size");
-        assert!(size.contains("1 calls in 1 files"), "{size}");
+        assert!(size.contains("1 call in 1 file:"), "{size}");
+        // Two things with one name: a use is found whichever it is of,
+        // and each file's list says the name is shared.
+        let a = "struct A;\nimpl A {\n    fn run(&self) {}\n}\n";
+        let b = "struct B;\nimpl B {\n    fn run(&self) {}\n}\nfn go(b: B) {\n    b.run();\n}\n";
+        let map = CodeMap::of(&[("a.rs", a), ("b.rs", b)]);
+        let run = map.about_name("run");
+        assert!(run.contains("2 definitions share this name"), "{run}");
+        assert!(run.contains("- b.rs: 1 (line 6)"), "{run}");
+        let file = map.about_file("a.rs");
+        assert!(
+            file.contains("fn run (0 uses of this name, shared with 1 other definition)"),
+            "{file}"
+        );
         assert!(size.contains("- ui/user.gd: 1 (line 3)"), "{size}");
         assert_eq!(pascal_case("dungeon_map"), "DungeonMap");
         assert_eq!(impl_type("<T: Debug> Tree<T>").as_deref(), Some("Tree"));
