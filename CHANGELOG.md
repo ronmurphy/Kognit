@@ -9,7 +9,20 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### `code_map` on a real Kotlin project - commit: pending
+### `code_map` on a real Visual Basic project - commit: pending
+- Brad's PullList (a VB.NET Windows Forms app, 13 files) gave 23
+  suspects. Nine were wrong, all of one kind: code a tool writes and the
+  compiler or the designer calls (`InitializeComponent`, the resource
+  properties and `MyApplication` under `My Project/`). Generated files
+  (`*.Designer.*`, `My Project/`, `*.g.*`, `*.generated.*`) are now not
+  suspects, nor is a class one of whose parts is generated.
+- The other fourteen held up when checked by hand: eleven event handlers
+  that have no `Handles` clause and are wired nowhere (the 35 handlers
+  that have one were rightly left alone), `RemDelimiters`, called only
+  in commented-out lines, and two copies of `CheckCustFolder`, likewise.
+- Files: `codemap.rs`.
+
+### `code_map` on a real Kotlin project - commit: 7e7a86a
 - Brad's Whitebook (an Android app, 12 Kotlin files) was the first real
   project in one of the newly added languages, and showed four things:
   `enum class Rule` was not found (Kotlin's `enum`, `sealed`, `inline`

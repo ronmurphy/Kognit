@@ -366,6 +366,14 @@ impl CodeMap {
         self.defs
             .iter()
             .filter(|d| d.reached_by.is_none() && !self.mentioned_at_all(d))
+            // A class written in several parts (`Partial Class`), one of
+            // them generated or otherwise reached, is one class.
+            .filter(|d| {
+                d.form != Form::Mention
+                    || !self.by_name[&d.name]
+                        .iter()
+                        .any(|&other| self.defs[other].reached_by.is_some())
+            })
             .collect()
     }
 
@@ -811,7 +819,9 @@ impl CodeMap {
             "\nThese are suspects, not proof: check each before removing it. Code can be \
              reached without its name appearing (through a trait or interface, by a \
              framework, from another project that uses this one as a library, by a name \
-             built at run time). Left out already: tests, trait methods, `main`, modules, \
+             built at run time). Left out already: tests, trait methods and overrides, \
+             constructors, `main`, modules, generated code (a form designer's files), event \
+             handlers with a `Handles` clause, code under an annotation a framework reads, \
              and names an engine calls (GDScript's `_ready`, Python's `__init__`).\n",
         );
         out.push_str(CAVEAT);
@@ -841,6 +851,7 @@ fn definitions(index: usize, file: &FileEntry, defs: &mut Vec<Def>) {
     let lines: Vec<&str> = file.text.lines().collect();
     let is_gdscript = file.rel.ends_with(".gd");
     let is_go = file.rel.ends_with(".go");
+    let generated = is_generated(&file.rel);
     // The types and classes the row being read is nested in, outermost
     // first: (depth, name, whether it is `impl Trait for Type`). A row
     // belongs to the last one that is shallower than it.
@@ -929,7 +940,11 @@ fn definitions(index: usize, file: &FileEntry, defs: &mut Vec<Def>) {
         let annotated = above.iter().any(|l| calls_by_annotation(l)) || calls_by_annotation(source);
         let in_trait_impl = nest.last().is_some_and(|(_, _, of_trait)| *of_trait);
         let owner = nest.last().map(|(_, name, _)| name.clone());
-        let reached_by = if matches!(keyword, "mod" | "namespace") {
+        let reached_by = if generated {
+            // A form designer's or a resource tool's output: its own
+            // callers are written by the same tool, or by the compiler.
+            Some("generated code")
+        } else if matches!(keyword, "mod" | "namespace") {
             Some("a module")
         } else if is_test {
             Some("a test, run by the test runner")
@@ -1010,6 +1025,18 @@ fn definitions(index: usize, file: &FileEntry, defs: &mut Vec<Def>) {
             nest.push((item.depth, name.to_owned(), false));
         }
     }
+}
+
+/// Whether a file is written by a tool, not by hand: a form designer's
+/// half of a form (`Form1.Designer.vb`), generated resources and
+/// settings (Visual Basic's `My Project/`), `*.g.cs`, `*.generated.*`.
+fn is_generated(rel: &str) -> bool {
+    let lower = rel.to_ascii_lowercase();
+    lower.contains(".designer.")
+        || lower.contains(".generated.")
+        || lower.contains(".g.")
+        || lower.starts_with("my project/")
+        || lower.contains("/my project/")
 }
 
 /// Whether `word` stands in `line` as a word of its own.
@@ -1442,6 +1469,18 @@ namespace Shop
             .map(|d| d.name.as_str())
             .collect();
         assert_eq!(suspects, ["Spare", "Till", "Ring", "Form1", "Unused"]);
+        // A designer's file and the class it is half of are not suspects;
+        // a handler that lost its `Handles` clause is.
+        let designer =
+            "Partial Class Form2\n    Private Sub InitializeComponent()\n    End Sub\nEnd Class\n";
+        let code = "Public Class Form2\n    Private Sub Ok_Click(sender As Object) Handles Ok.Click\n    End Sub\n    Private Sub Gone_Click(sender As Object)\n    End Sub\nEnd Class\n";
+        let map = CodeMap::of(&[("Form2.Designer.vb", designer), ("Form2.vb", code)]);
+        let suspects: Vec<&str> = map
+            .possibly_unused()
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(suspects, ["Gone_Click"]);
         // An annotation only shields code a framework would call by it.
         assert!(calls_by_annotation("@Test"));
         assert!(calls_by_annotation("[HttpGet(\"/x\")]"));
