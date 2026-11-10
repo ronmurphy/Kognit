@@ -9,7 +9,20 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### Help menu: a how-to guide and About - commit: pending
+### `/exit` and `/quit` end the chat - commit: pending
+- Brad: the OFR agent told him to `/exit`, as one does in a terminal,
+  and Kognit passed it to the agent, which refused it. Terminal users
+  expect it to work.
+- Kognit now answers `/exit` and `/quit` itself, for either backend:
+  the chat is saved, its agent stopped and the panel left empty with a
+  line saying History brings it back. Unlike New chat, no new agent is
+  started, even with Remote Control on. The folder and tabs stay.
+- Tested: a unit test (the command's spelling, nothing left to reopen,
+  no agent asked for), and live in the test copy with
+  Remote Control on.
+- Files: `chat.rs`, `docs/HOWTO.md`, `README.md`.
+
+### Help menu: a how-to guide and About - commit: ecd2560
 - Brad: "we need to put that in to a file for the user to know… I know
   people, we will forget." The rules for folders, chats and running two
   Kognits were only in chat replies and the long README.

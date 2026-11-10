@@ -63,6 +63,9 @@ use it from the phone). In the app it is **Help ▸ How to…**.
   still one shared settings file: change them in one window at a time,
   since a window started earlier does not see the change until it
   restarts and writes its own copy back when it saves.
+- `/exit` or `/quit` in the chat ends it, as in a terminal: the chat is
+  saved, its agent stopped, the folder left open. No new agent starts
+  until you type again, even with Remote Control on.
 - Pick up where Claude Code left off. Sessions you had with the `claude`
   CLI or the VS Code extension in this folder appear in **History** too
   (they live under `~/.claude/projects/`). With the ACP backend, picking

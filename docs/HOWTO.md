@@ -30,8 +30,7 @@ To come back, use **File ▸ Open Recent**. Your chat resumes by itself.
 ### Close a project
 
 **File ▸ Close Folder and Chat**. The chat is kept and comes back when
-you open the folder again. (Typing `/exit` in the chat does not close
-it; use this menu item.)
+you open the folder again.
 
 ### Work on two projects at once
 
@@ -63,6 +62,12 @@ agent's full memory. A star (☆) on a row bookmarks it to the top.
 ### Start a fresh conversation
 
 Click **New chat** in the chat header.
+
+### End a conversation
+
+Type `/exit` (or `/quit`) in the chat, as in a terminal. The chat is
+saved, its agent is stopped, and the folder stays open. **History**
+brings the chat back; typing a message starts a new one.
 
 ### Choose the model or the mode
 

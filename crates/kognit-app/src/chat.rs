@@ -1614,6 +1614,24 @@ impl ChatPanel {
         self.agent_wanted = self.backend == Backend::Acp && self.remote_control.is_some();
     }
 
+    /// `/exit` (or `/quit`) typed in the chat, as terminal users do: save
+    /// the chat, stop its agent and leave the panel empty. Unlike New
+    /// chat, no new agent is started, even with Remote Control on: the
+    /// user asked to stop. The folder and its tabs stay as they are; the
+    /// chat is in History.
+    fn exit_chat(&mut self) {
+        // Whether anything was said: `clear` saves a chat only then.
+        let saved = self.entries.iter().any(|e| matches!(e, Entry::User(_)));
+        self.clear();
+        self.entries.push(Entry::Info(if saved {
+            "Chat closed and its agent stopped. It is saved: History brings it back. \
+             Type a message to start a new one."
+                .into()
+        } else {
+            "Chat closed and its agent stopped. Type a message to start a new one.".into()
+        }));
+    }
+
     /// The app, each frame: whether New chat asked for the agent to start.
     /// Reading it clears it (`mem::take` leaves `false` behind).
     pub fn take_agent_request(&mut self) -> bool {
@@ -2433,6 +2451,12 @@ impl ChatPanel {
     ) {
         let prompt = prompt.trim().to_owned();
         if prompt.is_empty() || self.busy {
+            return;
+        }
+        // `/exit` ends the session in a terminal; here it ends the chat.
+        // Kognit answers it itself, whichever assistant is connected.
+        if is_exit_command(&prompt) {
+            self.exit_chat();
             return;
         }
         if self.backend == Backend::Acp {
@@ -3906,6 +3930,13 @@ fn session_row(ui: &mut egui::Ui, selected: bool, title: &str, details: &str) ->
     ui.selectable_label(selected, job)
 }
 
+/// Whether `prompt` is the terminal's way to leave: `/exit` or `/quit`,
+/// alone on the line, in any case.
+fn is_exit_command(prompt: &str) -> bool {
+    let word = prompt.trim().to_ascii_lowercase();
+    word == "/exit" || word == "/quit"
+}
+
 /// The text of `note_review_outcome`. An ACP agent has its own file tools,
 /// so it is told to re-read the file; `read_document` is the built-in
 /// assistant's tool.
@@ -3936,6 +3967,23 @@ fn review_note(file: &str, accepted: usize, rejected: &[String], backend: Backen
 mod tests {
     use super::*;
     use kognit_ai::{ContentBlock, StopReason};
+
+    #[test]
+    fn exit_closes_the_chat_without_starting_another_agent() {
+        assert!(is_exit_command("/exit") && is_exit_command(" /QUIT "));
+        assert!(!is_exit_command("/exit now") && !is_exit_command("exit"));
+        let mut panel = ChatPanel::new();
+        panel.set_backend(Backend::Acp, "claude-agent-acp");
+        // Remote Control on: New chat would start an agent at once.
+        panel.set_remote_control(Some("Test".into()));
+        panel.entries.push(Entry::User("hello".into()));
+        panel.chat_acp_session = Some("sess".into());
+        panel.exit_chat();
+        // Nothing to reopen, no agent asked for, and one line saying so.
+        assert_eq!(panel.open_chat(), (None, None));
+        assert!(!panel.take_agent_request());
+        assert!(matches!(panel.entries.as_slice(), [Entry::Info(t)] if t.contains("History")));
+    }
 
     #[test]
     fn the_review_note_names_what_was_rejected_and_adds_up_over_files() {
