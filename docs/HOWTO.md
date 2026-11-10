@@ -175,6 +175,13 @@ approval card shows the variables in front of the command. This covers
 commands run through Kognit's tools and the **Run check** button, not
 ones the agent types into its own shell.
 
+### Look something up
+
+Put the cursor on a word in your code and press **F1**. Kognit searches
+the web for it, with the file's language in front ("rust retain"), and
+shows the results in the **Web** tab. Click the **Editor** tab to return
+to your file.
+
 ### Get back to where you were
 
 When a link in the chat, a problem or a change takes you to another

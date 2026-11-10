@@ -1417,6 +1417,10 @@ impl KognitApp {
                     self.editor.open_find();
                     ui.close();
                 }
+                if item(ui, true, "Look Up in the Web Pane", "F1") {
+                    self.look_up(ctx);
+                    ui.close();
+                }
                 if item(ui, self.nav.can_go_back(), "Back", "Alt+Left") {
                     self.navigate(false, ctx);
                     ui.close();
@@ -1838,6 +1842,26 @@ impl KognitApp {
             self.project_tools_read = Some((root, std::time::Instant::now()));
         }
         self.project_tools.clone()
+    }
+
+    /// F1: search the web for the word at the cursor (or a short
+    /// selection) and show the results in the Web pane, read as text like
+    /// any page there. The file's kind goes in front ("rust retain"), so
+    /// the search finds that language's meaning of the word.
+    fn look_up(&mut self, ctx: &egui::Context) {
+        let Some(word) = self.editor.lookup_text() else {
+            self.status = "Put the cursor on a word to look it up".into();
+            return;
+        };
+        let prefix = crate::editor::lookup_prefix(self.editor.doc.path());
+        let terms = if prefix.is_empty() {
+            word.clone()
+        } else {
+            format!("{prefix} {word}")
+        };
+        self.web.look_up(ctx, &self.rt, &terms);
+        self.show_web();
+        self.status = format!("Looking up \"{terms}\" in the Web pane");
     }
 
     /// The file and line the cursor is on, if the document is a file.
@@ -3508,6 +3532,15 @@ impl KognitApp {
                 self.palette.open_files();
             }
         }
+        // F1: look up the word at the cursor in the Web pane.
+        if ctx.input_mut(|i| {
+            i.consume_shortcut(&egui::KeyboardShortcut::new(
+                egui::Modifiers::NONE,
+                egui::Key::F1,
+            ))
+        }) {
+            self.look_up(ctx);
+        }
         // The Run button's keys: F5 starts the project's pinned tool,
         // Shift+F5 stops it. (Shift first: a plain F5 also matches it.)
         {
@@ -3655,6 +3688,7 @@ impl KognitApp {
             C::PrevTab => self.editor.prev(),
             C::Find => self.editor.open_find(),
             C::GoToLine => self.editor.open_goto(),
+            C::LookUp => self.look_up(ctx),
             C::GoBack => self.navigate(false, ctx),
             C::GoForward => self.navigate(true, ctx),
             C::SelectAll => self.editor.select_all(ctx),

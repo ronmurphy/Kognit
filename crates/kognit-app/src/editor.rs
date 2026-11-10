@@ -412,6 +412,32 @@ impl EditorPane {
         Some(self.doc.text().chars().skip(a).take(b - a).collect())
     }
 
+    /// What to look up for the cursor: the selection if it is short and on
+    /// one line, else the word the cursor is in or next to (letters,
+    /// digits and `_`). `None` on blank space.
+    pub fn lookup_text(&self) -> Option<String> {
+        if let Some(sel) = self.selected_text() {
+            let sel = sel.trim().to_owned();
+            if !sel.is_empty() && sel.chars().count() <= 80 && !sel.contains('\n') {
+                return Some(sel);
+            }
+        }
+        let chars: Vec<char> = self.doc.text().chars().collect();
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        let at = self.caret.cursor.min(chars.len());
+        // Walk left and right from the cursor while the characters are
+        // part of a word. A cursor just after a word still finds it.
+        let mut start = at;
+        while start > 0 && is_word(chars[start - 1]) {
+            start -= 1;
+        }
+        let mut end = at;
+        while end < chars.len() && is_word(chars[end]) {
+            end += 1;
+        }
+        (start < end).then(|| chars[start..end].iter().collect())
+    }
+
     /// 1-based line number of a char index.
     pub fn line_of(&self, char_idx: usize) -> usize {
         1 + self
@@ -836,6 +862,34 @@ pub fn language_for(path: Option<&Path>) -> &'static str {
     }
 }
 
+/// The words to put in front of a look-up from a file of this kind, so a
+/// web search for `retain` in a `.rs` file finds Rust's. Empty for prose
+/// and unknown kinds, where the word is searched as it is.
+pub fn lookup_prefix(path: Option<&Path>) -> &'static str {
+    let ext = path
+        .and_then(|p| p.extension())
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "rs" => "rust",
+        "py" => "python",
+        "js" | "mjs" | "cjs" => "javascript",
+        "ts" => "typescript",
+        "gd" => "godot gdscript",
+        "c" => "c language",
+        "cpp" | "cc" | "hpp" | "h" => "c++",
+        "sh" | "bash" => "bash",
+        "html" | "htm" => "html",
+        "css" => "css",
+        "toml" => "toml",
+        "go" => "golang",
+        "java" => "java",
+        "lua" => "lua",
+        _ => "",
+    }
+}
+
 /// Rewrite relative image links `![alt](images/cat.png)` into absolute
 /// `file://` URIs so the preview finds pictures next to the document rather
 /// than next to the executable.
@@ -914,6 +968,26 @@ mod op_tests {
         assert_eq!(p.doc.text(), "bye");
         assert_eq!(p.caret.cursor, 3);
         assert!(p.doc.can_undo(), "replace is one undo step");
+    }
+
+    #[test]
+    fn lookup_text_is_the_selection_or_the_word_at_the_cursor() {
+        let (mut p, ctx) = pane("let total_count = items.len();\n\n");
+        // In the middle of a word, and just after one.
+        p.set_selection(&ctx, 6, 6);
+        assert_eq!(p.lookup_text().as_deref(), Some("total_count"));
+        p.set_selection(&ctx, 15, 15);
+        assert_eq!(p.lookup_text().as_deref(), Some("total_count"));
+        // A short selection wins, so `items.len` can be looked up whole.
+        p.set_selection(&ctx, 18, 27);
+        assert_eq!(p.lookup_text().as_deref(), Some("items.len"));
+        // On blank space there is nothing to look up.
+        let end = p.doc.char_len();
+        p.set_selection(&ctx, end, end);
+        assert_eq!(p.lookup_text(), None);
+        assert_eq!(lookup_prefix(Some(Path::new("a/b.rs"))), "rust");
+        assert_eq!(lookup_prefix(Some(Path::new("notes.md"))), "");
+        assert_eq!(lookup_prefix(None), "");
     }
 
     #[test]

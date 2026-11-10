@@ -9,7 +9,21 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### A Run button for the project (F5) - commit: pending
+### Look up the word at the cursor (F1) - commit: pending
+- Third of the Godot ideas (its "Online Docs" and "Search Help").
+  Kognit already had a Web pane that reads pages as text; F1 now sends
+  it the word at the cursor, or a short selection, as a web search with
+  the file's language in front ("rust retain", "godot gdscript tween").
+  Also in the Edit menu and the palette.
+- A web search, not docs.rs or the standard library's own search: those
+  need JavaScript, which the pane does not run, and a search works for
+  every language.
+- Tested: unit test for the word and selection picking; live in the
+  test copy, F1 on a word showed its search results in the Web pane.
+- Files: `editor.rs`, `web_pane.rs`, `app.rs`, `palette.rs`,
+  `README.md`, `docs/HOWTO.md`, `TASKLIST.md`.
+
+### A Run button for the project (F5) - commit: eac6029
 - Second of the Godot ideas: Godot's ▶ at the top right. One of the
   project's tools can be pinned as its Run button (Tools ▸ Run button):
   a ▶ beside the menus and **F5** start it; while it runs the button is

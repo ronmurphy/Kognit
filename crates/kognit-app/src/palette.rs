@@ -33,6 +33,7 @@ pub enum CommandId {
     GoToLine,
     GoBack,
     GoForward,
+    LookUp,
     SelectAll,
     ToggleTerminal,
     ToggleFiles,
@@ -79,6 +80,11 @@ pub const COMMANDS: &[(CommandId, &str, &str)] = &[
     (CommandId::GoToLine, "Go to Line", "Ctrl+G"),
     (CommandId::GoBack, "Go Back", "Alt+Left"),
     (CommandId::GoForward, "Go Forward", "Alt+Right"),
+    (
+        CommandId::LookUp,
+        "Look Up the Word at the Cursor (Web pane)",
+        "F1",
+    ),
     (CommandId::SelectAll, "Select All", "Ctrl+A"),
     (
         CommandId::ToggleTerminal,

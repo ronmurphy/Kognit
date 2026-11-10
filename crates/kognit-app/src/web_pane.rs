@@ -107,6 +107,13 @@ impl WebPane {
         });
     }
 
+    /// Search the web for `terms` and show the results here (the editor's
+    /// Look up, F1).
+    pub fn look_up(&mut self, ctx: &egui::Context, rt: &tokio::runtime::Runtime, terms: &str) {
+        self.engine = Engine::Web;
+        self.go(ctx, rt, web::search_url(terms, Engine::Web), true);
+    }
+
     fn receive(&mut self) {
         while let Ok((generation, result)) = self.rx.try_recv() {
             if generation != self.generation {

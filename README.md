@@ -289,6 +289,14 @@ browser; so do a mouse's side buttons, the two arrows at the left of the
 editor's header line, and Edit ▸ Back / Forward. Only jumps are
 remembered (up to fifty), not ordinary typing and scrolling.
 
+### Look up (F1)
+
+With the cursor on a word (or a short selection), **F1** searches the
+web for it and shows the results in the Web pane, where pages read as
+plain text. The file's language goes in front of the word (`retain` in
+a `.rs` file is searched as "rust retain"), so the answer is about that
+language. Also Edit ▸ Look Up in the Web Pane and the palette.
+
 ### The window
 
 Kognit draws its own title bar: the menus on the left, the folder and file
