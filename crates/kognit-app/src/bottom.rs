@@ -40,7 +40,51 @@ pub struct BottomPanel {
     pub problems: Vec<Diagnostic>,
     /// Which command produced them, for the header line.
     pub problems_source: String,
+    /// The kinds of problem left out of the list for now (the header's
+    /// toggles). "Hidden" rather than "shown" so the default, all false,
+    /// shows everything.
+    hidden: HiddenLevels,
     logs: LogsView,
+}
+
+/// Which kinds of problem the Problems tab is not showing.
+#[derive(Default, Clone, Copy)]
+struct HiddenLevels {
+    errors: bool,
+    warnings: bool,
+    /// Everything else a checker reports: notes, help, hints.
+    others: bool,
+}
+
+/// The three kinds the Problems tab tells apart.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Level {
+    Error,
+    Warning,
+    Other,
+}
+
+impl Level {
+    fn of(d: &Diagnostic) -> Level {
+        match d.level.as_str() {
+            "error" => Level::Error,
+            "warning" => Level::Warning,
+            _ => Level::Other,
+        }
+    }
+}
+
+/// How many problems there are of each kind: errors, warnings, others.
+fn level_counts(problems: &[Diagnostic]) -> (usize, usize, usize) {
+    let (mut errors, mut warnings, mut others) = (0, 0, 0);
+    for d in problems {
+        match Level::of(d) {
+            Level::Error => errors += 1,
+            Level::Warning => warnings += 1,
+            Level::Other => others += 1,
+        }
+    }
+    (errors, warnings, others)
 }
 
 /// How much of a log the view keeps on screen.
@@ -71,11 +115,51 @@ impl BottomPanel {
             if self.problems.is_empty() {
                 ui.label(egui::RichText::new("No problems reported.").color(p.muted));
             } else {
-                ui.label(
-                    egui::RichText::new(format!("From: {}", self.problems_source))
-                        .small()
-                        .color(p.muted),
-                );
+                // One toggle per kind, with its count: click to hide or
+                // show that kind. A kind with none is not offered.
+                let (errors, warnings, others) = level_counts(&self.problems);
+                let hidden = &mut self.hidden;
+                for (count, word, colour, off) in [
+                    (errors, "error", p.err, &mut hidden.errors),
+                    (warnings, "warning", p.warn, &mut hidden.warnings),
+                    (others, "note", p.muted, &mut hidden.others),
+                ] {
+                    if count == 0 {
+                        continue;
+                    }
+                    // "1 error", "2 errors".
+                    let plural = if count == 1 { "" } else { "s" };
+                    let mut text = egui::RichText::new(format!("{count} {word}{plural}")).small();
+                    // In its colour while shown; grey and struck through
+                    // while hidden.
+                    text = if *off {
+                        text.color(p.muted).strikethrough()
+                    } else {
+                        text.color(colour)
+                    };
+                    if ui
+                        .small_button(text)
+                        .on_hover_text(if *off {
+                            "Hidden. Click to show them."
+                        } else {
+                            "Shown. Click to hide them."
+                        })
+                        .clicked()
+                    {
+                        *off = !*off;
+                    }
+                }
+                // Cut short if long, so the Run check button keeps its
+                // place at the right; the whole command is on hover.
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!("From: {}", self.problems_source))
+                            .small()
+                            .color(p.muted),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(&self.problems_source);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(cmd) = checker {
@@ -115,7 +199,17 @@ impl BottomPanel {
             .id_salt("problems")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                let hidden = self.hidden;
                 for d in &self.problems {
+                    // Left out by the header's toggles?
+                    let off = match Level::of(d) {
+                        Level::Error => hidden.errors,
+                        Level::Warning => hidden.warnings,
+                        Level::Other => hidden.others,
+                    };
+                    if off {
+                        continue;
+                    }
                     let colour = match d.level.as_str() {
                         "error" => p.err,
                         "warning" => p.warn,
@@ -259,5 +353,26 @@ impl BottomPanel {
                     );
                 }
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn problems_are_counted_by_kind() {
+        let d = |level: &str| Diagnostic {
+            file: "a.rs".into(),
+            line: 1,
+            col: 1,
+            level: level.into(),
+            message: "m".into(),
+        };
+        let problems = [d("error"), d("warning"), d("warning"), d("note"), d("help")];
+        assert_eq!(level_counts(&problems), (1, 2, 2));
+        assert_eq!(Level::of(&d("error")), Level::Error);
+        assert_eq!(Level::of(&d("anything else")), Level::Other);
+        assert_eq!(level_counts(&[]), (0, 0, 0));
     }
 }

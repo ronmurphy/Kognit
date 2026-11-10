@@ -9,7 +9,18 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### The open file's problem count in the editor header - commit: pending
+### Toggles by kind in the Problems tab - commit: pending
+- Fifth of the Godot ideas (the error, warning and info buttons under
+  its Output). The Problems tab's header has a button per kind with its
+  count ("1 error", "2 warnings", "3 notes"): click one to hide that
+  kind, click again to show it. Hidden kinds are greyed and struck
+  through. The "From:" line is cut short when long, so Run check stays
+  in view (the whole command is on hover).
+- Tested: unit test for the counts; live in the test copy, hiding the
+  warnings left only the error.
+- Files: `bottom.rs`, `TASKLIST.md`.
+
+### The open file's problem count in the editor header - commit: 78998ba
 - Fourth of the Godot ideas (its "⚠ 8" under the code). The header line
   of the editor shows what the last check found in the open file, "2
   errors, 1 warning", red when there are errors, and nothing for a clean
