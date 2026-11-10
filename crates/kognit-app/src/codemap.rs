@@ -36,10 +36,71 @@ const MAX_TOTAL_BYTES: u64 = 40 * 1024 * 1024;
 /// Files that are not code but name code: a Godot scene connects a signal
 /// to a function by its name, a web page calls a script's function. They
 /// are read for mentions only.
-const MENTION_ONLY: [&str; 14] = [
+const MENTION_ONLY: [&str; 15] = [
     "tscn", "tres", "godot", "html", "htm", "xaml", "cshtml", "razor", "vbhtml", "aspx", "jsp",
     "erb", "vue", "svelte",
+    // Android's manifest and layouts name classes and click handlers.
+    "xml",
 ];
+
+/// Annotations, attributes and decorators that say something about the
+/// code itself and do not mean a framework calls it. Code under any other
+/// one is taken to be reached by whatever reads the annotation (a test
+/// runner, a web framework, a base class) and is not called unused.
+const PLAIN_ANNOTATIONS: &[&str] = &[
+    "Composable",
+    "JvmStatic",
+    "JvmOverloads",
+    "JvmName",
+    "JvmField",
+    "Suppress",
+    "SuppressWarnings",
+    "SuppressLint",
+    "Deprecated",
+    "Obsolete",
+    "Throws",
+    "Nullable",
+    "NonNull",
+    "NotNull",
+    "OptIn",
+    "RequiresApi",
+    "TargetApi",
+    "VisibleForTesting",
+    "Synchronized",
+    "SafeVarargs",
+    "FunctionalInterface",
+    "MethodImpl",
+    "DebuggerStepThrough",
+    "Serializable",
+    "staticmethod",
+    "classmethod",
+    "property",
+    "abstractmethod",
+    "cache",
+    "lru_cache",
+    "wraps",
+    "dataclass",
+    "discardableResult",
+    "inlinable",
+    "MainActor",
+];
+
+/// Whether `line` starts with an annotation (`@Name`, `[Name(…)]`) that
+/// means something may call the code under it: any but the plain ones.
+fn calls_by_annotation(line: &str) -> bool {
+    let line = line.trim_start();
+    let Some(rest) = line.strip_prefix('@').or_else(|| line.strip_prefix('[')) else {
+        return false;
+    };
+    // The annotation's name: up to `(`, `]`, a space; its last part
+    // (`functools.wraps` is `wraps`).
+    let name = rest
+        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+        .next()
+        .unwrap_or("");
+    let name = name.rsplit('.').next().unwrap_or(name);
+    !name.is_empty() && !PLAIN_ANNOTATIONS.contains(&name)
+}
 
 /// One definition: a function, a type, a class.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -865,10 +926,7 @@ fn definitions(index: usize, file: &FileEntry, defs: &mut Vec<Def>) {
         // An annotation above, or in front on the same line: a framework
         // or a base class finds this by it. (Rust's `#[…]` attributes are
         // not that, tests aside.)
-        let annotated = above
-            .iter()
-            .any(|l| l.starts_with('@') || l.starts_with('['))
-            || source.trim_start().starts_with(['@', '[']);
+        let annotated = above.iter().any(|l| calls_by_annotation(l)) || calls_by_annotation(source);
         let in_trait_impl = nest.last().is_some_and(|(_, _, of_trait)| *of_trait);
         let owner = nest.last().map(|(_, name, _)| name.clone());
         let reached_by = if matches!(keyword, "mod" | "namespace") {
@@ -1384,6 +1442,25 @@ namespace Shop
             .map(|d| d.name.as_str())
             .collect();
         assert_eq!(suspects, ["Spare", "Till", "Ring", "Form1", "Unused"]);
+        // An annotation only shields code a framework would call by it.
+        assert!(calls_by_annotation("@Test"));
+        assert!(calls_by_annotation("[HttpGet(\"/x\")]"));
+        assert!(calls_by_annotation("@app.route(\"/\")"));
+        assert!(!calls_by_annotation("@Composable"));
+        assert!(!calls_by_annotation("@functools.lru_cache(maxsize=8)"));
+        assert!(!calls_by_annotation("#[derive(Debug)]"));
+        // A Kotlin composable nothing calls is a suspect; a class named in
+        // the Android manifest is not.
+        let kt = "@Composable\nfun Shown() {\n}\n@Composable\nfun Orphan() {\n}\nclass Screener\nfun use() {\n    Shown()\n}\n";
+        let manifest =
+            "<service android:name=\".Screener\" />\n<activity android:onClick=\"use\" />\n";
+        let map = CodeMap::of(&[("App.kt", kt), ("AndroidManifest.xml", manifest)]);
+        let suspects: Vec<&str> = map
+            .possibly_unused()
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(suspects, ["Orphan"]);
     }
 
     #[test]

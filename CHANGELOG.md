@@ -9,7 +9,25 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### `code_map`: more languages, callers by function, what a function calls - commit: pending
+### `code_map` on a real Kotlin project - commit: pending
+- Brad's Whitebook (an Android app, 12 Kotlin files) was the first real
+  project in one of the newly added languages, and showed four things:
+  `enum class Rule` was not found (Kotlin's `enum`, `sealed`, `inline`
+  and friends now stand aside, and `fun <T> name(` is read); a service
+  named only in `AndroidManifest.xml` looked unused (`.xml` now counts
+  as mentions, for manifests and layouts); and every `@Composable`
+  function was shielded from the unused list as "annotated". Annotations
+  that only describe the code (`@Composable`, `@JvmStatic`,
+  `@staticmethod`, `[Obsolete]`…) no longer shield it; the ones a
+  framework acts on (`@Test`, `[HttpGet]`, `@app.route`) still do.
+- After the fixes: 70 definitions, no suspects, and `refresh` comes back
+  with its 14 calls by function and the four functions it calls.
+- A slip on the way: the folder name was mistyped and the map ran over
+  the whole Documents folder (2,043 code files, two seconds), stopping
+  at its 40 MB limit and saying so.
+- Files: `outline.rs`, `codemap.rs`.
+
+### `code_map`: more languages, callers by function, what a function calls - commit: e2d1954
 - Brad, before the user's side is built: does the agent's tool need
   anything first? And it has to cope with many languages (C#, Visual
   Basic, Java, JavaScript, TypeScript...), not be right for all of them

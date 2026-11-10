@@ -242,7 +242,29 @@ fn definition(kind: Kind, line: &str, indented: bool) -> Option<String> {
         Kind::Csharp | Kind::Java | Kind::Cpp => c_family(line),
         Kind::Kotlin => {
             let (rest, _) = strip_words(line, C_MODIFIERS);
-            keyword_and_name(rest, &["fun", "class", "interface", "object"])
+            // Kotlin's own: `enum class`, `sealed class`, `inline fun`…
+            let (rest, _) = strip_words(
+                rest,
+                &[
+                    "enum",
+                    "sealed",
+                    "annotation",
+                    "inner",
+                    "value",
+                    "operator",
+                    "infix",
+                    "tailrec",
+                    "external",
+                    "actual",
+                    "expect",
+                ],
+            );
+            // `fun <T> name(…)`: the type parameters come before the name.
+            let rest = match rest.strip_prefix("fun <").and_then(|r| r.split_once('>')) {
+                Some((_, after)) => format!("fun {}", after.trim_start()),
+                None => rest.to_owned(),
+            };
+            keyword_and_name(&rest, &["fun", "class", "interface", "object"])
         }
         Kind::Swift => {
             let (rest, _) = strip_words(line, C_MODIFIERS);
@@ -806,11 +828,13 @@ namespace Shop
         assert_eq!(
             rows(
                 "a.kt",
-                "class Cart {\n    private fun total(): Int {\n    }\n}\n"
+                "class Cart {\n    private fun total(): Int {\n    }\n}\nenum class Rule { ALLOW, BLOCK }\ninline fun <T> pick(x: T): T = x\nprivate companion object {\n"
             ),
             [
                 (1, 0, "class Cart".to_owned()),
-                (2, 1, "fun total".to_owned())
+                (2, 1, "fun total".to_owned()),
+                (5, 0, "class Rule".to_owned()),
+                (6, 0, "fun pick".to_owned()),
             ]
         );
         assert_eq!(
