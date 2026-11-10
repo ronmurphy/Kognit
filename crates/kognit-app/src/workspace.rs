@@ -51,6 +51,7 @@ pub fn load_memory(root: &Path) -> Option<String> {
 /// filter = "pytest -q -k {filter}"            # to run only some
 /// timeout_secs = 1200                         # for a long suite
 /// watch = ["^PROBLEM: "]                      # lines always reported
+/// show = ["^files untouched"]                 # lines in every summary
 ///
 /// [env]                                       # for commands Kognit runs
 /// XDG_DATA_HOME = "${workspace}/.kognit/test-data/${run}"
@@ -101,6 +102,11 @@ pub struct TestConfig {
     /// wrong that is not a failing test (`"^PROBLEM: "`).
     #[serde(default)]
     pub watch: Vec<String>,
+    /// Lines of the output that belong in every run's summary, good or
+    /// bad, as regular expressions: what someone reads to trust a green
+    /// run (`"^player files untouched"`). Not problems.
+    #[serde(default)]
+    pub show: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
@@ -137,6 +143,9 @@ pub fn load_project_config(root: &Path) -> ProjectConfig {
                 }
                 if !layer.test.watch.is_empty() {
                     cfg.test.watch = layer.test.watch;
+                }
+                if !layer.test.show.is_empty() {
+                    cfg.test.show = layer.test.show;
                 }
                 // Key by key: the personal file changes or adds single
                 // variables without repeating the team's.

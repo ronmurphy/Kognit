@@ -449,6 +449,7 @@ command = "godot --headless -s tests/run_tests.gd"
 filter = "godot --headless -s tools/run_one_test.gd -- {filter}"   # optional
 timeout_secs = 1200                                                # optional
 watch = ["^PROBLEM: "]                                             # optional
+show = ["^player files untouched"]                                 # optional
 ```
 
 `command` backs the pane's **Run tests** button and the assistant's
@@ -457,7 +458,9 @@ one test or group is run again; `timeout_secs` gives a long suite more
 than the ten minutes a run gets otherwise (an hour at most); `watch`
 lists lines of the output that must always be reported, as regular
 expressions, for what a project's own runner prints when something is
-wrong that is not a failing test. Without
+wrong that is not a failing test; `show` lists lines that belong in
+every run's summary, good or bad (what you read to trust a green run),
+and are not problems. Without
 `[test]`, Kognit uses the usual
 command for what the folder holds: Cargo, Go, a `package.json` test
 script, pytest. The failing tests land in Problems, each at the line its

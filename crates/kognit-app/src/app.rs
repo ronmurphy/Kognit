@@ -2651,7 +2651,7 @@ impl KognitApp {
         let limit = plan
             .as_ref()
             .map_or(crate::testrun::DEFAULT_TIMEOUT, |plan| plan.timeout_secs);
-        let watch = plan.map(|plan| plan.watch).unwrap_or_default();
+        let (watch, show) = plan.map(|plan| (plan.watch, plan.show)).unwrap_or_default();
         self.rt.spawn(async move {
             // With the project's `[env]` (kognit.toml), like the tools.
             let env = crate::workspace::project_env(&root);
@@ -2674,7 +2674,7 @@ impl KognitApp {
                         }
                         crate::bottom::Run::Tests => {
                             let (rows, went) =
-                                crate::testrun::for_problems(&root, &r.output, &watch);
+                                crate::testrun::for_problems(&root, &r.output, &watch, &show);
                             // "cargo test (229 passed, 0 failed)", or how
                             // it ended if the output counted nothing.
                             let went = if went.is_empty() { r.status() } else { went };

@@ -177,7 +177,9 @@ disk first so the command sees them, and they stay reviewable):
   or this call's `timeout_secs` (an hour at most). A project whose
   runner reports trouble in its own words lists those lines under
   `[test] watch` (regular expressions, e.g. `watch = ["^PROBLEM: "]`);
-  every matching line is then in the summary and the Problems tab. `log_name` keeps the whole output (passing tests'
+  every matching line is then in the summary and the Problems tab.
+  `[test] show` is the same for lines that belong in every summary and
+  are not problems (`show = ["^player files untouched"]`). `log_name` keeps the whole output (passing tests'
   prints too) for `read_log`. If a project has tests and this tool says
   it knows no command, offer to add `[test]` to its `kognit.toml`.
 

@@ -9,7 +9,20 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### Find in files - commit: pending
+### `run_tests`: `[test] show`, from OFR's first real run - commit: pending
+- OFR's agent ran `kognit --run-tests` on a real green gate: about six
+  minutes, exit code 0, the three tallies and the logs folder in the
+  report, no progress-line leftovers.
+- One line it reads before every push was missing: "player files
+  untouched: yes". `watch` would catch it, but watched lines are
+  problems and go to the Problems tab. So there is now `show` beside
+  it: regular expressions for lines that belong in every run's summary,
+  good or bad.
+- Still not seen for real: a failing run, a dead shard, the filter.
+- Files: `testrun.rs`, `workspace.rs`, `doc_tools.rs`, `app.rs`,
+  `main.rs`, docs.
+
+### Find in files - commit: e6f48c9
 - A **Search** tab in the bottom panel, and **Ctrl+Shift+F** (Edit ▸
   Find in Files, the palette) to call it up with the keyboard in its
   box, looking for the editor's selection if there is one. Before this

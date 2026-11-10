@@ -31,6 +31,9 @@ pub struct TestPlan {
     /// The project's `[test] watch`: regular expressions for lines of the
     /// output that are always reported.
     pub watch: Vec<String>,
+    /// The project's `[test] show`: regular expressions for lines that
+    /// belong in the summary of every run, good or bad.
+    pub show: Vec<String>,
 }
 
 /// How long a test run gets when nobody says, and the most it can be
@@ -53,7 +56,7 @@ pub fn plan(root: &Path) -> Option<TestPlan> {
         .timeout_secs
         .unwrap_or(DEFAULT_TIMEOUT)
         .clamp(1, MAX_TIMEOUT);
-    let watch = own.watch;
+    let (watch, show) = (own.watch, own.show);
     if let Some(command) = own.command.filter(|c| !c.trim().is_empty()) {
         return Some(TestPlan {
             source: "kognit.toml",
@@ -64,6 +67,7 @@ pub fn plan(root: &Path) -> Option<TestPlan> {
             cargo: false,
             timeout_secs,
             watch: watch.clone(),
+            show: show.clone(),
         });
     }
     let has = |name: &str| root.join(name).exists();
@@ -75,6 +79,7 @@ pub fn plan(root: &Path) -> Option<TestPlan> {
             cargo: true,
             timeout_secs,
             watch: watch.clone(),
+            show: show.clone(),
         });
     }
     if has("go.mod") {
@@ -85,6 +90,7 @@ pub fn plan(root: &Path) -> Option<TestPlan> {
             cargo: false,
             timeout_secs,
             watch: watch.clone(),
+            show: show.clone(),
         });
     }
     if has_test_script(root) {
@@ -104,6 +110,7 @@ pub fn plan(root: &Path) -> Option<TestPlan> {
             cargo: false,
             timeout_secs,
             watch: watch.clone(),
+            show: show.clone(),
         });
     }
     if uses_pytest(root) {
@@ -114,6 +121,7 @@ pub fn plan(root: &Path) -> Option<TestPlan> {
             cargo: false,
             timeout_secs,
             watch: watch.clone(),
+            show: show.clone(),
         });
     }
     None
@@ -221,25 +229,21 @@ impl Outcome {
     /// expression that cannot be read is passed over, with a line in
     /// Kognit's log.
     pub fn watching(mut self, watch: &[String], output: &str) -> Outcome {
-        let watched: Vec<regex::Regex> = watch
-            .iter()
-            .filter_map(|pattern| match regex::Regex::new(pattern) {
-                Ok(watched) => Some(watched),
-                Err(e) => {
-                    tracing::warn!("kognit.toml [test] watch `{pattern}`: {e}");
-                    None
-                }
-            })
-            .collect();
-        if watched.is_empty() {
-            return self;
+        self.notes = lines_matching(watch, output, "watch");
+        self
+    }
+
+    /// The same, with the lines of `output` that match any of the
+    /// project's `show` expressions added to the summary. These are the
+    /// lines someone reads on a good run as much as on a bad one ("player
+    /// files untouched: yes"): part of how the run went, not a problem.
+    pub fn showing(mut self, show: &[String], output: &str) -> Outcome {
+        for line in lines_matching(show, output, "show") {
+            // The summary may have it already, as a line that counts.
+            if !self.summary.contains(&line) {
+                self.summary.push(line);
+            }
         }
-        let text = as_shown(output);
-        self.notes = text
-            .lines()
-            .filter(|line| watched.iter().any(|w| w.is_match(line)))
-            .map(|line| line.trim().to_owned())
-            .collect();
         self
     }
 
@@ -255,6 +259,31 @@ impl Outcome {
         }
         self
     }
+}
+
+/// The lines of `output` (as a terminal would show it) that match any of
+/// `patterns`, a project's regular expressions from the `[test]` key
+/// `key`. One that cannot be read is passed over, with a line in Kognit's
+/// log.
+fn lines_matching(patterns: &[String], output: &str, key: &str) -> Vec<String> {
+    let wanted: Vec<regex::Regex> = patterns
+        .iter()
+        .filter_map(|pattern| match regex::Regex::new(pattern) {
+            Ok(wanted) => Some(wanted),
+            Err(e) => {
+                tracing::warn!("kognit.toml [test] {key} `{pattern}`: {e}");
+                None
+            }
+        })
+        .collect();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    as_shown(output)
+        .lines()
+        .filter(|line| wanted.iter().any(|w| w.is_match(line)))
+        .map(|line| line.trim().to_owned())
+        .collect()
 }
 
 /// Build a regular expression that is known to be valid.
@@ -541,7 +570,12 @@ pub fn cargo_problems(report: &crate::shell::TestReport) -> Vec<Diagnostic> {
 /// What a finished test run means for the Problems tab, whichever runner
 /// printed `output`: the rows, and a few words on how it went ("229
 /// passed, 0 failed"; empty if the output did not say).
-pub fn for_problems(root: &Path, output: &str, watch: &[String]) -> (Vec<Diagnostic>, String) {
+pub fn for_problems(
+    root: &Path,
+    output: &str,
+    watch: &[String],
+    show: &[String],
+) -> (Vec<Diagnostic>, String) {
     let cargo = crate::shell::parse_cargo_test(output);
     if !cargo.is_empty() {
         let went = format!(
@@ -550,7 +584,10 @@ pub fn for_problems(root: &Path, output: &str, watch: &[String]) -> (Vec<Diagnos
         );
         return (cargo_problems(&cargo), went);
     }
-    let outcome = read_output(output).watching(watch, output).under(root);
+    let outcome = read_output(output)
+        .watching(watch, output)
+        .showing(show, output)
+        .under(root);
     let mut rows = problems(&outcome);
     // Whatever else reads as an error: the tests did not build, say.
     rows.extend(crate::shell::parse_diagnostics(output));
@@ -739,6 +776,7 @@ mod tests {
             cargo: false,
             timeout_secs: DEFAULT_TIMEOUT,
             watch: Vec::new(),
+            show: Vec::new(),
         };
         assert_eq!(command_for(&own, None, None).unwrap(), "pytest -q");
         assert_eq!(
@@ -963,10 +1001,10 @@ ok  \texample.com/other\t0.001s
             "test a knocked blade stays near: expected 2, got 5"
         );
         // And for the pane's own Run tests button: the rows and how it went.
-        let (rows, went) = for_problems(Path::new("/work"), own, &[]);
+        let (rows, went) = for_problems(Path::new("/work"), own, &[], &[]);
         assert_eq!((rows.len(), went.as_str()), (1, "41 passed, 1 failed"));
         let cargo = "test a::b ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
-        let (rows, went) = for_problems(Path::new("/work"), cargo, &[]);
+        let (rows, went) = for_problems(Path::new("/work"), cargo, &[], &[]);
         assert_eq!(
             (rows.len(), went.as_str()),
             (0, "1 passed, 0 failed, 0 ignored")
@@ -1051,6 +1089,27 @@ view: NO TALLY\n\
         let rows = problems(&outcome);
         assert_eq!(rows.len(), 6);
         assert_eq!(rows[0].message, "PROBLEM: shard 5 died");
+
+        // A green run, as OFR's really printed it: the line the project
+        // reads before pushing is in the summary because the project asks
+        // for it (`show`), and nothing is a problem.
+        let green = "\
+495 tests in 6 shards + the bosses beside them; logs in scratch/suite/1\n\
+slowest: _test_long 41s\n\
+wall 290s on 6 shards (serial sum 880s)\n\
+player files untouched: yes\n\
+bosses: 433 passed, 0 failed, 0 SCRIPT ERROR (beside the shards)\n\
+view: 1810 passed, 0 failed, 0 SCRIPT ERROR (71s, after the shards)\n\
+  6324 passed, 0 failed, 0 SCRIPT ERROR  (a full serial run would read 6332)\n";
+        let show = ["^player files untouched".to_owned()];
+        let outcome = read_output(green)
+            .watching(&watch, green)
+            .showing(&show, green);
+        assert!(outcome.notes.is_empty() && outcome.failures.is_empty());
+        let text = report("suite", "exit code 0", true, &outcome, green, filter);
+        assert!(text.ends_with("player files untouched: yes"), "{text}");
+        assert!(text.contains("\n6324 passed, 0 failed"), "{text}");
+        assert!(problems(&outcome).is_empty());
     }
 
     #[test]

@@ -1616,6 +1616,7 @@ impl WorkspaceTools {
         if !plan.cargo && report.is_empty() {
             let outcome = crate::testrun::read_output(&result.output)
                 .watching(&plan.watch, &result.output)
+                .showing(&plan.show, &result.output)
                 .under(&root);
             // Failing tests go to the Problems tab at the place each points
             // at, with whatever else in the output reads as an error (the

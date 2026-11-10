@@ -261,6 +261,7 @@ fn run_tests_once(root: &std::path::Path, filter: Option<&str>) -> i32 {
     if cargo.is_empty() {
         let outcome = testrun::read_output(&result.output)
             .watching(&plan.watch, &result.output)
+            .showing(&plan.show, &result.output)
             .under(root);
         let filter = plan.filter.as_deref();
         println!(

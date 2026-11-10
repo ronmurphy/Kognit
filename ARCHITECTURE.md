@@ -362,7 +362,8 @@ end of the log, and the agent is no worse off than with `run_command`.
 The Problems pane's Run tests button and `kognit --run-tests` use the
 same two functions. What a general reader cannot know, the project says:
 `[test] watch` is a list of regular expressions for lines that are
-always reported (a suite's own "PROBLEM:" lines), `timeout_secs` its
+always reported (a suite's own "PROBLEM:" lines), `show` one for lines
+that go in every summary without being problems, `timeout_secs` its
 time limit. Before reading, the output is made what a terminal would
 show: colour codes out, and of a line written over in place (a progress
 line, with carriage returns) only the last writing.
