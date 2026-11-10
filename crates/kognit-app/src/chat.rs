@@ -1576,21 +1576,25 @@ impl ChatPanel {
         self.entries.push(Entry::Info(text.into()));
     }
 
-    /// Tell the model, on its next turn, how its proposed changes were received.
-    /// The model's tool results said "applied", so without this it would
-    /// believe rejected edits are in the document.
-    pub fn note_review_outcome(&mut self, accepted: usize, rejected: usize) {
-        if rejected == 0 {
+    /// Tell the model, on its next turn, how its changes to one file were
+    /// received. Its tool results said "applied", so without this it would
+    /// believe reverted edits are in the file. `rejected` names each change
+    /// the user turned down (`Hunk::summary`), so the agent need not run a
+    /// diff to learn which. Nothing is said when all were kept.
+    pub fn note_review_outcome(&mut self, file: &str, accepted: usize, rejected: &[String]) {
+        if rejected.is_empty() {
             return;
         }
-        self.pending_note = Some(format!(
-            "[Editor note: of your {} proposed change(s), the user accepted {} and \
-             rejected {}. The document may differ from what you expect; call \
-             read_document before editing again.]",
-            accepted + rejected,
-            accepted,
-            rejected
-        ));
+        let note = review_note(file, accepted, rejected, self.backend);
+        // A review of several files ends once per file, and a recap may be
+        // waiting too: add to the note rather than replace it.
+        match &mut self.pending_note {
+            Some(earlier) => {
+                earlier.push_str("\n\n");
+                earlier.push_str(&note);
+            }
+            None => self.pending_note = Some(note),
+        }
     }
 
     pub fn is_busy(&self) -> bool {
@@ -3901,10 +3905,62 @@ fn session_row(ui: &mut egui::Ui, selected: bool, title: &str, details: &str) ->
     ui.selectable_label(selected, job)
 }
 
+/// The text of `note_review_outcome`. An ACP agent has its own file tools,
+/// so it is told to re-read the file; `read_document` is the built-in
+/// assistant's tool.
+fn review_note(file: &str, accepted: usize, rejected: &[String], backend: Backend) -> String {
+    let mut note = format!(
+        "[Editor note: in `{file}` the user kept {accepted} of your {} change(s) and \
+         rejected {}. Rejected (line numbers are of your version):\n",
+        accepted + rejected.len(),
+        rejected.len()
+    );
+    for r in rejected {
+        note.push_str(&format!("- {r}\n"));
+    }
+    note.push_str(match backend {
+        Backend::Acp => {
+            "Those lines are back as they were before your edit, so the file differs \
+             from what you wrote: re-read it before editing it again.]"
+        }
+        Backend::Api => {
+            "Those lines are back as they were before your edit, so the document \
+             differs from what you expect: call read_document before editing again.]"
+        }
+    });
+    note
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use kognit_ai::{ContentBlock, StopReason};
+
+    #[test]
+    fn the_review_note_names_what_was_rejected_and_adds_up_over_files() {
+        let mut panel = ChatPanel::new();
+        panel.set_backend(Backend::Acp, "claude-agent-acp");
+        // All kept: nothing to tell.
+        panel.note_review_outcome("a.rs", 2, &[]);
+        assert_eq!(panel.pending_note, None);
+        panel.note_review_outcome("src/a.rs", 1, &["line 4, starting \"+ x\"".into()]);
+        panel.note_review_outcome("b.md", 0, &["lines 2-3, starting \"+ y\"".into()]);
+        let note = panel.pending_note.clone().unwrap();
+        // Both files are there, each with its rejected change.
+        assert!(
+            note.contains("in `src/a.rs` the user kept 1 of your 2"),
+            "{note}"
+        );
+        assert!(note.contains("- line 4, starting \"+ x\""), "{note}");
+        assert!(
+            note.contains("in `b.md`") && note.contains("- lines 2-3"),
+            "{note}"
+        );
+        // An ACP agent has no read_document: it is told to re-read.
+        assert!(note.contains("re-read it") && !note.contains("read_document"));
+        let api = review_note("a.rs", 0, &["line 1".into()], Backend::Api);
+        assert!(api.contains("read_document"), "{api}");
+    }
 
     #[test]
     fn guide_sections_reach_the_right_backend() {

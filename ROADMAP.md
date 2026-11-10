@@ -362,6 +362,47 @@ the same rules:
     generic `file:line` parsing.
   - A view of which rules and memory files the agent was given.
   - A little more line height in long chat replies with headings.
+- From the OFR agent's visit, 2026-11-09 night (the same long session
+  resumed in Kognit over ACP; it tried `screenshot`, `get_selection`,
+  `unsaved_files`, `recall`, `run_command` with a log, and the review
+  with auto-approve off). What it found of the wishes above, in use:
+  - The Tasks pane works as asked: every command the agent ran with its
+    own shell was listed with its time and exit code, and a
+    `run_command` ran only after the card. The `screenshot` showed the
+    agent its own folded tool calls, which was enough to check the chat.
+  - The tools answer in short plain sentences ("Nothing is selected. The
+    cursor is at line 1 of untitled."), which need no parsing. Keep that.
+  - The per-hunk review (Accept / Reject, "Finish: keep 2, revert 0")
+    read clearly to the user, and the file on disk matched his choice.
+  And what to fix, in its order:
+  - Done the next day: the note names each rejected change, says
+    "re-read the file" to an ACP agent, the read-only git tools are
+    served, and a test holds descriptions to tools the agent can call.
+    Still open below: `[env]` in `kognit.toml`, `git_push`, `git_fetch`.
+  - **The review note should say WHICH change was rejected** (Brad:
+    "good idea"). The agent is told "the user accepted 1 and rejected
+    1" and has to run `git diff` to learn which. Name each rejected
+    hunk by file and line range, or by its first line.
+  - That note tells the agent to "call read_document", the built-in
+    assistant's tool. An ACP agent has none: for it, say "re-read the
+    file".
+  - `run_command` runs in the bare workspace environment. A project
+    whose rules ask for one (OFR: a separate `XDG_DATA_HOME` for every
+    test) relies on the agent remembering it; an `[env]` table in
+    `kognit.toml`, applied to `run_command` and `run_tests`, would
+    make the safe way the default.
+  - **Git for the agent, whole** (Brad, the same night: Kognit is
+    "AGENT FIRST, have ALL the tools and wants and need an agent could
+    want first, the user second"). `git_commit` worked well: named paths
+    only, one card, a one-line answer with the hash. But its description
+    sends the agent to `git_status`, `git_diff` and `git_log`, which the
+    MCP server does not offer, and there is no `git_push`, so the agent
+    fell back to its own shell for all four. Offer the three read-only
+    ones with no card, and `git_push` (and `git_fetch`, with "is the
+    remote ahead?" in its answer) behind one.
+  - The agent-first test for any tool description: every tool it names
+    must be one this agent can call. Check the MCP descriptions against
+    the list the server really serves (a unit test could do it).
 - Changes pane: brief highlight of the target line after a jump.
 - Connect an assistant, next steps: run the registry's binary
   distributions too (download the platform archive, verify its sha256,

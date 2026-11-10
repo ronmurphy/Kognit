@@ -61,6 +61,51 @@ impl Hunk {
             .filter(|l| l.kind == LineKind::Removed)
             .count()
     }
+
+    /// One line saying where this change is and how it starts, for telling
+    /// its author which change was reverted: `lines 12-14, starting
+    /// "+ let x = 1;"`. The numbers are 1-based lines of `after` (the
+    /// author's version), without the context lines around the change.
+    pub fn summary(&self) -> String {
+        // Show an added line if there is one (the author wrote it), else
+        // the first removed line.
+        let shown = if self.added() > 0 {
+            LineKind::Added
+        } else {
+            LineKind::Removed
+        };
+        // Walk the hunk, counting lines of `after`: context and added
+        // lines are in it, removed lines are not.
+        let mut line = self.new_range.start + 1; // 1-based
+        let mut first: Option<usize> = None;
+        let mut last = line;
+        let mut start_text: Option<String> = None;
+        for l in &self.lines {
+            if l.kind != LineKind::Context {
+                first.get_or_insert(line);
+                last = line;
+            }
+            if l.kind == shown && start_text.is_none() {
+                let sign = if shown == LineKind::Added { '+' } else { '-' };
+                // Long lines are cut: this is a pointer, not the change.
+                let short: String = l.text.trim().chars().take(60).collect();
+                start_text = Some(format!("{sign} {short}"));
+            }
+            if l.kind != LineKind::Removed {
+                line += 1;
+            }
+        }
+        let first = first.unwrap_or(line);
+        let place = if self.added() == 0 {
+            // Only removals: nothing of it is in `after`.
+            format!("at line {first}")
+        } else if first == last {
+            format!("line {first}")
+        } else {
+            format!("lines {first}-{last}")
+        };
+        format!("{place}, starting \"{}\"", start_text.unwrap_or_default())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -190,6 +235,23 @@ mod tests {
     #[test]
     fn identical_texts_have_no_hunks() {
         assert!(DiffReview::new(BEFORE, BEFORE).is_empty());
+    }
+
+    #[test]
+    fn a_hunk_says_where_it_is_and_how_it_starts() {
+        // A replaced line, two added lines, and a removed line, far apart.
+        let before = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\nn\no\np\nq\nr\ns\nt\n";
+        let after = "a\nB\nc\nd\ne\nf\ng\nh\ni\nj\nnew 1\nnew 2\nk\nl\nm\nn\no\np\nq\nr\nt\n";
+        let r = DiffReview::new(before, after);
+        let said: Vec<String> = r.hunks.iter().map(Hunk::summary).collect();
+        assert_eq!(
+            said,
+            [
+                "line 2, starting \"+ B\"",
+                "lines 11-12, starting \"+ new 1\"",
+                "at line 21, starting \"- s\"",
+            ]
+        );
     }
 
     #[test]

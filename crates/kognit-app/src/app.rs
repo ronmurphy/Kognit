@@ -2957,6 +2957,14 @@ impl KognitApp {
             0
         };
         let rejected = review.hunks.len() - accepted;
+        // Which changes were turned down, for the note to the agent: all of
+        // them on a discard, else every one not accepted.
+        let rejected_hunks: Vec<String> = review
+            .hunks
+            .iter()
+            .filter(|h| !apply || h.decision != Decision::Accepted)
+            .map(|h| h.summary())
+            .collect();
 
         // What the document should contain after this decision.
         let target = if apply {
@@ -2981,7 +2989,18 @@ impl KognitApp {
         let title = self.editor.doc.title();
         self.chat
             .info(format!("{title}: applied {accepted}, rejected {rejected}."));
-        self.chat.note_review_outcome(accepted, rejected);
+        // The file as the agent knows it: its path in the workspace.
+        let file = match (&key, self.files.root()) {
+            (Some(path), Some(root)) => path
+                .strip_prefix(root)
+                .unwrap_or(path)
+                .display()
+                .to_string(),
+            (Some(path), None) => path.display().to_string(),
+            (None, _) => title.clone(),
+        };
+        self.chat
+            .note_review_outcome(&file, accepted, &rejected_hunks);
         self.changes.note_outcome(&key, accepted, rejected);
         self.status = format!("{title}: applied {accepted} change(s), rejected {rejected}");
         self.advance_review();

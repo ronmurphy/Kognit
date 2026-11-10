@@ -9,7 +9,30 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### Each folder has its own chat; File ▸ Open Recent and Close Folder and Chat - commit: pending
+### The review note names the rejected changes; git's read-only tools for ACP agents - commit: pending
+- From the OFR agent's first visit (its notes are in `ROADMAP.md`). It
+  was told "the user accepted 1 and rejected 1" and had to run a diff to
+  learn which, and it was told to call `read_document`, a tool only the
+  built-in assistant has.
+- The note now names the file and each rejected change: its lines in
+  the agent's version and how it starts (`lines 11-12, starting
+  "+ new 1"`, from the new `Hunk::summary`). An ACP agent is told to
+  re-read the file; the built-in assistant is still told to call
+  `read_document`.
+- A review of several files used to keep only the last file's note (and
+  could replace a waiting recap). Notes now add up.
+- `git_commit`'s description sends the agent to `git_status`,
+  `git_diff` and `git_log`, which the MCP server did not serve. It now
+  serves those and `git_show` and `git_blame`, all read-only with no
+  card. A new test fails when any served description names a Kognit
+  tool the agent cannot call.
+- Tested: unit tests for the summary, the note and the description
+  rule (checked that the rule fails with `git_log` taken out). Not yet
+  seen live with a real agent.
+- Files: `diff.rs` (core), `chat.rs`, `app.rs`, `mcp.rs`, `README.md`,
+  `ARCHITECTURE.md`, `ROADMAP.md`, `docs/AGENT-GUIDE.md`.
+
+### Each folder has its own chat; File ▸ Open Recent and Close Folder and Chat - commit: f51bf77
 - Found while planning to open a second project in Kognit: Open Folder
   left the chat alone, so the agent kept running in the old folder while
   the tree showed the new one, and the settings then noted that session

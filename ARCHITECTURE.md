@@ -711,17 +711,21 @@ one inside Kognit and `acp.rs` puts it in that list. Claude Code then has
 
 - **Which tools.** `run_command`, `read_log`, `start_command`,
   `read_command_output`, `stop_command`, `get_diagnostics`,
-  `run_tests`, `get_selection`, `insert_at_cursor`, `git_commit`,
+  `run_tests`, `get_selection`, `insert_at_cursor`, `git_status`,
+  `git_diff`, `git_log`, `git_show`, `git_blame`, `git_commit`,
   `screenshot`, `remember`, `forget`, `recall`: the same `WorkspaceTools`
   the API backend uses, so approvals are the same cards (on the agent's
   interact channel), commands land in the same Tasks pane and terminal,
   diagnostics in the same Problems tab. Plus one of the server's own,
   `unsaved_files`. Editing, reading and searching files are left out (the
-  agent has its own, and Kognit reviews the result), as are the read-only
-  git tools and rename/delete (the agent's shell does those as well).
-  `git_commit` is in because it does more than `git commit`: a card with
-  the message and files, only the named paths, ignored and secret-looking
-  files refused. `tools/call` refuses any other name.
+  agent has its own, and Kognit reviews the result), as are rename and
+  delete (the agent's shell does those as well). `git_commit` is in
+  because it does more than `git commit`: a card with the message and
+  files, only the named paths, ignored and secret-looking files refused.
+  The read-only git tools are in because its description names them: a
+  description may only send the agent to tools it can call, which the
+  test `descriptions_name_only_tools_the_agent_can_call` holds every
+  served tool to. `tools/call` refuses any other name.
 - **`unsaved_files`.** The agent's file tools read the disk, so they miss
   what the user typed and did not save. The `ToolContext` carries the
   editor's text (taken when the turn starts; the editor takes no typing

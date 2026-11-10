@@ -62,6 +62,13 @@ pub const TOOLS: &[&str] = &[
     "get_selection",
     "unsaved_files",
     "insert_at_cursor",
+    // Git's read-only views, with no card. `git_commit`'s description
+    // sends the agent to them, so they have to be here too.
+    "git_status",
+    "git_diff",
+    "git_log",
+    "git_show",
+    "git_blame",
     "git_commit",
     "screenshot",
     "remember",
@@ -99,8 +106,9 @@ run_tests fill Kognit's Problems tab. Commands ask the user on an approval card 
 first. Your own file tools read the disk; unsaved_files shows what the user has \
 changed in Kognit's editor and not saved yet. insert_at_cursor puts text at the \
 user's cursor in the editor (any document, saved or not); the user reviews it \
-when your turn ends. git_commit commits only the files named, and refuses \
-ignored and secret-looking files. restart_kognit restarts Kognit to run a new \
+when your turn ends. git_status, git_diff, git_log, git_show and git_blame \
+read the repository and ask nothing. git_commit commits only the files named, \
+and refuses ignored and secret-looking files. restart_kognit restarts Kognit to run a new \
 build; call it only when the user asks. Where these descriptions mention \
 edit_document, write_document, open_file or pending edits, that is about \
 Kognit's built-in assistant: your edits are already on disk.";
@@ -1022,6 +1030,42 @@ mod tests {
         assert_eq!(call["error"]["code"], -32602);
         let other = answer(&shared, &request("resources/list", json!({}))).await;
         assert_eq!(other["error"]["code"], -32601);
+    }
+
+    /// The agent-first rule: a description may only send the agent to tools
+    /// it can call. Every tool of Kognit's that a served description names
+    /// must be served too, except the three the server's instructions
+    /// explain away as the built-in assistant's.
+    #[test]
+    fn descriptions_name_only_tools_the_agent_can_call() {
+        const EXPLAINED: &[&str] = &["edit_document", "write_document", "open_file"];
+        for word in EXPLAINED {
+            assert!(INSTRUCTIONS.contains(word), "{word} is not explained");
+        }
+        // Every tool name Kognit has, served or not.
+        let all: Vec<String> = WorkspaceTools::new(None, None, "", CaretInfo::default())
+            .specs()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        let list = tool_list();
+        let mut wrong = Vec::new();
+        for tool in list["tools"].as_array().unwrap() {
+            // The description and the parameters' descriptions, as text.
+            let text = format!("{} {}", tool["description"], tool["inputSchema"]);
+            // Split into words of letters, digits and `_`, so `git_log`
+            // is not also found inside a longer name.
+            let words: Vec<&str> = text
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .collect();
+            for name in &all {
+                let named = words.contains(&name.as_str());
+                if named && !TOOLS.contains(&name.as_str()) && !EXPLAINED.contains(&name.as_str()) {
+                    wrong.push(format!("{} names {name}", tool["name"]));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "not served: {wrong:#?}");
     }
 
     #[tokio::test]

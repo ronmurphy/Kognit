@@ -398,8 +398,10 @@ watchers that run on in the background; `get_diagnostics` and
 `run_tests` fill the Problems tab; `unsaved_files` shows the agent what
 you have typed in the editor and not saved yet (its own file tools only
 see the disk); `insert_at_cursor` puts text at your cursor as a proposal
-you review when the turn ends; `git_commit` commits only the files it
-names, after a card, and refuses secrets; `get_selection`, `screenshot`
+you review when the turn ends; `git_status`, `git_diff`, `git_log`,
+`git_show` and `git_blame` read the repository without asking;
+`git_commit` commits only the files it names, after a card, and refuses
+secrets; `get_selection`, `screenshot`
 and the memory tools (`remember`, `forget`, `recall`) work as they do for
 the built-in assistant. Commands still ask you first on the usual card. Nothing
 to set up: an agent that can connect to MCP servers over HTTP gets them.

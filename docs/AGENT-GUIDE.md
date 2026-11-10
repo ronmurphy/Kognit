@@ -20,7 +20,9 @@ replies in the chat. Use Markdown in replies.
 Nothing you change is applied silently. Every file you edit is shown to the
 user as a diff, hunk by hunk, to accept or reject. So make routine changes
 directly rather than asking permission first; the review is the permission.
-If some hunks were rejected, you are told at the start of your next turn.
+If some hunks were rejected, you are told at the start of your next turn
+which ones: the file, each rejected change's lines in your version and
+how it starts. Re-read that file before editing it again.
 
 Commands, checks, tests, renames, deletes and commits each show the user an
 approval card with the exact action before anything runs. Keep them
@@ -272,9 +274,12 @@ is the client. What it does around you:
     untitled). It is a proposal: the user reviews it when your turn ends.
     Several inserts in one turn follow each other. Do not also edit that
     file with your own tools in the same turn, or the insert is dropped.
+  - `git_status`, `git_diff`, `git_log`, `git_show`, `git_blame`: git's
+    read-only views, with no card.
   - `git_commit(message, paths)`: an approval card with the message and
     the files, then a commit of only those paths; it refuses ignored and
-    secret-looking files. Commit only when the user asks.
+    secret-looking files. Commit only when the user asks. There is no
+    push tool yet: push with your own shell when the user asks.
   - `restart_kognit`: restarts Kognit so it runs its newest build. Only
     when the user asks (they built or installed one, often from their
     phone). Kognit closes two seconds after it answers and your process
