@@ -11,3 +11,16 @@
 - [x] Remote Control in the palette (on/off), with a phone marker while it is on
 - [x] add in a 'save layout' option in the view > layout menu, and restore it when it is clicke din the menu
 - [x] possible settings ui layout overhaul, everything is just in one modal, not really organized.
+
+## From the Godot screenshot (2026-11-10)
+
+- [x] back and forward after a jump: buttons (and keys) that return to where the cursor was before a `path:line` link, a Problems or Changes row, or the palette moved it
+- [ ] a Run button: pin one project tool as the project's "Run", with play and stop in the title bar
+- [ ] docs for the word under the cursor: a key that sends it to the Web pane (docs.rs for Rust, a web search otherwise)
+- [ ] a problem count for the open file in the editor's header line, clicking through to the Problems tab
+- [ ] severity toggles with counts (errors, warnings, notes) in the Problems tab
+- [ ] the Open list as a pane of its own, so it can sit beside the editor (Godot style) or above the folder tree, and stays visible when the left pane shows Git; with a filter box
+- [ ] an outline under the Open list: functions for code, headings for Markdown
+- [ ] indent guides in the editor
+- [ ] code folding
+- [ ] minimap (a maybe: it costs width)

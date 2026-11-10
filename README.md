@@ -277,6 +277,15 @@ first, or press Ctrl+Shift+P, to run a command by name instead: Save All,
 Close Saved Files, Toggle Terminal, New Chat, Settings, Theme, and the
 rest. Clicking the window title in the title bar opens it too.
 
+### Back and forward
+
+A `path:line` link in the chat, a row in Problems or Changes, the palette
+or Go to Line can take you far from where you were. **Alt+Left** goes
+back to the place you left and **Alt+Right** forward again, like a web
+browser; so do a mouse's side buttons, the two arrows at the left of the
+editor's header line, and Edit ▸ Back / Forward. Only jumps are
+remembered (up to fifty), not ordinary typing and scrolling.
+
 ### The window
 
 Kognit draws its own title bar: the menus on the left, the folder and file

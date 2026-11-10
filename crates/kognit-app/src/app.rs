@@ -51,6 +51,11 @@ pub struct KognitApp {
     show_settings: bool,
     /// Help ▸ About Kognit is open.
     show_about: bool,
+    /// Where the cursor has been, for Back and Forward (`nav.rs`).
+    nav: crate::nav::NavHistory,
+    /// Where the cursor was when the last frame began: the place a jump
+    /// made during the frame leaves behind.
+    nav_here: Option<crate::nav::Place>,
     /// The open folder's tools (the Tools menu), and when they were read:
     /// the files are read again after a moment, so an edit shows up.
     project_tools: Vec<crate::project_tools::ProjectTool>,
@@ -207,6 +212,8 @@ impl KognitApp {
             chat: ChatPanel::new(),
             show_settings: false,
             show_about: false,
+            nav: crate::nav::NavHistory::default(),
+            nav_here: None,
             project_tools: Vec::new(),
             project_tools_read: None,
             tool_dialog: None,
@@ -667,6 +674,9 @@ impl KognitApp {
         //    may ask for a new agent, and `enter_folder` decides that.
         self.chat.clear();
         self.editor.close_all_saved();
+        // The places Back would return to are in the folder being left.
+        self.nav.clear();
+        self.nav_here = None;
         // 4. The new folder, with its own tabs and chat; or none.
         match change {
             FolderChange::Open(path) => self.enter_folder(path, ctx),
@@ -1404,6 +1414,14 @@ impl KognitApp {
                     self.editor.open_find();
                     ui.close();
                 }
+                if item(ui, self.nav.can_go_back(), "Back", "Alt+Left") {
+                    self.navigate(false, ctx);
+                    ui.close();
+                }
+                if item(ui, self.nav.can_go_forward(), "Forward", "Alt+Right") {
+                    self.navigate(true, ctx);
+                    ui.close();
+                }
                 if item(ui, true, "Go to Line…", "Ctrl+G") {
                     self.editor.open_goto();
                     ui.close();
@@ -1777,6 +1795,66 @@ impl KognitApp {
             self.project_tools_read = Some((root, std::time::Instant::now()));
         }
         self.project_tools.clone()
+    }
+
+    /// The file and line the cursor is on, if the document is a file.
+    fn current_place(&self) -> Option<crate::nav::Place> {
+        let path = self.editor.doc.path()?.to_path_buf();
+        let line = self.editor.line_of(self.editor.caret.cursor);
+        Some(crate::nav::Place { path, line })
+    }
+
+    /// Each frame, before anything can move the cursor: notice the jumps
+    /// made since the last frame and remember the places they left.
+    fn track_place(&mut self) {
+        let now = self.current_place();
+        // Go to line (the editor's own dialog) moved within the file.
+        if let (Some(line), Some(here)) = (self.editor.jumped_from.take(), &now) {
+            self.nav.record(crate::nav::Place {
+                path: here.path.clone(),
+                line,
+            });
+        }
+        // Another file came to the front (a click in the tree or the Open
+        // list, the palette, a link): the place left is in the old file.
+        if let Some(before) = &self.nav_here {
+            if now.as_ref().map(|n| &n.path) != Some(&before.path) {
+                self.nav.record(before.clone());
+            }
+        }
+        self.nav_here = now;
+        // The header line's two buttons: enabled, and clicked?
+        self.editor.nav_enabled = (self.nav.can_go_back(), self.nav.can_go_forward());
+    }
+
+    /// A jump within Kognit is about to move the cursor (a link, a row in
+    /// Problems or Changes): remember where it is now. `track_place` sees
+    /// a change of file by itself; this also covers a jump inside one file.
+    fn note_jump(&mut self) {
+        if let Some(here) = self.current_place() {
+            self.nav.record(here);
+        }
+    }
+
+    /// Back (`forward == false`) or Forward through the remembered places.
+    fn navigate(&mut self, forward: bool, ctx: &egui::Context) {
+        let current = self.current_place();
+        let target = if forward {
+            self.nav.go_forward(current)
+        } else {
+            self.nav.go_back(current)
+        };
+        let Some(place) = target else {
+            return;
+        };
+        if !place.path.is_file() {
+            self.status = format!("{} is gone", place.path.display());
+            return;
+        }
+        self.open_file(place.path.clone());
+        self.editor.goto_line(ctx, place.line);
+        // This move is not a new jump: tell `track_place` it is expected.
+        self.nav_here = Some(place);
     }
 
     /// Start a tool from the Tools menu or the palette: in the background,
@@ -2303,6 +2381,7 @@ impl KognitApp {
         use crate::changes::Action;
         match action {
             Action::Open { path, line } => {
+                self.note_jump();
                 self.open_file(path);
                 self.editor.goto_line(ctx, line);
             }
@@ -3333,6 +3412,27 @@ impl KognitApp {
                 self.palette.open_files();
             }
         }
+        // Back and Forward: Alt+Left / Alt+Right, the mouse's side buttons,
+        // and the two arrows in the editor's header line.
+        {
+            use egui::{Key, KeyboardShortcut as Ks, Modifiers as M, PointerButton as B};
+            let back_key = ctx.input_mut(|i| i.consume_shortcut(&Ks::new(M::ALT, Key::ArrowLeft)));
+            let forward_key =
+                ctx.input_mut(|i| i.consume_shortcut(&Ks::new(M::ALT, Key::ArrowRight)));
+            let (back_button, forward_button) = ctx.input(|i| {
+                (
+                    i.pointer.button_pressed(B::Extra1),
+                    i.pointer.button_pressed(B::Extra2),
+                )
+            });
+            // `take` empties the header's click as it is read.
+            let clicked = self.editor.nav_clicked.take();
+            if back_key || back_button || clicked == Some(false) {
+                self.navigate(false, ctx);
+            } else if forward_key || forward_button || clicked == Some(true) {
+                self.navigate(true, ctx);
+            }
+        }
         let term = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Backtick);
         if ctx.input_mut(|i| i.consume_shortcut(&term)) {
             self.toggle_terminal(ctx);
@@ -3449,6 +3549,8 @@ impl KognitApp {
             C::PrevTab => self.editor.prev(),
             C::Find => self.editor.open_find(),
             C::GoToLine => self.editor.open_goto(),
+            C::GoBack => self.navigate(false, ctx),
+            C::GoForward => self.navigate(true, ctx),
             C::SelectAll => self.editor.select_all(ctx),
             C::ToggleTerminal => self.toggle_terminal(ctx),
             C::ToggleFiles => self.toggle_setting(|s| &mut s.show_files),
@@ -3680,6 +3782,7 @@ impl eframe::App for KognitApp {
         }
         // A preview tab the user started typing in is theirs now.
         self.editor.pin_if_touched();
+        self.track_place();
         // 1. Absorb anything the background agent produced since last frame.
         self.poll_models();
         self.sync_chat_settings();
@@ -3731,6 +3834,7 @@ impl eframe::App for KognitApp {
         self.resolve_acp_waiters();
         self.sync_terminal_tasks();
         if let Some((path, line)) = actions.open_at {
+            self.note_jump();
             self.open_file(path);
             self.editor.goto_line(ctx, line);
         }
@@ -3909,6 +4013,7 @@ impl eframe::App for KognitApp {
             });
         self.layout = tree;
         if let Some(j) = jump {
+            self.note_jump();
             self.open_file(j.path);
             self.editor.goto_line(ctx, j.line);
         }

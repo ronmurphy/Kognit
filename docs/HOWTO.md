@@ -171,6 +171,13 @@ approval card shows the variables in front of the command. This covers
 commands run through Kognit's tools and the **Run check** button, not
 ones the agent types into its own shell.
 
+### Get back to where you were
+
+When a link in the chat, a problem or a change takes you to another
+place, press **Alt+Left** to go back and **Alt+Right** to go forward
+again. The two arrows at the left of the editor's header line do the
+same, and so do the side buttons of a mouse.
+
 ### Find a command
 
 **Ctrl+Shift+P** opens the command palette, which lists everything the

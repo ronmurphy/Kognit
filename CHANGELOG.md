@@ -9,6 +9,20 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
+### Back and forward after a jump - commit: pending
+- First of the ideas from Brad's Godot screenshot (the list is in
+  `TASKLIST.md`). Kognit sends the user around more than most editors
+  (chat links, Problems, Changes), with no way back.
+- Alt+Left and Alt+Right, a mouse's side buttons, two arrows in the
+  editor's header line, Edit ▸ Back / Forward and the palette's Go Back
+  / Go Forward walk the places jumped from, like a browser. A change of
+  file, a link, a Problems or Changes row and Go to line count as
+  jumps; typing and scrolling do not. A folder change clears them.
+- Tested: unit tests for the history; live in the test copy, back by
+  the header arrow and forward by Alt+Right between two files.
+- Files: `nav.rs` (new), `app.rs`, `editor.rs`, `palette.rs`, `main.rs`,
+  `README.md`, `ARCHITECTURE.md`, `docs/HOWTO.md`, `TASKLIST.md`.
+
 ### A Tools menu for the project's own programs - commit: 1ae8827
 - Out of the GUI designer talk: Kognit stays an editor, and what helps
   every project, whatever it is written in, is a place for the project's

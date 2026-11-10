@@ -84,6 +84,14 @@ pub struct EditorPane {
     /// Set when the user picks "Ask Claude about selection"; the app moves
     /// it into the chat box.
     pub ask_claude: Option<String>,
+    /// Go to line was used: the line the cursor was on before, for the
+    /// app's back and forward history (`nav.rs`). The app takes it.
+    pub jumped_from: Option<usize>,
+    /// Whether Back and Forward have somewhere to go (set by the app each
+    /// frame), and which was clicked in the header line (taken by the app):
+    /// `Some(false)` is Back, `Some(true)` Forward.
+    pub nav_enabled: (bool, bool),
+    pub nav_clicked: Option<bool>,
     /// True while another widget (the terminal) owns the keyboard, so Ctrl+F
     /// and friends are not stolen from it.
     pub suppress_shortcuts: bool,
@@ -108,6 +116,9 @@ impl EditorPane {
             find: FindState::default(),
             goto: GotoState::default(),
             ask_claude: None,
+            jumped_from: None,
+            nav_enabled: (false, false),
+            nav_clicked: None,
             suppress_shortcuts: false,
         }
     }
@@ -365,6 +376,7 @@ impl EditorPane {
             });
         if go {
             if let Ok(n) = self.goto.input.trim().parse::<usize>() {
+                self.jumped_from = Some(self.line_of(self.caret.cursor));
                 self.goto_line(ctx, n.max(1));
             }
             self.goto.open = false;
@@ -469,6 +481,22 @@ impl EditorPane {
         let p = crate::theme::palette(ui.ctx());
         ui.horizontal(|ui| {
             ui.add_space(2.0);
+            // Back and forward through the places jumped from (`nav.rs`).
+            let (can_back, can_forward) = self.nav_enabled;
+            if ui
+                .add_enabled(can_back, egui::Button::new("←").small())
+                .on_hover_text("Back to where you were before the last jump (Alt+Left)")
+                .clicked()
+            {
+                self.nav_clicked = Some(false);
+            }
+            if ui
+                .add_enabled(can_forward, egui::Button::new("→").small())
+                .on_hover_text("Forward again (Alt+Right)")
+                .clicked()
+            {
+                self.nav_clicked = Some(true);
+            }
             let dirty = if self.doc.is_dirty() { " ●" } else { "" };
             ui.label(
                 egui::RichText::new(format!("{}{dirty}", self.doc.title()))

@@ -1019,6 +1019,17 @@ the chat's file id so the same file is written over; anything else is
 and hands Kognit's tools the editor's state there too, so a Kognit started
 while the screen is locked has its agent, its session and its tools.
 
+**Back and forward** (`nav.rs`). `NavHistory` is two stacks of places
+(file and line). The app remembers a place when a jump leaves it:
+`track_place`, at the start of each frame, compares the active file with
+last frame's (`nav_here`) and records the old place when another file has
+come to the front, whatever caused it; the jumps that can stay inside one
+file (chat links, Problems and Changes rows, Go to line) say so
+themselves (`note_jump`, the editor's `jumped_from`). `navigate` moves
+through the stacks and sets `nav_here` to the target, so its own move is
+not taken for a new jump. The header line's arrows live in `EditorPane`,
+which only knows whether each is enabled and which was clicked.
+
 **A session per folder** (`session.rs`). An agent runs in the folder it
 was started in, so a chat cannot follow the user to another folder; and
 a second Kognit, on another folder, must not undo what the first noted.
