@@ -9,7 +9,7 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### Format Document, and Format on Save - commit: pending
+### Format Document, and Format on Save - commit: cf2cafd
 - **Edit ▸ Format Document** (Ctrl+Shift+I, the palette) tidies the
   file in the editor in one step that Undo takes back, the cursor kept
   on its line. **Edit ▸ Format on Save** does it on every save; it is
@@ -32,8 +32,8 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
   prints nothing is refused (it would empty the document); five seconds
   at most; nothing is formatted during the agent's turn or a review,
   and never the agent's own edits.
-- Cost: 39 more crates, a minute and a half on a clean build. The
-  program's size did not change measurably.
+- Cost: 39 more crates, a minute and a half on a clean build, and the
+  program is 7 MB larger (57 MB to 64 MB).
 - Tried in the test copy: Ctrl+Shift+I on untidy JavaScript (its four
   spaces and double quotes kept), Ctrl+Z back to the original, and a
   save of untidy Rust with Format on Save on ("Saved messy.rs,

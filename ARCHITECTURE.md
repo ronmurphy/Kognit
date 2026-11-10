@@ -205,7 +205,7 @@ five seconds, and refused if it prints nothing for a text that was not
 empty: a formatter that edits the file in place would otherwise empty
 the document. The built-in one is dprint's TypeScript, JSON and Markdown
 formatters used as libraries (39 crates, about a minute and a half more
-on a clean build). Before formatting it reads the file's own style
+on a clean build, 7 MB more in the program). Before formatting it reads the file's own style
 (tabs, indent width, the commoner quote, whether any line ends in a
 semicolon) and configures dprint to match, so the first format of an
 existing file is not a restyling. The editor takes the result through
