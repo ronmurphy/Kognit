@@ -9,7 +9,7 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### A Tools menu for the project's own programs - commit: pending
+### A Tools menu for the project's own programs - commit: 1ae8827
 - Out of the GUI designer talk: Kognit stays an editor, and what helps
   every project, whatever it is written in, is a place for the project's
   own programs. Brad: the agent should be able to start them too (the
@@ -38,6 +38,11 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
   added, started from the menu (Tasks row) and by the fake agent
   through MCP with the card naming the tool. Godot itself was not
   started.
+- First real use, the next commit: Claude Code added "Install this
+  build" with `add_project_tool` (the card showed, the tool appeared),
+  then Kognit got its own committed `kognit.toml` with three tools
+  (install the build, start and stop the test copy) and the personal
+  entry was taken out with `remove_project_tool`.
 - Files: `project_tools.rs` (new), `doc_tools.rs`, `app.rs`,
   `palette.rs`, `tasks.rs`, `workspace.rs`, `mcp.rs`, `chat.rs`,
   `main.rs`, `README.md`, `ARCHITECTURE.md`, `ROADMAP.md`,

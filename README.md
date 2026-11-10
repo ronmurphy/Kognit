@@ -366,6 +366,8 @@ And it can list the project's tools for the Tools menu:
 "Run game" = "godot --path ."
 ```
 
+Kognit's own [`kognit.toml`](kognit.toml) is a working example: its
+Tools menu installs a new build and starts and stops the test copy.
 Tools written here are the team's (the file is committed). The ones you
 add from the menu, or the agent adds, go to `.kognit/tools.toml`, which
 has the same table; move a line into `kognit.toml` to share it.

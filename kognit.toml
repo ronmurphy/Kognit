@@ -1,0 +1,14 @@
+# Kognit's own project settings, read by Kognit when this folder is open.
+# (A personal `.kognit/kognit.toml` overrides it key by key.)
+
+# The Tools menu: programs this project's work needs. One click starts
+# one in the background, in this folder; the agent can start them too
+# (`run_project_tool`). Each line is "Name in the menu" = "command".
+[tools]
+# Build the release binary and install it with its icons and menu entry.
+# Then File > Restart Kognit runs the new build.
+"Install this build" = "tools/install-desktop.sh"
+# A second, throwaway Kognit for trying changes: headless (nothing shows
+# on the desktop), inspector on port 5720, a fake agent. See the script.
+"Test copy: start" = "tools/test-copy/run.sh"
+"Test copy: stop" = "tools/test-copy/run.sh stop"
