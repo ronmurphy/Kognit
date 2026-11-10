@@ -9,7 +9,41 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### `run_tests`: `[test] show`, from OFR's first real run - commit: pending
+### Format Document, and Format on Save - commit: pending
+- **Edit ▸ Format Document** (Ctrl+Shift+I, the palette) tidies the
+  file in the editor in one step that Undo takes back, the cursor kept
+  on its line. **Edit ▸ Format on Save** does it on every save; it is
+  off until ticked.
+- Built in, with nothing to install: JavaScript, TypeScript, JSON and
+  Markdown, by dprint's formatters compiled into Kognit. Not Prettier
+  itself (that is a Node program) and not identical to it. It keeps
+  what a file already does (tabs or spaces, indent width, single or
+  double quotes, semicolons or none), so existing code is tidied, not
+  restyled.
+- Other languages by their usual formatter if installed: rustfmt (told
+  the crate's edition, which it cannot look up when reading from its
+  input), ruff or black, gofmt, gdformat, taplo, clang-format.
+- A project names its own under `[format]` in `kognit.toml`, by file
+  ending: a command that reads the text and prints it formatted
+  (`"js,ts" = "prettier --stdin-filepath {file}"`); an empty command
+  switches formatting off for the ending; `line_width`, `indent_width`
+  and `quotes` set the built-in one.
+- Care taken: a failing formatter never stops a save; a command that
+  prints nothing is refused (it would empty the document); five seconds
+  at most; nothing is formatted during the agent's turn or a review,
+  and never the agent's own edits.
+- Cost: 39 more crates, a minute and a half on a clean build. The
+  program's size did not change measurably.
+- Tried in the test copy: Ctrl+Shift+I on untidy JavaScript (its four
+  spaces and double quotes kept), Ctrl+Z back to the original, and a
+  save of untidy Rust with Format on Save on ("Saved messy.rs,
+  formatted"). clang-format's command was run by hand in a shell. ruff,
+  black, gofmt, gdformat and taplo are not installed here and were not
+  run: their commands are from their documentation.
+- Files: `format.rs` (new), `editor.rs`, `tabs.rs`, `app.rs`,
+  `config.rs`, `palette.rs`, `workspace.rs`, `Cargo.toml`, docs.
+
+### `run_tests`: `[test] show`, from OFR's first real run - commit: 9c01a8b
 - OFR's agent ran `kognit --run-tests` on a real green gate: about six
   minutes, exit code 0, the three tallies and the logs folder in the
   report, no progress-line leftovers.

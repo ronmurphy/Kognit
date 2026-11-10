@@ -1318,11 +1318,11 @@ impl KognitApp {
                     ui.close();
                 }
                 ui.separator();
-                if ui
+                                if ui
                     .add_enabled(self.editor.doc.path().is_some(), egui::Button::new("Save"))
                     .clicked()
                 {
-                    self.editor.save();
+                    self.save_document(ctx);
                     ui.close();
                 }
                 if ui.button("Save As…").clicked() {
@@ -1342,11 +1342,9 @@ impl KognitApp {
                         !self.editor.dirty().is_empty(),
                         egui::Button::new("Save All"),
                     )
-                    .clicked()
+                                        .clicked()
                 {
-                    if let Err(e) = self.editor.save_all() {
-                        self.status = format!("Save failed: {e}");
-                    }
+                    self.save_all_documents();
                     ui.close();
                 }
                 if ui
@@ -1459,8 +1457,30 @@ impl KognitApp {
                     self.navigate(true, ctx);
                     ui.close();
                 }
-                if item(ui, true, "Go to Line…", "Ctrl+G") {
+                                if item(ui, true, "Go to Line…", "Ctrl+G") {
                     self.editor.open_goto();
+                    ui.close();
+                }
+                ui.separator();
+                if item(ui, true, "Format Document", "Ctrl+Shift+I") {
+                    self.format_document(ctx);
+                    ui.close();
+                }
+                if ui
+                    .button(format!(
+                        "{} Format on Save",
+                        tick(self.settings.format_on_save)
+                    ))
+                    .on_hover_text(
+                        "Format a document each time you save it. JavaScript, TypeScript, \
+                         JSON and Markdown are formatted by Kognit itself; other languages \
+                         by their usual formatter if it is installed (rustfmt, ruff or \
+                         black, gofmt, gdformat), or by the command the project names \
+                         under [format] in kognit.toml.",
+                    )
+                    .clicked()
+                {
+                    self.toggle_setting(|s| &mut s.format_on_save);
                     ui.close();
                 }
                 ui.separator();
@@ -1953,6 +1973,99 @@ impl KognitApp {
         self.code_map.ask(&word);
         self.show_code_map();
         self.status = format!("Who uses \"{word}\": see the Code map pane");
+    }
+
+    /// Why the document in the editor must not be reformatted just now, if
+    /// it must not: the agent is at work on the files, or its changes are
+    /// being reviewed (a review compares against the text as it stands).
+    fn formatting_must_wait(&self) -> Option<&'static str> {
+        if self.chat.is_busy() {
+            Some("the agent's turn is running")
+        } else if self.review.is_some() {
+            Some("a review is open")
+        } else {
+            None
+        }
+    }
+
+    /// Format the document in the editor, if something formats its kind
+    /// of file (`format.rs`). Returns what to tell the user about it.
+    fn format_in_editor(&mut self, ctx: &egui::Context) -> crate::format::Outcome {
+        use crate::format::Outcome;
+        let Some(path) = self.editor.doc.path().map(Path::to_path_buf) else {
+            return Outcome::NoFormatter;
+        };
+        let outcome = crate::format::format(self.files.root(), &path, self.editor.doc.text());
+        if let Outcome::Changed(formatted) = &outcome {
+            self.editor.replace_text(Some(ctx), formatted);
+        }
+        outcome
+    }
+
+    /// Edit ▸ Format Document (Ctrl+Shift+I): format the document in the
+    /// editor now, saved or not, and say what came of it.
+    fn format_document(&mut self, ctx: &egui::Context) {
+        use crate::format::Outcome;
+        if let Some(why) = self.formatting_must_wait() {
+            self.status = format!("Not formatted: {why}");
+            return;
+        }
+        if self.editor.doc.path().is_none() {
+            self.status = "Save the document first: its name says what kind of file it is".into();
+            return;
+        }
+        let title = self.editor.doc.title();
+        self.status = match self.format_in_editor(ctx) {
+            Outcome::Changed(_) => format!("Formatted {title} (Ctrl+Z takes it back)"),
+            Outcome::Unchanged => format!("{title} is formatted already"),
+            Outcome::NoFormatter => format!(
+                "Nothing formats {title}: kognit.toml can name a command for its kind under [format]"
+            ),
+            Outcome::Failed(why) => format!("Not formatted: {why}"),
+        };
+    }
+
+    /// Save the document in the editor (Ctrl+S). With Format on save on,
+    /// it is formatted first; a formatter that fails never stops the save.
+    fn save_document(&mut self, ctx: &egui::Context) {
+        use crate::format::Outcome;
+        let formatted = if self.settings.format_on_save && self.formatting_must_wait().is_none() {
+            Some(self.format_in_editor(ctx))
+        } else {
+            None
+        };
+        self.editor.save();
+        // `save` left "Saved <name>" (or why not) for the status line; add
+        // what the formatter did, when that is news.
+        match formatted {
+            Some(Outcome::Changed(_)) => self.editor.status.push_str(", formatted"),
+            Some(Outcome::Failed(why)) => {
+                self.editor
+                    .status
+                    .push_str(&format!(" (not formatted: {why})"));
+            }
+            _ => {}
+        }
+    }
+
+    /// File ▸ Save All, formatting each document first when Format on
+    /// save is on.
+    fn save_all_documents(&mut self) {
+        let format = self.settings.format_on_save && self.formatting_must_wait().is_none();
+        let root = self.files.root().map(Path::to_path_buf);
+        let saved = if format {
+            self.editor.save_all_with(|path, text| {
+                match crate::format::format(root.as_deref(), path, text) {
+                    crate::format::Outcome::Changed(formatted) => Some(formatted),
+                    _ => None,
+                }
+            })
+        } else {
+            self.editor.save_all()
+        };
+        if let Err(e) = saved {
+            self.status = format!("Save failed: {e}");
+        }
     }
 
     /// Ctrl+Shift+F: show the Search pane with the keyboard in its box,
@@ -3742,6 +3855,15 @@ impl KognitApp {
         }) {
             self.look_up(ctx);
         }
+        // Ctrl+Shift+I: format the document.
+        if ctx.input_mut(|i| {
+            i.consume_shortcut(&egui::KeyboardShortcut::new(
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                egui::Key::I,
+            ))
+        }) {
+            self.format_document(ctx);
+        }
         // Ctrl+Shift+F: find in files. Taken here, before the editor sees
         // the keys: its own Ctrl+F would take Ctrl+Shift+F for itself.
         if ctx.input_mut(|i| {
@@ -3807,7 +3929,7 @@ impl KognitApp {
         let save = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::S);
         if ctx.input_mut(|i| i.consume_shortcut(&save)) {
             if self.editor.doc.path().is_some() {
-                self.editor.save();
+                self.save_document(ctx);
             } else if let Some(p) = rfd::FileDialog::new().save_file() {
                 if let Err(e) = self.editor.doc.save_as(p) {
                     self.status = format!("Save failed: {e}");
@@ -3868,7 +3990,7 @@ impl KognitApp {
             C::CloseFolder => self.request_folder(FolderChange::Close, ctx),
             C::Save => {
                 if self.editor.doc.path().is_some() {
-                    self.editor.save();
+                    self.save_document(ctx);
                 } else {
                     self.run_command(C::SaveAs, ctx);
                 }
@@ -3884,11 +4006,7 @@ impl KognitApp {
                     }
                 }
             }
-            C::SaveAll => {
-                if let Err(e) = self.editor.save_all() {
-                    self.status = format!("Save failed: {e}");
-                }
-            }
+            C::SaveAll => self.save_all_documents(),
             C::CloseFile => {
                 let i = self.editor.active_index();
                 self.request_close_tab(i);
@@ -3911,6 +4029,15 @@ impl KognitApp {
             C::LookUp => self.look_up(ctx),
             C::WhoUses => self.who_uses(),
             C::FindInFiles => self.find_in_files(),
+            C::FormatDocument => self.format_document(ctx),
+            C::ToggleFormatOnSave => {
+                self.toggle_setting(|s| &mut s.format_on_save);
+                self.status = if self.settings.format_on_save {
+                    "Format on save is on".into()
+                } else {
+                    "Format on save is off".into()
+                };
+            }
             C::ShowCodeMap => {
                 self.show_code_map();
                 self.code_map.focus_search();

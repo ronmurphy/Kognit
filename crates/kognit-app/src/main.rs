@@ -20,6 +20,7 @@ mod doc_tools;
 mod editor;
 mod file_tree;
 mod fonts;
+mod format;
 mod git_pane;
 mod gitwatch;
 mod imports;

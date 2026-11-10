@@ -4,7 +4,6 @@ Finished items are taken off this list; `CHANGELOG.md` keeps what was done and w
 
 ## Next (agreed 2026-11-10)
 
-- [ ] format on save: a `[format]` command in `kognit.toml` (black, ruff, rustfmt, prettier if installed). Built in for JavaScript, TypeScript, JSON and Markdown is possible with no program to install: dprint's formatters are Rust crates (`dprint-plugin-typescript`, `-json`, `-markdown`, all current); its style is close to prettier's, not identical
 - [ ] a desktop notification when the agent's turn ends or an approval card waits and Kognit is not the window in front
 - [ ] check what happens to a job the agent started in the background when Kognit restarts or changes folder, and warn before either when one is known to be running
 - [ ] keep an open review across a restart (today the changes stay on disk but the review is lost)

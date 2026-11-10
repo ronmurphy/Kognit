@@ -180,6 +180,31 @@ if your tests take longer, add `timeout_secs = 1200` (twenty minutes,
 say; an hour at most). The same file can name the
 project's checker for the **Run check** button, under `[check]`.
 
+### Tidy a file's layout (format it)
+
+**Edit ▸ Format Document** (Ctrl+Shift+I) tidies the file in the editor:
+spacing, indentation, line breaks. Ctrl+Z takes it back. To have it done
+every time you save, tick **Edit ▸ Format on Save**.
+
+JavaScript, TypeScript, JSON and Markdown are formatted by Kognit
+itself, keeping what the file already does (tabs or spaces, single or
+double quotes, semicolons or none). Rust, Python, Go, GDScript, TOML and
+C are formatted by their usual program if you have it installed
+(rustfmt, ruff or black, gofmt, gdformat, taplo, clang-format).
+
+A project can choose its own formatter in `kognit.toml`, by file ending:
+
+```toml
+[format]
+py = "black -q -"
+"js,ts" = "prettier --stdin-filepath {file}"
+md = ""
+```
+
+The command is given the text and must print it formatted; `{file}`
+stands for the file's name. An empty command (`md = ""`) means "do not
+format these".
+
 ### Give a project's commands their own settings
 
 A project can ask for the same environment variables on every command

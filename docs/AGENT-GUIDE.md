@@ -37,6 +37,13 @@ opens a repository and says so in the chat; that uncommitted change is
 Kognit's, not a stray edit, and the user commits it when convenient.
 In a Godot project (a `project.godot` in the root) Kognit also puts an
 empty `.gdignore` in the folder, so Godot leaves it out of the game.
+
+The user may have Format on Save on (Edit menu): their saves are then
+formatted, by the project's `[format]` command in `kognit.toml` (a
+filter per file ending, `py = "black -q -"`), by Kognit's built-in
+formatter (JavaScript, TypeScript, JSON, Markdown) or by the language's
+usual one if installed. Your own edits are not reformatted by it, so
+format what you write as the project does.
 Inside the folder:
 
 - `.kognit/memory.md`: notes kept between conversations (conventions,

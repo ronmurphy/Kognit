@@ -249,6 +249,29 @@ impl Tabs {
         first_err.map_or(Ok(()), Err)
     }
 
+    /// Save every dirty tab that has a path, as `save_all` does, but first
+    /// give each one's text to `format`, which may hand back a formatted
+    /// version (Format on save). Returns the first error.
+    pub fn save_all_with(
+        &mut self,
+        format: impl Fn(&Path, &str) -> Option<String>,
+    ) -> Result<(), String> {
+        for p in &mut self.panes {
+            let Some(path) = p.doc.path().map(Path::to_path_buf) else {
+                continue;
+            };
+            if !p.doc.is_dirty() {
+                continue;
+            }
+            if let Some(formatted) = format(&path, p.doc.text()) {
+                // No `ctx`: the cursor of a tab is put right when it is
+                // next drawn.
+                p.replace_text(None, &formatted);
+            }
+        }
+        self.save_all()
+    }
+
     /// Paths of the pinned tabs, for restoring the session next time. A
     /// preview is not worth bringing back.
     pub fn open_paths(&self) -> Vec<PathBuf> {

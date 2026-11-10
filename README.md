@@ -337,6 +337,42 @@ plain text. The file's language goes in front of the word (`retain` in
 a `.rs` file is searched as "rust retain"), so the answer is about that
 language. Also Edit ▸ Look Up in the Web Pane and the palette.
 
+### Format (Ctrl+Shift+I, and on save)
+
+**Edit ▸ Format Document** tidies the layout of the file in the editor
+as one step that Undo takes back; **Edit ▸ Format on Save** (off by
+default) does it each time you save. What formats a file, by its ending:
+
+1. The project's own command, from `kognit.toml`:
+
+   ```toml
+   [format]
+   py = "black -q -"
+   "js,ts" = "prettier --stdin-filepath {file}"
+   md = ""                 # empty: do not format these
+   line_width = 100        # for the built-in formatter; also
+                           # indent_width and quotes = "single"
+   ```
+
+   A command is a filter: it gets the text on its standard input and
+   prints it formatted. `{file}` stands for the file's path. It runs in
+   the project folder and has five seconds.
+2. Kognit's built-in formatter for JavaScript, TypeScript, JSON and
+   Markdown: dprint's formatters, compiled in, so there is nothing to
+   install. Its style is close to Prettier's and not identical. It keeps
+   the choices a file has already made (tabs or spaces and how many,
+   single or double quotes, semicolons or none) and wraps at 80 columns
+   unless the project says otherwise, so formatting existing code tidies
+   it without restyling it. A project that uses Prettier should name
+   Prettier as in the example, so everyone's files come out the same.
+3. The language's usual formatter if it is installed: rustfmt (with the
+   crate's edition), ruff or black, gofmt, gdformat, taplo, clang-format.
+
+A formatter that fails (most often because the text does not parse yet)
+never stops a save: the file is saved as it is and the status line says
+why. Nothing is formatted while the agent's turn runs or a review is
+open, and the agent's own edits are never reformatted by this.
+
 ### Find in files (Ctrl+Shift+F)
 
 The **Search** tab, in the bottom panel, finds text in every file of

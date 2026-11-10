@@ -58,6 +58,11 @@ arboard = { version = "3", default-features = false, features = ["wayland-data-c
 # adapter, Gemini CLI, ...) as JSON-RPC subprocesses. `process` = spawning.
 agent-client-protocol = { version = "5", features = ["process", "unstable_session_system_prompt"] }
 egui_tiles = "0.18"
+# Formatters compiled in, for Format on save with nothing to install:
+# JavaScript and TypeScript, JSON, Markdown (dprint's, used as libraries).
+dprint-plugin-typescript = "0.99"
+dprint-plugin-json = "0.26"
+dprint-plugin-markdown = "0.29"
 # Fetching the ACP Registry index (the list in Connect an assistant); the
 # same build kognit-ai uses for the Claude API.
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "charset", "http2"] }

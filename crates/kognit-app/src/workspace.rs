@@ -53,6 +53,9 @@ pub fn load_memory(root: &Path) -> Option<String> {
 /// watch = ["^PROBLEM: "]                      # lines always reported
 /// show = ["^files untouched"]                 # lines in every summary
 ///
+/// [format]                                    # Format Document, on save
+/// py = "black -q -"                           # a filter: text in, text out
+///
 /// [env]                                       # for commands Kognit runs
 /// XDG_DATA_HOME = "${workspace}/.kognit/test-data/${run}"
 ///
@@ -67,6 +70,8 @@ pub struct ProjectConfig {
     pub check: CheckConfig,
     #[serde(default)]
     pub test: TestConfig,
+    #[serde(default)]
+    pub format: FormatConfig,
     /// Environment variables for the commands Kognit's tools run in this
     /// project (`run_command`, `start_command`, `run_tests`,
     /// `get_diagnostics`, the Problems pane's Run check): see
@@ -83,6 +88,25 @@ pub struct ProjectConfig {
     /// lets a personal file switch off the team's choice.
     #[serde(default)]
     pub run_tool: Option<String>,
+}
+
+/// `[format]`: how the project's files are formatted (`format.rs`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct FormatConfig {
+    /// For the formatter built into Kognit (JavaScript, TypeScript, JSON,
+    /// Markdown): the widest a line may be, the columns per level of
+    /// indentation, and `"single"` or `"double"` quotes. Left out, the
+    /// last two follow what each file already does.
+    pub line_width: Option<u32>,
+    pub indent_width: Option<u8>,
+    pub quotes: Option<String>,
+    /// Every other key: a file ending (or several, `"js,ts"`) and the
+    /// command that formats such files, reading the text on its standard
+    /// input and printing it formatted. An empty command switches
+    /// formatting off for the ending. `flatten` is what gathers "all the
+    /// keys not named above" into this map.
+    #[serde(flatten)]
+    pub commands: std::collections::BTreeMap<String, String>,
 }
 
 /// `[test]`: how the project's tests are run (`testrun.rs`).
@@ -147,6 +171,12 @@ pub fn load_project_config(root: &Path) -> ProjectConfig {
                 if !layer.test.show.is_empty() {
                     cfg.test.show = layer.test.show;
                 }
+                // Key by key, like `[env]`: the personal file adds or
+                // changes one formatter without repeating the team's.
+                cfg.format.commands.extend(layer.format.commands);
+                cfg.format.line_width = layer.format.line_width.or(cfg.format.line_width);
+                cfg.format.indent_width = layer.format.indent_width.or(cfg.format.indent_width);
+                cfg.format.quotes = layer.format.quotes.or(cfg.format.quotes.take());
                 // Key by key: the personal file changes or adds single
                 // variables without repeating the team's.
                 cfg.env.extend(layer.env);

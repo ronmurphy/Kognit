@@ -482,6 +482,49 @@ impl EditorPane {
         matches!(language_for(self.doc.path()), "md" | "markdown")
     }
 
+    /// Replace the whole text with `new_text` in one step that Undo takes
+    /// back (a formatter's result). The cursor stays on its line and
+    /// column where the new text has them. `ctx` moves the cursor of the
+    /// document on screen; a tab in the background passes `None`.
+    pub fn replace_text(&mut self, ctx: Option<&egui::Context>, new_text: &str) {
+        if new_text == self.doc.text() {
+            return;
+        }
+        // Where the cursor is now, as a line and a column (both from 0).
+        let before: Vec<char> = self.doc.text().chars().take(self.caret.cursor).collect();
+        let line = before.iter().filter(|&&c| c == '\n').count();
+        let column = before.iter().rev().take_while(|&&c| c != '\n').count();
+        // A step of its own for Undo: not merged with the typing before
+        // it, nor with the typing after.
+        self.doc.end_edit_group();
+        let edit = kognit_core::Edit::replace_all(self.doc.char_len(), new_text);
+        if self.doc.apply(&edit).is_err() {
+            return;
+        }
+        self.doc.end_edit_group();
+        self.sync_from_doc();
+        // The same line and column in the new text, as a character index.
+        let mut at = 0;
+        for (number, text) in new_text.split('\n').enumerate() {
+            let length = text.chars().count();
+            if number == line {
+                at += column.min(length);
+                break;
+            }
+            at += length + 1; // the line and its line break
+        }
+        let at = at.min(self.doc.char_len());
+        match ctx {
+            Some(ctx) => self.set_selection(ctx, at, at),
+            None => {
+                self.caret = Caret {
+                    cursor: at,
+                    selection: None,
+                }
+            }
+        }
+    }
+
     pub fn save(&mut self) {
         match self.doc.save() {
             Ok(()) => self.status = format!("Saved {}", self.doc.title()),

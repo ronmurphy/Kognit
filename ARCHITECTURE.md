@@ -193,6 +193,26 @@ a file's answers are data first (`NameReport`, `FileReport`); the text
 the agent reads and the rows the pane draws are both written from them,
 so the two cannot disagree.
 
+**Formatting** (`format.rs`). `format(root, path, text)` returns the
+formatted text, "unchanged", "nothing formats this" or a one-line
+failure, and nothing else in Kognit knows how. Three sources in order:
+the project's command for the ending (`[format]` in `kognit.toml`), a
+built-in formatter, the language's usual program if it is on `PATH`. A
+command is a filter, run with `sh -c`, the text written to its input
+and its output read on threads of their own (a formatter that prints
+while it reads would otherwise deadlock on a full pipe), killed after
+five seconds, and refused if it prints nothing for a text that was not
+empty: a formatter that edits the file in place would otherwise empty
+the document. The built-in one is dprint's TypeScript, JSON and Markdown
+formatters used as libraries (39 crates, about a minute and a half more
+on a clean build). Before formatting it reads the file's own style
+(tabs, indent width, the commoner quote, whether any line ends in a
+semicolon) and configures dprint to match, so the first format of an
+existing file is not a restyling. The editor takes the result through
+`replace_text`, one undo step, with the cursor kept on its line and
+column. Saving calls it only for the user's saves, never for what the
+agent wrote, and not during a turn or a review.
+
 **The Search pane** (`search_pane.rs`) is find in files, built the same
 way: `poll` each frame, the search on a thread of its own, the answer
 over a channel. A search starts a quarter of a second after the last

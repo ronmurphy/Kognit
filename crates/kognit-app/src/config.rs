@@ -48,6 +48,10 @@ pub struct Settings {
     /// Draw indent guides in code (View ▸ Indent guides).
     #[serde(default = "default_true")]
     pub indent_guides: bool,
+    /// Format a document when it is saved (Edit ▸ Format on Save). Off by
+    /// default: a formatter rewrites the file, which should be asked for.
+    #[serde(default)]
+    pub format_on_save: bool,
     /// Whether the Open pane (the list of open documents) is shown.
     #[serde(default = "default_true")]
     pub show_open: bool,
@@ -209,6 +213,7 @@ impl Default for Settings {
             show_files: true,
             minimap: false,
             indent_guides: true,
+            format_on_save: false,
             show_open: true,
             show_chat: true,
             window_size: None,
