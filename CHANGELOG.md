@@ -9,7 +9,23 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### `code_map` on a large JavaScript project - commit: pending
+### `code_map` on a third JavaScript style (plain functions) - commit: pending
+- Brad's GaPon: 24 files of plain global functions loaded by script
+  tags, no classes and no `import`. The suspects were right at once:
+  five, of which three (`showUnreleased`, `setGaponNow`,
+  `resetHoliday`) are named only in comments that say to call them from
+  the browser's console, so they are tools kept on purpose, and two
+  (`keeperSayAll`, `cycleTheme`) appear nowhere else.
+- One thing was wrong, in the "who calls it" lists: uses were placed
+  "in shown" and "in known", which are not functions. A line like
+  `const shown = all ? owned : list.find(b => b.ok)` was read as a
+  function because it has an arrow in it. An arrow function is now one
+  only when `=>` follows its parameters directly. (One false suspect in
+  maped3d went with it: 108 now.)
+- Still not tried: `import` and `export`; neither project uses them.
+- Files: `outline.rs`.
+
+### `code_map` on a large JavaScript project - commit: a22dcd8
 - Brad's maped3d (classic JavaScript: 28 hand-written files, 84,000
   lines, classes, `prototype`, `window.x =`, and three minified
   libraries). The first run was badly wrong: 587 "unused" out of 1,107

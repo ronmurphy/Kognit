@@ -382,9 +382,34 @@ fn strip_words<'a>(line: &'a str, words: &[&str]) -> (&'a str, bool) {
 /// `function (…) {`, `(a, b) => …` or `x => …`, perhaps after `async`.
 fn is_function_value(value: &str) -> bool {
     let (value, _) = strip_words(value.trim_start(), &["async"]);
-    value.starts_with("function")
-        || (value.contains("=>")
-            && (value.starts_with('(') || name_at(value).len() == value.find(' ').unwrap_or(0)))
+    if value.starts_with("function") {
+        return true;
+    }
+    // An arrow function: its parameters, then `=>` straight after them.
+    // (Not `a ? b : list.find(x => x.ok)`, which only holds one.)
+    let after_params = match value.strip_prefix('(') {
+        // `(a, b) => …`: skip to the bracket that closes the first.
+        Some(inside) => {
+            let mut depth = 1;
+            let close = inside.char_indices().find_map(|(i, c)| {
+                match c {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+                (depth == 0).then_some(i)
+            });
+            match close {
+                Some(i) => &inside[i + 1..],
+                None => return false,
+            }
+        }
+        // `x => …`: one name.
+        None => &value[name_at(value).len()..],
+    };
+    let after_params = after_params.trim_start();
+    // TypeScript may put the return type between: `(x): number => …`.
+    after_params.starts_with("=>") || (after_params.starts_with(':') && after_params.contains("=>"))
 }
 
 /// What follows `name` when it is being given a value: the text after
@@ -979,6 +1004,9 @@ module.exports.helper = function (x) {
 window.Bridge = class Bridge {
 };
 window.name = \"x\";
+const shown = pick === 'all' ? owned : (sets.find(b => b.id === pick) || {}).mine;
+const total = (a + b) * list.map(x => x.n).length;
+const twice = x => x * 2;
 ";
         assert_eq!(
             rows("combat.js", js),
@@ -992,6 +1020,7 @@ window.name = \"x\";
                 (23, 0, "window.combat()".to_owned()),
                 (25, 0, "exports.helper()".to_owned()),
                 (27, 0, "class Bridge".to_owned()),
+                (32, 0, "function twice".to_owned()),
             ]
         );
     }
