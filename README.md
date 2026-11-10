@@ -336,6 +336,25 @@ plain text. The file's language goes in front of the word (`retain` in
 a `.rs` file is searched as "rust retain"), so the answer is about that
 language. Also Edit ▸ Look Up in the Web Pane and the palette.
 
+### Code map (Shift+F12)
+
+The **Code map** tab, in the bottom panel, is the project's code as
+lists to click through. **Names** has every function and type, the most
+used first; **Files** every code file; **Unused?** what nothing else
+names (suspects for dead code, to check before removing anything). Pick
+one and the right-hand side shows what is known: for a name, where it is
+defined, each file that uses it with the lines as links, and what it
+calls; for a file, the files it uses, the files that use it, and what it
+defines. Names and files in there are links too, so one can walk from a
+function to its callers to their files. **Shift+F12** in the editor
+asks about the word at the cursor; a search box finds anything by name.
+
+It is the same map the agent's `code_map` tool reads, kept in memory:
+read in the background when a folder opens, and again only when a file
+has changed. It matches names with no compiler (see the tool's notes
+above), follows `import` and `export` between JavaScript modules, and
+leaves third-party folders out of the lists unless searched for.
+
 ### The window
 
 Kognit draws its own title bar: the menus on the left, the folder and file
@@ -365,7 +384,7 @@ cargo run --release -p kognit-app -- /path/to/a/folder
 ```
 
 The window is made of panes (Files, Editor, Chat, Terminal, Tasks,
-Changes, Problems, Logs, Memory, To do, MCP, Usage) you can rearrange: drag a pane by its tab, drop it beside
+Changes, Problems, Logs, Memory, To do, MCP, Usage, Code map) you can rearrange: drag a pane by its tab, drop it beside
 another pane to split or onto a tab bar to stack. View ▸ Layout has two
 presets, **Code first** (editor in the middle) and **Agent first** (chat
 in the middle), and Reset. The arrangement is remembered. To keep one of

@@ -1023,8 +1023,8 @@ impl WorkspaceTools {
     }
 
     /// `code_map`: what is defined where in the project's code and who
-    /// uses it (`codemap.rs`). Read-only; the files are read afresh on a
-    /// thread of their own, since a big project takes a moment.
+    /// uses it (`codemap.rs`). Read-only; done on a thread of its own,
+    /// since reading a big project's files takes a moment.
     async fn code_map(&self, input: &Value) -> ToolOutcome {
         let root = match self.root() {
             Ok(r) => r.to_path_buf(),
@@ -1047,7 +1047,8 @@ impl WorkspaceTools {
         // `spawn_blocking`: reading many files would hold up the async
         // runtime's own threads.
         let answer = tokio::task::spawn_blocking(move || {
-            let map = crate::codemap::CodeMap::build(&root);
+            // The map kept from last time, if no file has changed since.
+            let map = crate::codemap::shared(&root);
             if map.defs.is_empty() {
                 return "No definitions found: this folder has no code in a language \
                         Kognit maps (see the tool's description for the list)."

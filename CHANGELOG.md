@@ -9,7 +9,39 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### `code_map` follows `import` and `export` - commit: pending
+### Code map pane, and the map kept in memory - commit: pending
+- A **Code map** tab in the bottom panel: the map the agent's
+  `code_map` tool reads, as lists to click through. Three lists (every
+  function and type with its uses, every code file, the "Unused?"
+  suspects), a search box, and beside the list what the map knows about
+  the picked row: a name's definition, users (each line a link that
+  opens the editor there) and callees; a file's ties and definitions.
+  Names and files in the right-hand side are links too. A single click
+  picks, a double click opens the definition.
+- **Shift+F12** (Edit ▸ Who Uses This?, and the palette) asks about the
+  word at the cursor. The palette also has Show Code Map; View lists
+  the tab with the other panel tabs.
+- The map is kept in memory, one per open folder, and shared by the
+  pane and the tool (`codemap::shared`): read in the background when a
+  folder opens, then handed out again for as long as a fingerprint of
+  the files (paths, sizes, modification times) is the same. While the
+  pane is on screen it checks every four seconds, so a saved file or
+  an agent's edit shows up by itself.
+- `codemap.rs`: a name's and a file's answers are data
+  (`NameReport`, `FileReport`) that both the agent's text and the pane
+  are written from; the text is unchanged, checked against the previous
+  build's output. A report can be for one exact definition among
+  several of a name, which the pane uses when a row says which is meant.
+- A TypeScript interface's members are "implemented elsewhere", not
+  suspects. Owners are written `Tree::new` for Rust and C++ and
+  `Tree.new` elsewhere (either is understood when asked).
+- Tried in the test copy on the zustand clone: picking, links,
+  Shift+F12, the three lists, search, and a new file appearing in the
+  count four seconds after it was written.
+- Files: `codemap_pane.rs` (new), `codemap.rs`, `layout.rs`, `app.rs`,
+  `palette.rs`, `doc_tools.rs`, docs.
+
+### `code_map` follows `import` and `export` - commit: 62a254f
 - Tried on Brad's CPL (JavaScript modules: four files of his own and
   the Shoelace library, 485 files, under `vendor/`), then on a copy of
   Shoelace outside `vendor/` and on two small open-source projects

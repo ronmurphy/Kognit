@@ -180,9 +180,29 @@ is reached without being named: tests, trait methods, `main`, modules,
 an engine's callbacks. Files come from `git ls-files` when there is a
 repository, so ignored copies and build output are not taken for the
 project; a file too large to read is named in the answer, since what it
-uses then looks unused. Everything is rebuilt per call (under a second
-for 340 files), so there is no cache to go stale. `main.rs` has
-`--code-map` to print the same answers from a terminal.
+uses then looks unused. `main.rs` has `--code-map` to print the same
+answers from a terminal.
+
+The map is kept, one per open folder (`codemap::shared`). Each time it
+is asked for, the project's files are listed and a hash is made of their
+paths, sizes and modification times; if that fingerprint is the kept
+map's, the kept map is handed out (an `Arc`, so the tool and the pane
+hold the same one), else the files are read again. So it cannot be
+stale, and costs a directory listing when nothing changed. A name's and
+a file's answers are data first (`NameReport`, `FileReport`); the text
+the agent reads and the rows the pane draws are both written from them,
+so the two cannot disagree.
+
+**The Code map pane** (`codemap_pane.rs`) follows the Git pane's
+pattern: the app calls `poll` every frame; the map is read on a thread
+of its own when a folder opens and its reply comes back over a channel;
+while the pane is on screen (it notes when it was last drawn) and the
+window has the focus, it asks again every four seconds, and the worker
+answers "unchanged" when `shared` returns the very map the pane has.
+The lists that need every definition's use count are made on the worker
+too. A pick is kept as text (a name with its file and line, or a path),
+not as a place in the map, so it survives the map being read again. A
+click that opens a file returns the same `Jump` a Problems row does.
 
 One tie between files is read instead of guessed (`imports.rs`):
 JavaScript and TypeScript modules say what they take from each other.

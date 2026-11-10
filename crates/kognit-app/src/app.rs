@@ -123,6 +123,8 @@ pub struct KognitApp {
     todo: crate::todo::TodoPane,
     /// The Git pane (beside Files): status, staging, commit, push.
     git: crate::git_pane::GitPane,
+    /// The Code map pane, and the reading of the map in the background.
+    code_map: crate::codemap_pane::CodeMapPane,
     /// The Web pane (beside the Editor): pages read as Markdown.
     web: crate::web_pane::WebPane,
     /// The MCP pane: what the agent does with Kognit's tools.
@@ -254,6 +256,7 @@ impl KognitApp {
             memory: crate::memory::MemoryPane::default(),
             todo: crate::todo::TodoPane::default(),
             git: crate::git_pane::GitPane::default(),
+            code_map: crate::codemap_pane::CodeMapPane::default(),
             web: crate::web_pane::WebPane::default(),
             mcp_pane: crate::mcp_pane::McpPane::default(),
             usage_pane: crate::usage_pane::UsagePane::default(),
@@ -1433,6 +1436,10 @@ impl KognitApp {
                     self.look_up(ctx);
                     ui.close();
                 }
+                if item(ui, true, "Who Uses This? (Code Map)", "Shift+F12") {
+                    self.who_uses();
+                    ui.close();
+                }
                 if item(ui, self.nav.can_go_back(), "Back", "Alt+Left") {
                     self.navigate(false, ctx);
                     ui.close();
@@ -1557,7 +1564,7 @@ impl KognitApp {
                 if ui
                     .add(
                         egui::Button::new(format!(
-                            "{} Panel (Terminal, Tasks, Changes, Problems, Logs, Memory, To do, MCP, Usage)",
+                            "{} Panel (Terminal, Tasks, Changes, Problems, Logs, Memory, To do, MCP, Usage, Code map)",
                             tick(self.settings.terminal_open)
                         ))
                         .shortcut_text("Ctrl+`"),
@@ -1587,6 +1594,12 @@ impl KognitApp {
                         crate::layout::Pane::Usage,
                         "Tokens Claude Code has used on this computer, by day, and this \
                          session's context and plan limits.",
+                    ),
+                    (
+                        crate::layout::Pane::CodeMap,
+                        "Who uses each function and type, what each file is tied to, \
+                         and what looks unused. Shift+F12 asks about the word at the \
+                         cursor.",
                     ),
                 ] {
                     let showing = self.settings.terminal_open
@@ -1909,6 +1922,28 @@ impl KognitApp {
         self.web.look_up(ctx, &self.rt, &terms);
         self.show_web();
         self.status = format!("Looking up \"{terms}\" in the Web pane");
+    }
+
+    /// Shift+F12: ask the Code map pane who uses the word at the cursor
+    /// (or the selection).
+    fn who_uses(&mut self) {
+        let Some(word) = self.editor.lookup_text() else {
+            self.status = "Put the cursor on a name to see who uses it".into();
+            return;
+        };
+        if self.files.root().is_none() {
+            self.status = "Open a folder: the code map is of a project".into();
+            return;
+        }
+        self.code_map.ask(&word);
+        self.show_code_map();
+        self.status = format!("Who uses \"{word}\": see the Code map pane");
+    }
+
+    /// Show the bottom panel on its Code map tab.
+    fn show_code_map(&mut self) {
+        self.settings.terminal_open = true;
+        crate::layout::activate(&mut self.layout, crate::layout::Pane::CodeMap);
     }
 
     /// The file and line the cursor is on, if the document is a file.
@@ -2452,6 +2487,13 @@ impl KognitApp {
                     Pane::Web => self.web.ui(ui, p, &self.rt),
                     Pane::Mcp => self.mcp_pane.ui(ui, p, &self.chat.mcp_activity()),
                     Pane::Usage => self.usage_pane.ui(ui, p, self.chat.usage()),
+                    Pane::CodeMap => {
+                        // A link in it opens a file at a line, like a row
+                        // of the Problems tab.
+                        if let Some(place) = self.code_map.ui(ui, p) {
+                            *jump = Some(place);
+                        }
+                    }
                 }
             });
     }
@@ -3618,6 +3660,15 @@ impl KognitApp {
         }) {
             self.look_up(ctx);
         }
+        // Shift+F12: who uses the word at the cursor (the Code map pane).
+        if ctx.input_mut(|i| {
+            i.consume_shortcut(&egui::KeyboardShortcut::new(
+                egui::Modifiers::SHIFT,
+                egui::Key::F12,
+            ))
+        }) {
+            self.who_uses();
+        }
         // The Run button's keys: F5 starts the project's pinned tool,
         // Shift+F5 stops it. (Shift first: a plain F5 also matches it.)
         {
@@ -3766,6 +3817,11 @@ impl KognitApp {
             C::Find => self.editor.open_find(),
             C::GoToLine => self.editor.open_goto(),
             C::LookUp => self.look_up(ctx),
+            C::WhoUses => self.who_uses(),
+            C::ShowCodeMap => {
+                self.show_code_map();
+                self.code_map.focus_search();
+            }
             C::GoBack => self.navigate(false, ctx),
             C::GoForward => self.navigate(true, ctx),
             C::SelectAll => self.editor.select_all(ctx),
@@ -4275,6 +4331,9 @@ impl eframe::App for KognitApp {
                 crate::git_pane::Action::AskAgent(text) => self.draft_for_agent(&text),
             }
         }
+        // The code map is read when a folder opens, and kept fresh while
+        // its pane is on screen.
+        self.code_map.poll(ctx, self.files.root());
         layout::set_visible(&mut self.layout, Pane::Chat, self.settings.show_chat);
         for pane in Pane::BOTTOM {
             layout::set_visible(&mut self.layout, pane, self.settings.terminal_open);

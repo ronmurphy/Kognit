@@ -22,12 +22,15 @@
 //! file only where that file imports it (`imports.rs`), and the files a
 //! file leans on are the ones it imports from.
 //!
-//! The map is built from the files on disk each time it is asked for,
-//! which takes milliseconds for a project of ordinary size and means it
-//! is never stale.
+//! The map is read from the files on disk, which takes milliseconds for
+//! a project of ordinary size. [`shared`] keeps the last one, for the
+//! agent's tool and the Code map pane alike, and hands it out again for
+//! as long as no file has changed (their paths, sizes and times are
+//! compared), so an answer is never stale and seldom waits.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use crate::imports::Module;
 use crate::workspace::{display_rel, walk_files};
@@ -141,7 +144,7 @@ pub struct Def {
 impl Def {
     /// A function (its uses are calls) rather than a type, a module or a
     /// signal.
-    fn is_function(&self) -> bool {
+    pub fn is_function(&self) -> bool {
         matches!(self.form, Form::PlainCall | Form::AnyCall)
     }
 }
@@ -433,13 +436,142 @@ pub struct CodeMap {
     skipped: Vec<String>,
 }
 
+/// Everything about one name: see [`CodeMap::name_report`].
+pub struct NameReport {
+    /// The definitions asked about (places in `CodeMap::defs`). Several
+    /// when they share the name: the uses are then of any of them.
+    pub defs: Vec<usize>,
+    /// How many more definitions have the same name and were not asked
+    /// about. Where they cannot be told apart (no owner, no import to go
+    /// by), their uses are counted here too.
+    pub sharing: usize,
+    /// The files that use it, the one with the most uses first.
+    pub users: Vec<FileUses>,
+    /// For a function nothing calls: the files that write its name with
+    /// no call (handed over by name, or named in text), and the lines.
+    pub named: Vec<(usize, Vec<usize>)>,
+    /// For one function: the project's functions it calls, the most
+    /// called first.
+    pub calls: Option<Vec<Callee>>,
+}
+
+impl NameReport {
+    /// The uses in all the files together.
+    pub fn total_uses(&self) -> u32 {
+        self.users.iter().map(|u| u.uses).sum()
+    }
+}
+
+/// One file's uses of a name.
+pub struct FileUses {
+    /// The file, by number.
+    pub file: usize,
+    pub uses: u32,
+    /// Where: the lines, grouped by the function they are in (the first
+    /// few hundred).
+    pub places: Vec<Place>,
+}
+
+/// Lines of one file that are in one function.
+pub struct Place {
+    /// The function (its place in `CodeMap::defs`); `None` for code at
+    /// the top of the file.
+    pub inside: Option<usize>,
+    pub lines: Vec<usize>,
+}
+
+/// A function of the project that another one calls.
+pub struct Callee {
+    pub name: String,
+    /// Its definitions (places in `CodeMap::defs`): several when the
+    /// name is shared and the call may be of any of them.
+    pub defs: Vec<usize>,
+    /// How many times it is called.
+    pub count: u32,
+}
+
+/// Everything about one file: see [`CodeMap::file_report`].
+pub struct FileReport {
+    /// The file, by number.
+    pub file: usize,
+    pub defines: Vec<Defined>,
+    /// The files it uses code from, and the files that use its code.
+    pub leans_on: Vec<Tie>,
+    pub used_by: Vec<Tie>,
+    /// What it imports that is not a file that was read: packages.
+    pub outside: Vec<String>,
+}
+
+/// One definition in a file's report.
+pub struct Defined {
+    /// Its place in `CodeMap::defs`.
+    pub def: usize,
+    pub uses: u32,
+    /// For a function: how often its name is written with no call.
+    pub passed: u32,
+    /// How many other definitions have the same name (the uses may be
+    /// theirs).
+    pub sharing: usize,
+}
+
+impl Defined {
+    /// "3 uses", or for a function that is only handed over by name,
+    /// "0 calls, but named 1 time".
+    pub fn uses_text(&self) -> String {
+        if self.uses == 0 && self.passed > 0 {
+            format!("0 calls, but named {}", plural(self.passed, "time"))
+        } else {
+            plural(self.uses, "use")
+        }
+    }
+}
+
+/// A tie between two files.
+pub struct Tie {
+    /// The other file, by number.
+    pub file: usize,
+    pub uses: u32,
+    /// The names a JavaScript `import` takes ("everything" for the whole
+    /// file). Empty for a tie found by name alone.
+    pub names: Vec<String>,
+}
+
+impl Tie {
+    /// "5 uses (imports load, save)".
+    pub fn text(&self) -> String {
+        let imports = match self.names.len() {
+            0 => String::new(),
+            n if n > MAX_NAMES_SHOWN => format!(
+                "imports {} and {} more",
+                self.names[..MAX_NAMES_SHOWN].join(", "),
+                n - MAX_NAMES_SHOWN
+            ),
+            _ => format!("imports {}", self.names.join(", ")),
+        };
+        match (self.uses, imports.is_empty()) {
+            // `import './setup.js'`: loaded, and nothing taken.
+            (0, true) => "imported for what it does when loaded".to_owned(),
+            (_, true) => plural(self.uses, "use"),
+            // Imported, and nothing of it seen in use: a variable Kognit
+            // does not follow, or an import left behind.
+            (0, false) => imports,
+            (_, false) => format!("{} ({imports})", plural(self.uses, "use")),
+        }
+    }
+}
+
 impl CodeMap {
     /// Read the project's files and build the map.
     pub fn build(root: &Path) -> CodeMap {
+        Self::build_from(root, project_files(root))
+    }
+
+    /// Build the map from a list of the project's files (`project_files`).
+    fn build_from(root: &Path, paths: Vec<std::path::PathBuf>) -> CodeMap {
         let mut files = Vec::new();
         let mut skipped = Vec::new();
         let mut total = 0u64;
-        for path in project_files(root) {
+        for path in paths {
             let comment = crate::outline::code_comment(Some(&path));
             let ext = path
                 .extension()
@@ -733,17 +865,23 @@ impl CodeMap {
     /// The definitions nothing else mentions and nothing else is known to
     /// reach, in file and line order.
     pub fn possibly_unused(&self) -> Vec<&Def> {
-        self.defs
-            .iter()
-            .filter(|d| d.reached_by.is_none() && !self.mentioned_at_all(d))
-            // A class written in several parts (`Partial Class`), one of
-            // them generated or otherwise reached, is one class.
-            .filter(|d| {
-                d.form != Form::Mention
+        self.suspects().into_iter().map(|d| &self.defs[d]).collect()
+    }
+
+    /// The same, as places in `defs`.
+    pub fn suspects(&self) -> Vec<usize> {
+        let is_suspect = |d: &Def| {
+            d.reached_by.is_none()
+                && !self.mentioned_at_all(d)
+                // A class written in several parts (`Partial Class`), one
+                // of them generated or otherwise reached, is one class.
+                && (d.form != Form::Mention
                     || !self.by_name[&d.name]
                         .iter()
-                        .any(|&other| self.defs[other].reached_by.is_some())
-            })
+                        .any(|&other| self.defs[other].reached_by.is_some()))
+        };
+        (0..self.defs.len())
+            .filter(|&d| is_suspect(&self.defs[d]))
             .collect()
     }
 
@@ -830,11 +968,10 @@ impl CodeMap {
         out
     }
 
-    /// Everything about one name: where it is defined, who uses it (by
-    /// file and by the function the use is in) and, for a function, what
-    /// it calls in turn. `Tree::new` or `Tree.new` asks for the `new`
-    /// that belongs to `Tree` only.
-    pub fn about_name(&self, asked: &str) -> String {
+    /// The definitions `asked` names: `load`, or `Tree::new` (`Tree.new`)
+    /// for the `new` that belongs to `Tree` only. When there is none, the
+    /// error says what was found instead.
+    fn definitions_named(&self, asked: &str) -> Result<Vec<usize>, String> {
         let asked = asked.trim();
         let (owner, name) = match asked.rsplit_once("::").or_else(|| asked.rsplit_once('.')) {
             Some((owner, name)) if !owner.is_empty() && !name.is_empty() => {
@@ -852,14 +989,14 @@ impl CodeMap {
                 .take(12)
                 .map(String::as_str)
                 .collect();
-            return if near.is_empty() {
+            return Err(if near.is_empty() {
                 format!("No definition named `{name}` was found in the project's code.")
             } else {
                 format!(
                     "No definition named `{name}`. Names containing it: {}.",
                     near.join(", ")
                 )
-            };
+            });
         };
         let ids: Vec<usize> = match owner {
             Some(owner) => all
@@ -878,7 +1015,7 @@ impl CodeMap {
                 .collect();
             owners.sort();
             owners.dedup();
-            return format!(
+            return Err(format!(
                 "No `{name}` belongs to `{}`. `{name}` is defined {}, belonging to: {}.",
                 owner.unwrap_or_default(),
                 plural(all.len() as u32, "time"),
@@ -887,10 +1024,106 @@ impl CodeMap {
                 } else {
                     owners.join(", ")
                 }
-            );
+            ));
         }
+        Ok(ids)
+    }
+
+    /// Everything about one name, as data: where it is defined, who uses
+    /// it (by file and by the function the use is in) and, for a
+    /// function, what it calls in turn. `Tree::new` or `Tree.new` asks
+    /// for the `new` that belongs to `Tree` only. The error is a sentence
+    /// saying that nothing has that name, with the near misses.
+    pub fn name_report(&self, asked: &str) -> Result<NameReport, String> {
+        Ok(self.report_of(self.definitions_named(asked)?))
+    }
+
+    /// The report for the definitions `ids` (places in `defs`, at least
+    /// one, all of one name): for one of several that share a name, when
+    /// it is known which is meant.
+    pub fn report_of(&self, ids: Vec<usize>) -> NameReport {
+        let mut users = Vec::new();
+        for (f, file) in self.files.iter().enumerate() {
+            // When several definitions share the name, a use in this file
+            // may be of any of them: take the one that sees the most
+            // here (each looks only where its own type is named).
+            let Some((uses, best)) = ids
+                .iter()
+                .map(|&d| (self.uses_in(&self.defs[d], f), &self.defs[d]))
+                .max_by_key(|(uses, _)| *uses)
+                .filter(|(uses, _)| *uses > 0)
+            else {
+                continue;
+            };
+            // What to look for here: a JavaScript import may give it
+            // another name.
+            let Some((written, form)) = self.written_as(best, f) else {
+                continue;
+            };
+            let text_lines: Vec<&str> = file.text.lines().collect();
+            // The lines, grouped by the function each is in, so the reader
+            // sees who calls it and can open the right place at once.
+            let lines = lines_with(file, written, |dotted, follow| form.matches(dotted, follow))
+                .into_iter()
+                // The definition's own line is not a use.
+                .filter(|l| {
+                    !ids.iter()
+                        .any(|&d| self.defs[d].file == f && self.defs[d].line == *l)
+                });
+            let mut places: Vec<Place> = Vec::new();
+            for line in lines.take(MAX_LINES_KEPT) {
+                let inside = self.function_at(f, &text_lines, line);
+                match places.last_mut() {
+                    Some(last) if last.inside == inside => last.lines.push(line),
+                    _ => places.push(Place {
+                        inside,
+                        lines: vec![line],
+                    }),
+                }
+            }
+            users.push(FileUses {
+                file: f,
+                uses,
+                places,
+            });
+        }
+        // Most uses first; then by path, so the order never shifts.
+        users.sort_by(|a, b| {
+            let paths = || self.files[a.file].rel.cmp(&self.files[b.file].rel);
+            b.uses.cmp(&a.uses).then_with(paths)
+        });
+        // A function handed over by name (`addEventListener('click',
+        // save)`) is used without ever being called in the text.
+        let named = if users.is_empty() {
+            self.named_without_a_call(&ids)
+        } else {
+            Vec::new()
+        };
+        // The other direction, for one function: what it calls.
+        let calls = match ids[..] {
+            [only] if self.defs[only].is_function() => Some(self.calls_of(&self.defs[only])),
+            _ => None,
+        };
+        // Definitions of the same name that were not asked about.
+        let sharing = self.by_name[&self.defs[ids[0]].name].len() - ids.len();
+        NameReport {
+            defs: ids,
+            sharing,
+            users,
+            named,
+            calls,
+        }
+    }
+
+    /// [`CodeMap::name_report`] written out, for the agent's tool and the
+    /// terminal.
+    pub fn about_name(&self, asked: &str) -> String {
+        let report = match self.name_report(asked) {
+            Ok(report) => report,
+            Err(nothing) => return nothing,
+        };
         let mut out = String::new();
-        for &id in &ids {
+        for &id in &report.defs {
             let d = &self.defs[id];
             let of = match d.owners.first() {
                 Some(owner) => format!(" (of {owner})"),
@@ -905,118 +1138,113 @@ impl CodeMap {
             }
             out.push('\n');
         }
-        if ids.len() > 1 {
+        let first = &self.defs[report.defs[0]];
+        if report.defs.len() > 1 {
             out.push_str(&format!(
                 "{} definitions share this name: the uses below are of any of them. \
-                 Ask for `Owner::{name}` to look at one.\n",
-                ids.len()
+                 Ask for `Owner::{}` to look at one.\n",
+                report.defs.len(),
+                first.name
             ));
         }
-        let first = &self.defs[ids[0]];
-        let mut total = 0;
-        let mut rows = Vec::new();
-        for (f, file) in self.files.iter().enumerate() {
-            // When several definitions share the name, a use in this file
-            // may be of any of them: take the one that sees the most
-            // here (each looks only where its own type is named).
-            let Some((uses, best)) = ids
-                .iter()
-                .map(|&d| (self.uses_in(&self.defs[d], f), &self.defs[d]))
-                .max_by_key(|(uses, _)| *uses)
-                .filter(|(uses, _)| *uses > 0)
-            else {
-                continue;
-            };
-            total += uses;
-            // What to look for here: a JavaScript import may give it
-            // another name.
-            let Some((written, form)) = self.written_as(best, f) else {
-                continue;
-            };
-            let text_lines: Vec<&str> = file.text.lines().collect();
-            // The lines, grouped by the function each is in, so the agent
-            // sees who calls it and can open the right place at once.
-            let lines = lines_with(file, written, |dotted, follow| form.matches(dotted, follow))
-                .into_iter()
-                // The definition's own line is not a use.
-                .filter(|l| {
-                    !ids.iter()
-                        .any(|&d| self.defs[d].file == f && self.defs[d].line == *l)
-                });
-            let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
-            for line in lines.take(MAX_LINES_SHOWN) {
-                let inside = self
-                    .function_at(f, &text_lines, line)
-                    .map_or("at the top", |d| &d.name);
-                match groups.last_mut() {
-                    Some((last, list)) if *last == inside => list.push(line),
-                    _ => groups.push((inside, vec![line])),
-                }
-            }
-            let places: Vec<String> = groups
-                .iter()
-                .map(|(inside, list)| {
-                    let list: Vec<String> = list.iter().map(|l| l.to_string()).collect();
-                    let list = list.join(", ");
-                    if *inside == "at the top" {
-                        format!("at the top: {list}")
-                    } else {
-                        format!("in {inside}: {list}")
-                    }
-                })
-                .collect();
-            rows.push((
-                uses,
-                format!("- {}: {uses} ({})\n", file.rel, places.join("; ")),
-            ));
-        }
-        if rows.is_empty() {
+        if report.users.is_empty() {
             let kind = if first.is_function() {
                 "called"
             } else {
                 "used"
             };
             out.push_str(&format!("Not {kind} anywhere in the files read.\n"));
-            // A function handed over by name (`addEventListener('click',
-            // save)`) is used without ever being called in the text.
-            let named = self.named_without_a_call(&ids);
-            if !named.is_empty() {
+            if !report.named.is_empty() {
                 out.push_str(
                     "Its name is written without a call (passed as a value, or in text):\n",
                 );
-                out.push_str(&named);
+                for (file, lines) in report.named.iter().take(10) {
+                    let lines = lines.iter().take(MAX_LINES_SHOWN);
+                    let lines: Vec<String> = lines.map(|l| l.to_string()).collect();
+                    out.push_str(&format!(
+                        "- {}: {}\n",
+                        self.files[*file].rel,
+                        lines.join(", ")
+                    ));
+                }
+                if report.named.len() > 10 {
+                    out.push_str(&format!("(and {} more files)\n", report.named.len() - 10));
+                }
             }
         } else {
-            rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
             let word = if first.is_function() { "call" } else { "use" };
             out.push_str(&format!(
                 "{} in {}:\n",
-                plural(total, word),
-                plural(rows.len() as u32, "file")
+                plural(report.total_uses(), word),
+                plural(report.users.len() as u32, "file")
             ));
-            for (_, row) in rows.iter().take(40) {
-                out.push_str(row);
+            for user in report.users.iter().take(40) {
+                // The first dozen lines of the file, in their groups. (The
+                // report holds more, for the pane.)
+                let mut left = MAX_LINES_SHOWN;
+                let mut places: Vec<String> = Vec::new();
+                for place in &user.places {
+                    if left == 0 {
+                        break;
+                    }
+                    let lines: Vec<String> = place
+                        .lines
+                        .iter()
+                        .take(left)
+                        .map(|l| l.to_string())
+                        .collect();
+                    left -= lines.len();
+                    let lines = lines.join(", ");
+                    places.push(match place.inside {
+                        Some(function) => format!("in {}: {lines}", self.defs[function].name),
+                        None => format!("at the top: {lines}"),
+                    });
+                }
+                out.push_str(&format!(
+                    "- {}: {} ({})\n",
+                    self.files[user.file].rel,
+                    user.uses,
+                    places.join("; ")
+                ));
             }
-            if rows.len() > 40 {
-                out.push_str(&format!("(and {} more files)\n", rows.len() - 40));
+            if report.users.len() > 40 {
+                out.push_str(&format!("(and {} more files)\n", report.users.len() - 40));
             }
         }
-        // The other direction, for one function: what it calls.
-        if let [only] = ids[..] {
-            let def = &self.defs[only];
-            if def.is_function() {
-                out.push_str(&self.calls_of(def));
+        match &report.calls {
+            Some(calls) if calls.is_empty() => {
+                out.push_str("It calls none of the project's own functions.\n");
             }
+            Some(calls) => {
+                out.push_str(&format!(
+                    "It calls {} of the project's own:\n",
+                    plural(calls.len() as u32, "function")
+                ));
+                const MAX: usize = 30;
+                for callee in calls.iter().take(MAX) {
+                    let place = match callee.defs[..] {
+                        [one] => {
+                            let d = &self.defs[one];
+                            format!("{}:{}", self.files[d.file].rel, d.line)
+                        }
+                        _ => format!("one of {} definitions", callee.defs.len()),
+                    };
+                    out.push_str(&format!("- {} ({place}): {}\n", callee.name, callee.count));
+                }
+                if calls.len() > MAX {
+                    out.push_str(&format!("(and {} more)\n", calls.len() - MAX));
+                }
+            }
+            None => {}
         }
         out.push_str(CAVEAT);
         out
     }
 
     /// Where a function's name is written with no call, for the functions
-    /// `ids`: a row per file with the line numbers.
-    fn named_without_a_call(&self, ids: &[usize]) -> String {
-        let mut out = String::new();
-        let mut rows = 0;
+    /// `ids`: each file with the line numbers.
+    fn named_without_a_call(&self, ids: &[usize]) -> Vec<(usize, Vec<usize>)> {
+        let mut rows = Vec::new();
         for (f, file) in self.files.iter().enumerate() {
             // The first of the definitions this file can reach.
             let reached = ids.iter().find_map(|&d| {
@@ -1033,28 +1261,20 @@ impl CodeMap {
             let named = |dotted: bool, follow: Follow| {
                 follow != Follow::Call && !(dotted && form == Form::PlainCall)
             };
-            let lines: Vec<String> = lines_with(file, name, named)
+            let lines: Vec<usize> = lines_with(file, name, named)
                 .into_iter()
                 .filter(|l| {
                     !self.defs[file.defs.clone()]
                         .iter()
                         .any(|d| d.line == *l && d.name == def.name)
                 })
-                .take(MAX_LINES_SHOWN)
-                .map(|l| l.to_string())
+                .take(MAX_LINES_KEPT)
                 .collect();
-            if lines.is_empty() {
-                continue;
-            }
-            rows += 1;
-            if rows <= 10 {
-                out.push_str(&format!("- {}: {}\n", file.rel, lines.join(", ")));
+            if !lines.is_empty() {
+                rows.push((f, lines));
             }
         }
-        if rows > 10 {
-            out.push_str(&format!("(and {} more files)\n", rows - 10));
-        }
-        out
+        rows
     }
 
     /// The function line `line` of a file is in. `lines` is the file's
@@ -1064,20 +1284,22 @@ impl CodeMap {
     /// function's own first line. That finds the outer function for a
     /// line after an inner one has ended, and none at all for code at the
     /// top of the file.
-    fn function_at(&self, file: usize, lines: &[&str], line: usize) -> Option<&Def> {
-        let defs = &self.defs[self.files[file].defs.clone()];
+    fn function_at(&self, file: usize, lines: &[&str], line: usize) -> Option<usize> {
+        // The file's definitions, as places in `defs`.
+        let ids = self.files[file].defs.clone();
         let indent_at = |l: usize| lines.get(l - 1).map_or(0, |text| indent_of(text));
         // A function written on one line holds its own line.
-        let on_the_line = |d: &&Def| d.line == line && d.is_function();
-        if let Some(def) = defs.iter().find(on_the_line) {
-            return Some(def);
+        let on_the_line = |id: &usize| self.defs[*id].line == line && self.defs[*id].is_function();
+        if let Some(id) = ids.clone().find(on_the_line) {
+            return Some(id);
         }
         // Walk up from the line. `floor` is the least indentation seen on
         // the way: a function whose first line is not left of all of it
         // has ended before the line.
         let mut floor = indent_at(line);
         let mut above = line;
-        for def in defs.iter().rev().filter(|d| d.line < line) {
+        for id in ids.rev().filter(|&id| self.defs[id].line < line) {
+            let def = &self.defs[id];
             for l in (def.line + 1..above).rev() {
                 let text = lines.get(l - 1).copied().unwrap_or("");
                 if counts_for_indentation(text, self.files[file].comment) {
@@ -1090,7 +1312,7 @@ impl CodeMap {
             }
             let indent = indent_at(def.line);
             if def.is_function() && indent < floor {
-                return Some(def);
+                return Some(id);
             }
             floor = floor.min(indent);
         }
@@ -1100,7 +1322,7 @@ impl CodeMap {
     /// What `def`, a function, calls: the project's own functions and
     /// macros named in its body, which runs from its line to the next
     /// definition that is no deeper.
-    fn calls_of(&self, def: &Def) -> String {
+    fn calls_of(&self, def: &Def) -> Vec<Callee> {
         let file = &self.files[def.file];
         let end = self
             .defs
@@ -1143,76 +1365,47 @@ impl CodeMap {
                 }
             },
         );
-        if called.is_empty() {
-            return "It calls none of the project's own functions.\n".to_owned();
-        }
-        let mut rows: Vec<(u32, &str)> = called.into_iter().map(|(n, c)| (c, n)).collect();
-        rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
-        let mut out = format!(
-            "It calls {} of the project's own:\n",
-            plural(rows.len() as u32, "function")
-        );
-        const MAX: usize = 30;
-        for (count, name) in rows.iter().take(MAX) {
-            let ids = &self.by_name[*name];
-            let place = match ids[..] {
-                [one] => {
-                    let d = &self.defs[one];
-                    format!("{}:{}", self.files[d.file].rel, d.line)
-                }
-                _ => format!("one of {} definitions", ids.len()),
-            };
-            out.push_str(&format!("- {name} ({place}): {count}\n"));
-        }
-        if rows.len() > MAX {
-            out.push_str(&format!("(and {} more)\n", rows.len() - MAX));
-        }
-        out
+        let mut calls: Vec<Callee> = called
+            .into_iter()
+            .map(|(name, count)| Callee {
+                name: name.to_owned(),
+                defs: self.by_name[name].clone(),
+                count,
+            })
+            .collect();
+        // Most called first (`Reverse` turns the order round); the sort
+        // keeps the names in order within one count.
+        calls.sort_by_key(|callee| std::cmp::Reverse(callee.count));
+        calls
     }
 
-    /// One file: what it defines (and how used each is), which files it
-    /// leans on, and which lean on it.
-    pub fn about_file(&self, rel: &str) -> String {
+    /// One file, as data: what it defines (and how used each is), which
+    /// files it leans on, and which lean on it. `None` if `rel` is not a
+    /// file that was read.
+    pub fn file_report(&self, rel: &str) -> Option<FileReport> {
         let wanted = rel.trim().trim_start_matches("./");
-        let Some(index) = self.files.iter().position(|f| f.rel == wanted) else {
-            return format!(
-                "`{wanted}` is not among the files read (code, or a scene or page that \
-                 names code). Give the path from the project folder."
-            );
-        };
-        let mut out = format!("{}\n", self.files[index].rel);
-        let mine: Vec<&Def> = self.defs.iter().filter(|d| d.file == index).collect();
-        if mine.is_empty() {
-            out.push_str("\nDefines nothing Kognit recognises.\n");
-        } else {
-            out.push_str(&format!("\nDefines {}:\n", mine.len()));
-            for d in &mine {
-                let uses: u32 = (0..self.files.len()).map(|f| self.uses_in(d, f)).sum();
-                let mut note = plural(uses, "use");
-                // A function never called in the text may still be handed
-                // over by name (`addEventListener('click', save)`).
-                let named = self.passed_by_name(d);
-                if uses == 0 && named > 0 && d.is_function() {
-                    note = format!("0 calls, but named {}", plural(named, "time"));
+        let index = self.files.iter().position(|f| f.rel == wanted)?;
+        let defines = self.files[index]
+            .defs
+            .clone()
+            .map(|id| {
+                let d = &self.defs[id];
+                Defined {
+                    def: id,
+                    uses: self.uses_of(d),
+                    // A function never called in the text may still be
+                    // handed over by name (`addEventListener('click', save)`).
+                    passed: if d.is_function() {
+                        self.passed_by_name(d)
+                    } else {
+                        0
+                    },
+                    // A count that may belong to another definition of
+                    // the same name has to say so.
+                    sharing: self.by_name[&d.name].len() - 1,
                 }
-                // A count that may belong to another definition of the
-                // same name has to say so.
-                let sharing = self.by_name[&d.name].len() - 1;
-                if sharing > 0 {
-                    note.push_str(&format!(
-                        " of this name, shared with {}",
-                        plural(sharing as u32, "other definition")
-                    ));
-                }
-                if let Some(why) = d.reached_by {
-                    note.push_str(&format!(", {why}"));
-                }
-                out.push_str(&format!(
-                    "- line {}: {} {} ({note})\n",
-                    d.line, d.keyword, d.name
-                ));
-            }
-        }
+            })
+            .collect();
         // Names with a single definition tie two files together; a name
         // defined in several places cannot say which file is meant. (A
         // JavaScript module's own things can: the import says which.)
@@ -1247,7 +1440,7 @@ impl CodeMap {
         }
         // What the `import` statements say, for JavaScript: a tie that is
         // written down, whether or not a use was counted.
-        let mut outside: Vec<&str> = Vec::new();
+        let mut outside: Vec<String> = Vec::new();
         for (f, file) in self.files.iter().enumerate() {
             for import in file.module.iter().flat_map(|m| &m.imports) {
                 let names = match import.target {
@@ -1258,7 +1451,7 @@ impl CodeMap {
                         &mut used_by.entry(f).or_default().1
                     }
                     None if f == index => {
-                        outside.push(&import.source);
+                        outside.push(import.source.clone());
                         continue;
                     }
                     _ => continue,
@@ -1269,63 +1462,157 @@ impl CodeMap {
                 }
             }
         }
-        for (title, edges) in [("Uses code from", leans_on), ("Used by", used_by)] {
-            if edges.is_empty() {
+        outside.sort();
+        outside.dedup();
+        // Most uses first; then by path.
+        let in_order = |ties: Ties| {
+            let mut ties: Vec<Tie> = ties
+                .into_iter()
+                .map(|(file, (uses, mut names))| {
+                    names.sort();
+                    names.dedup();
+                    let names = names.into_iter().map(str::to_owned).collect();
+                    Tie { file, uses, names }
+                })
+                .collect();
+            ties.sort_by(|a, b| {
+                let paths = || self.files[a.file].rel.cmp(&self.files[b.file].rel);
+                b.uses.cmp(&a.uses).then_with(paths)
+            });
+            ties
+        };
+        Some(FileReport {
+            file: index,
+            defines,
+            leans_on: in_order(leans_on),
+            used_by: in_order(used_by),
+            outside,
+        })
+    }
+
+    /// [`CodeMap::file_report`] written out, for the agent's tool and the
+    /// terminal.
+    pub fn about_file(&self, rel: &str) -> String {
+        let Some(report) = self.file_report(rel) else {
+            return format!(
+                "`{}` is not among the files read (code, or a scene or page that \
+                 names code). Give the path from the project folder.",
+                rel.trim().trim_start_matches("./")
+            );
+        };
+        let mut out = format!("{}\n", self.files[report.file].rel);
+        if report.defines.is_empty() {
+            out.push_str("\nDefines nothing Kognit recognises.\n");
+        } else {
+            out.push_str(&format!("\nDefines {}:\n", report.defines.len()));
+            for defined in &report.defines {
+                let d = &self.defs[defined.def];
+                let mut note = defined.uses_text();
+                if defined.sharing > 0 {
+                    note.push_str(&format!(
+                        " of this name, shared with {}",
+                        plural(defined.sharing as u32, "other definition")
+                    ));
+                }
+                if let Some(why) = d.reached_by {
+                    note.push_str(&format!(", {why}"));
+                }
+                out.push_str(&format!(
+                    "- line {}: {} {} ({note})\n",
+                    d.line, d.keyword, d.name
+                ));
+            }
+        }
+        for (title, ties) in [
+            ("Uses code from", &report.leans_on),
+            ("Used by", &report.used_by),
+        ] {
+            if ties.is_empty() {
                 out.push_str(&format!("\n{title}: no other file.\n"));
                 continue;
             }
-            let mut edges: Vec<(u32, &str, Vec<&str>)> = edges
-                .into_iter()
-                .map(|(f, (uses, names))| (uses, self.files[f].rel.as_str(), names))
-                .collect();
-            edges.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
             out.push_str(&format!(
                 "\n{title} {}:\n",
-                plural(edges.len() as u32, "file")
+                plural(ties.len() as u32, "file")
             ));
             const MAX: usize = 30;
-            for (uses, rel, names) in edges.iter_mut().take(MAX) {
-                names.sort();
-                names.dedup();
-                let imports = match names.len() {
-                    0 => String::new(),
-                    n if n > MAX_NAMES_SHOWN => format!(
-                        "imports {} and {} more",
-                        names[..MAX_NAMES_SHOWN].join(", "),
-                        n - MAX_NAMES_SHOWN
-                    ),
-                    _ => format!("imports {}", names.join(", ")),
-                };
-                let row = match (*uses, imports.is_empty()) {
-                    // `import './setup.js'`: loaded, and nothing taken.
-                    (0, true) => "imported for what it does when loaded".to_owned(),
-                    (_, true) => plural(*uses, "use"),
-                    // Imported, and nothing of it seen in use: a variable
-                    // Kognit does not follow, or an import left behind.
-                    (0, false) => imports,
-                    (_, false) => format!("{} ({imports})", plural(*uses, "use")),
-                };
-                out.push_str(&format!("- {rel}: {row}\n"));
+            for tie in ties.iter().take(MAX) {
+                out.push_str(&format!("- {}: {}\n", self.files[tie.file].rel, tie.text()));
             }
-            if edges.len() > MAX {
-                out.push_str(&format!("(and {} more)\n", edges.len() - MAX));
+            if ties.len() > MAX {
+                out.push_str(&format!("(and {} more)\n", ties.len() - MAX));
             }
         }
-        if !outside.is_empty() {
-            outside.sort();
-            outside.dedup();
-            let more = match outside.len().saturating_sub(MAX_NAMES_SHOWN) {
+        if !report.outside.is_empty() {
+            let more = match report.outside.len().saturating_sub(MAX_NAMES_SHOWN) {
                 0 => String::new(),
                 n => format!(" and {n} more"),
             };
-            outside.truncate(MAX_NAMES_SHOWN);
+            let shown: Vec<&str> = report
+                .outside
+                .iter()
+                .take(MAX_NAMES_SHOWN)
+                .map(String::as_str)
+                .collect();
             out.push_str(&format!(
                 "\nAlso imports from outside the files read (packages): {}{more}.\n",
-                outside.join(", ")
+                shown.join(", ")
             ));
         }
         out.push_str(CAVEAT);
         out
+    }
+
+    /// How often `def` is used, in all the files together.
+    pub fn uses_of(&self, def: &Def) -> u32 {
+        (0..self.files.len()).map(|f| self.uses_in(def, f)).sum()
+    }
+
+    /// The path of file number `file`, from the project folder.
+    pub fn rel(&self, file: usize) -> &str {
+        &self.files[file].rel
+    }
+
+    /// Whether file number `file` is someone else's code (`vendor/`).
+    pub fn is_third_party(&self, file: usize) -> bool {
+        self.files[file].third_party
+    }
+
+    /// The files that are code, by number, with how many definitions
+    /// each has.
+    pub fn code_files(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let is_code = |(_, f): &(usize, &FileEntry)| f.comment.is_some();
+        self.files
+            .iter()
+            .enumerate()
+            .filter(is_code)
+            .map(|(index, f)| (index, f.defs.len()))
+    }
+
+    /// The names that pick `def` out when asked for: `Tree::new` for a
+    /// method, its bare name for what stands alone.
+    pub fn asked_as(&self, def: &Def) -> String {
+        // Written the way the language writes it: `Tree::new` in Rust
+        // and C++, `Tree.new` elsewhere. Either is understood.
+        let rel = &self.files[def.file].rel;
+        let colons = [".rs", ".cpp", ".cc", ".hpp", ".h"]
+            .iter()
+            .any(|ext| rel.ends_with(ext));
+        match def.owners.first() {
+            Some(owner) if colons => format!("{owner}::{}", def.name),
+            Some(owner) => format!("{owner}.{}", def.name),
+            None => def.name.clone(),
+        }
+    }
+
+    /// The definition called `name` on line `line` of the file `rel`,
+    /// as a place in `defs`.
+    pub fn def_at(&self, rel: &str, line: usize, name: &str) -> Option<usize> {
+        let file = self.files.iter().position(|f| f.rel == rel)?;
+        self.files[file]
+            .defs
+            .clone()
+            .find(|&id| self.defs[id].line == line && self.defs[id].name == name)
     }
 
     /// The suspects: definitions nothing mentions, by file. `under` keeps
@@ -1379,8 +1666,77 @@ impl CodeMap {
     }
 }
 
-/// How many line numbers a file's row lists at most.
+/// The map last built, and what it was built from.
+struct Kept {
+    root: std::path::PathBuf,
+    /// The files' paths, sizes and times, as one number: see
+    /// [`fingerprint`].
+    fingerprint: u64,
+    map: Arc<CodeMap>,
+}
+
+/// How many projects' maps are kept: the one that is open. (A map holds
+/// the text of every file it read, so an old folder's is let go. The
+/// tests run side by side on many folders and must not push each other's
+/// out, so there the number is large.)
+const KEEP: usize = if cfg!(test) { 64 } else { 1 };
+
+/// The kept maps. A `Mutex` because the agent's tool and the pane ask
+/// from different threads; it is held while a map is built, so two that
+/// ask at once get the same one and not two.
+static KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
+
+/// The code map of the project in `root`: the one kept from last time if
+/// no file has changed since, else a new one (which is then kept). An
+/// `Arc` is a shared pointer: every caller holds the same map, and it
+/// lives until the last of them lets go.
+pub fn shared(root: &Path) -> Arc<CodeMap> {
+    let paths = project_files(root);
+    let print = fingerprint(&paths);
+    // A thread that panicked while holding the lock leaves it "poisoned";
+    // what it guards is still a whole value, so carry on with it.
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(k) = kept.iter().find(|k| k.root == root) {
+        if k.fingerprint == print {
+            return Arc::clone(&k.map);
+        }
+    }
+    let map = Arc::new(CodeMap::build_from(root, paths));
+    // In place of this folder's old one, and of the oldest if that makes
+    // too many.
+    kept.retain(|k| k.root != root);
+    kept.push(Kept {
+        root: root.to_path_buf(),
+        fingerprint: print,
+        map: Arc::clone(&map),
+    });
+    if kept.len() > KEEP {
+        kept.remove(0);
+    }
+    map
+}
+
+/// One number that changes when any of `paths` is added, removed, resized
+/// or written: a hash of each file's path, size and modification time.
+/// Far cheaper than reading the files, and enough to know a kept map is
+/// still true.
+fn fingerprint(paths: &[std::path::PathBuf]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for path in paths {
+        path.hash(&mut hasher);
+        if let Ok(meta) = std::fs::metadata(path) {
+            meta.len().hash(&mut hasher);
+            meta.modified().ok().hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
+/// How many line numbers a file's row lists at most, in the text for the
+/// agent; and how many a report keeps, for the pane to show.
 const MAX_LINES_SHOWN: usize = 12;
+const MAX_LINES_KEPT: usize = 400;
 
 /// How many imported names a file's row lists at most.
 const MAX_NAMES_SHOWN: usize = 12;
@@ -1468,9 +1824,10 @@ fn definitions(index: usize, file: &FileEntry, defs: &mut Vec<Def>) {
     let is_script = is_script(&file.rel);
     let module = file.as_module();
     // The types and classes the row being read is nested in, outermost
-    // first: (depth, name, whether it is `impl Trait for Type`). A row
-    // belongs to the last one that is shallower than it.
-    let mut nest: Vec<(usize, String, bool)> = Vec::new();
+    // first: (depth, name, and why its methods are reached without being
+    // named, if they are: `impl Trait for Type`, a TypeScript interface).
+    // A row belongs to the last one that is shallower than it.
+    let mut nest: Vec<(usize, String, Option<&'static str>)> = Vec::new();
     let items = crate::outline::outline(Some(path), &file.text);
     // A GDScript file is a class: its functions are that class's methods.
     // Other files know it by its `class_name`, or by its file name (in a
@@ -1503,7 +1860,10 @@ fn definitions(index: usize, file: &FileEntry, defs: &mut Vec<Def>) {
         nest.retain(|(depth, _, _)| *depth < item.depth);
         if keyword == "impl" {
             if let Some(name) = impl_type(rest) {
-                nest.push((item.depth, name, rest.contains(" for ")));
+                let through_trait = rest
+                    .contains(" for ")
+                    .then_some("a trait method, called through the trait");
+                nest.push((item.depth, name, through_trait));
             }
             continue;
         }
@@ -1558,7 +1918,7 @@ fn definitions(index: usize, file: &FileEntry, defs: &mut Vec<Def>) {
         // or a base class finds this by it. (Rust's `#[…]` attributes are
         // not that, tests aside.)
         let annotated = above.iter().any(|l| calls_by_annotation(l)) || calls_by_annotation(source);
-        let in_trait_impl = nest.last().is_some_and(|(_, _, of_trait)| *of_trait);
+        let through_owner = nest.last().and_then(|(_, _, why)| *why);
         let owner = nest.last().map(|(_, name, _)| name.clone());
         let reached_by = if file.third_party {
             Some("third-party code")
@@ -1575,8 +1935,8 @@ fn definitions(index: usize, file: &FileEntry, defs: &mut Vec<Def>) {
             Some("a test, run by the test runner")
         } else if for_tests_only {
             Some("built only for tests")
-        } else if in_trait_impl {
-            Some("a trait method, called through the trait")
+        } else if through_owner.is_some() {
+            through_owner
         } else if matches!(name, "main" | "Main") || (is_go && name == "init") {
             Some("the program's entry point")
         } else if is_gdscript && name.starts_with('_') {
@@ -1672,7 +2032,11 @@ fn definitions(index: usize, file: &FileEntry, defs: &mut Vec<Def>) {
                 | "Structure"
                 | "Interface"
         ) {
-            nest.push((item.depth, name.to_owned(), false));
+            // A TypeScript interface only describes: what it lists is
+            // written, and called, on whatever implements it.
+            let described = (is_script && keyword == "interface")
+                .then_some("an interface's member, implemented elsewhere");
+            nest.push((item.depth, name.to_owned(), described));
         }
     }
     // The variables a module exports (`export const state = …`) are part
@@ -2529,6 +2893,24 @@ export function render() { return total(); }
             "{store}"
         );
         assert!(!store.contains("other.js"), "{store}");
+    }
+
+    #[test]
+    fn the_kept_map_is_handed_out_until_a_file_changes() {
+        let dir = std::env::temp_dir().join(format!("kognit-codemap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.rs"), "fn one() {}\n").unwrap();
+        let first = shared(&dir);
+        assert_eq!(first.defs.len(), 1);
+        // Nothing changed: the very same map (`ptr_eq` compares the
+        // pointers, not what they point at).
+        assert!(Arc::ptr_eq(&first, &shared(&dir)));
+        // A file grew: a new map, which is then the kept one.
+        std::fs::write(dir.join("a.rs"), "fn one() {}\nfn two() {}\n").unwrap();
+        let second = shared(&dir);
+        assert_eq!(second.defs.len(), 2);
+        assert!(Arc::ptr_eq(&second, &shared(&dir)));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -13,6 +13,7 @@ mod chats;
 mod claude_sessions;
 mod code_theme;
 mod codemap;
+mod codemap_pane;
 mod config;
 mod connect;
 mod doc_tools;

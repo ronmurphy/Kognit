@@ -1,7 +1,7 @@
 //! Rearrangeable panes (UI overhaul phase 5).
 //!
 //! The window's parts (Files, Git, Editor, Web, Chat, Terminal, Tasks, Changes,
-//! Problems, Logs, Memory, To do, MCP, Usage) are
+//! Problems, Logs, Memory, To do, MCP, Usage, Code map) are
 //! *panes* in an `egui_tiles` tree. Containers in the tree split the space
 //! horizontally or vertically or stack panes as tabs; the user drags a
 //! pane's tab to move it, drops it beside another pane to split, or onto
@@ -48,10 +48,14 @@ pub enum Pane {
     Todo,
     Mcp,
     Usage,
+    /// The project's code map as lists to click through: who uses a
+    /// function, what a file is tied to, what looks unused
+    /// (`codemap_pane.rs`).
+    CodeMap,
 }
 
 impl Pane {
-    pub const ALL: [Pane; 16] = [
+    pub const ALL: [Pane; 17] = [
         Pane::Files,
         Pane::Git,
         Pane::Open,
@@ -68,12 +72,13 @@ impl Pane {
         Pane::Todo,
         Pane::Mcp,
         Pane::Usage,
+        Pane::CodeMap,
     ];
 
     /// The panes that started life as tabs of the bottom panel. They share
     /// one visibility switch (View ▸ Panel, Ctrl+`) and new ones join the
     /// group of an older saved layout.
-    pub const BOTTOM: [Pane; 9] = [
+    pub const BOTTOM: [Pane; 10] = [
         Pane::Terminal,
         Pane::Tasks,
         Pane::Changes,
@@ -83,6 +88,7 @@ impl Pane {
         Pane::Todo,
         Pane::Mcp,
         Pane::Usage,
+        Pane::CodeMap,
     ];
 
     pub fn title(self) -> &'static str {
@@ -103,6 +109,7 @@ impl Pane {
             Pane::Todo => "To do",
             Pane::Mcp => "MCP",
             Pane::Usage => "Usage",
+            Pane::CodeMap => "Code map",
         }
     }
 }

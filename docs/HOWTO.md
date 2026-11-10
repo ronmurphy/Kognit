@@ -196,6 +196,21 @@ Click the **Outline** tab beside Files and Git. It lists the functions
 and types of the file in the editor (or the headings of a Markdown
 file). Click one to go to it; type in the filter box to narrow the list.
 
+### See who uses a function, and what looks unused
+
+Put the cursor on a function's or a type's name and press **Shift+F12**.
+The **Code map** tab (with Terminal, Problems and the others) shows where
+it is defined, every file that uses it, and what it calls. Each line
+number is a link that opens the editor there; click a name or a file to
+look at that one next.
+
+The tab's own search box finds any function, type or file in the
+project. **Files** lists the code files: pick one to see which files it
+uses and which use it. **Unused?** lists what nothing else names: these
+are suspects, so check each before removing it. Kognit finds all of this
+by matching names, with no compiler, so two things with one name can be
+counted together.
+
 ### Get back to where you were
 
 When a link in the chat, a problem or a change takes you to another

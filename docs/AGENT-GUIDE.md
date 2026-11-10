@@ -311,9 +311,10 @@ is the client. What it does around you:
   which the user drives; it only reads during your turn; the file tree marks
   changed files M, new ones A or U and conflicts !), a Web pane beside the
   editor (pages read as Markdown: docs.rs, crates.io, web searches; the
-  user may paste a page into the chat from there), and an MCP pane
+  user may paste a page into the chat from there), an MCP pane
   listing each call you make to Kognit's tools with its arguments and
-  result.
+  result, and a Code map pane showing what `code_map` tells you (who
+  uses a name, a file's ties, the unused suspects) as lists of links.
   A picture file you name in a reply (`scratch/preview.png`) is drawn
   under the reply, so you can show
   rather than describe. A `path:line` in a reply (`src/ui/panel.gd:505`)

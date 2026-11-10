@@ -4,7 +4,6 @@ Finished items are taken off this list; `CHANGELOG.md` keeps what was done and w
 
 ## Next (agreed 2026-11-10)
 
-- [ ] a Code map pane for the user: the same as clickable lists (pick a function, see its users; pick a file, see what it depends on; the suspects). With it, keep the map in memory: built in the background when a folder opens, with a fingerprint of the files (path, size, modified time) so it is rebuilt only when something changed; the agent's tool shares it
 - [ ] `run_tests` for any project: a `[test]` command in `kognit.toml`, like `[check]`, so the agent can run pytest, `npm test` or a Godot suite, with the failures in the Problems tab
 - [ ] Find in files: search the whole project from the window (today there is only Ctrl+F in one file and Ctrl+P for file names)
 - [ ] format on save: a `[format]` command in `kognit.toml` (black, ruff, rustfmt, prettier if installed). Built in for JavaScript, TypeScript, JSON and Markdown is possible with no program to install: dprint's formatters are Rust crates (`dprint-plugin-typescript`, `-json`, `-markdown`, all current); its style is close to prettier's, not identical

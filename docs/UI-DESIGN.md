@@ -180,6 +180,20 @@ its headings, indented as they nest; a filter box; the cursor's row
 marked; click to jump. Movable like any pane (under the Open list is
 Godot's arrangement).
 
+### Code map pane (done: `codemap_pane.rs`)
+
+A tab in the bottom panel. One line of controls: a search box, three
+lists to choose from (Names, Files, "Unused? (n)"), and at the right how
+much is mapped and a refresh button. Below, a list on the left (two
+fifths of the width) and what the map knows about the picked row on the
+right. Everything on the right that names a place is a link: a line
+number opens the editor there, a name or a file becomes the pick. A
+single click picks, a double click opens the definition. Shift+F12 in
+the editor fills the search box with the word at the cursor and shows
+its users. The bottom panel is where it goes because a link opens the
+file above it, as a row of the Problems tab does, and the list stays in
+view.
+
 ### Help menu (done)
 
 **Help ▸ How to…** opens `docs/HOWTO.md` (compiled in, written beside the
