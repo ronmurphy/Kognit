@@ -170,7 +170,9 @@ disk first so the command sees them, and they stay reviewable):
   the test's path; elsewhere it goes to the runner, or into the
   project's `[test] filter` command); `package` is for Cargo workspaces.
   When no failing test can be read from a failed run, the end of the log
-  comes back instead. `log_name` keeps the whole output (passing tests'
+  comes back instead, and a failed run always ends with its last dozen
+  lines. A run gets ten minutes, or the project's `[test] timeout_secs`,
+  or this call's `timeout_secs` (an hour at most). `log_name` keeps the whole output (passing tests'
   prints too) for `read_log`. If a project has tests and this tool says
   it knows no command, offer to add `[test]` to its `kognit.toml`.
 

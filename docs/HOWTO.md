@@ -175,7 +175,9 @@ filter = "pytest -q -k {filter}"
 ```
 
 `filter` is optional: it is the command for running only some tests,
-with `{filter}` where the name goes. The same file can name the
+with `{filter}` where the name goes. A run is stopped after ten minutes;
+if your tests take longer, add `timeout_secs = 1200` (twenty minutes,
+say; an hour at most). The same file can name the
 project's checker for the **Run check** button, under `[check]`.
 
 ### Give a project's commands their own settings

@@ -25,7 +25,16 @@ pub struct TestPlan {
     /// Cargo's own tests: its output has a reader of its own, and its
     /// command is built with the filter and the crate (`shell.rs`).
     pub cargo: bool,
+    /// How long a run may take, in seconds: [`DEFAULT_TIMEOUT`] unless
+    /// the project's `[test] timeout_secs` says otherwise.
+    pub timeout_secs: u64,
 }
+
+/// How long a test run gets when nobody says, and the most it can be
+/// given (by the project's `[test] timeout_secs`, or by the agent for one
+/// run): ten minutes, and an hour.
+pub const DEFAULT_TIMEOUT: u64 = 600;
+pub const MAX_TIMEOUT: u64 = 3600;
 
 /// What stands in a filter command for the name to match.
 const PLACEHOLDER: &str = "{filter}";
@@ -36,6 +45,11 @@ pub fn plan(root: &Path) -> Option<TestPlan> {
     // A project that names its own command wins: a Godot or Python project
     // has no Cargo.toml, and a Rust one may want `cargo nextest`.
     let own = crate::workspace::load_project_config(root).test;
+    // The project's time limit holds for the usual commands too.
+    let timeout_secs = own
+        .timeout_secs
+        .unwrap_or(DEFAULT_TIMEOUT)
+        .clamp(1, MAX_TIMEOUT);
     if let Some(command) = own.command.filter(|c| !c.trim().is_empty()) {
         return Some(TestPlan {
             source: "kognit.toml",
@@ -44,6 +58,7 @@ pub fn plan(root: &Path) -> Option<TestPlan> {
             // and call it a subset: leave it out.
             filter: own.filter.filter(|f| f.contains(PLACEHOLDER)),
             cargo: false,
+            timeout_secs,
         });
     }
     let has = |name: &str| root.join(name).exists();
@@ -53,6 +68,7 @@ pub fn plan(root: &Path) -> Option<TestPlan> {
             command: crate::shell::cargo_test_command(None, None),
             filter: None, // built by `cargo_test_command` instead
             cargo: true,
+            timeout_secs,
         });
     }
     if has("go.mod") {
@@ -61,6 +77,7 @@ pub fn plan(root: &Path) -> Option<TestPlan> {
             command: "go test ./...".to_owned(),
             filter: Some(format!("go test ./... -run {PLACEHOLDER}")),
             cargo: false,
+            timeout_secs,
         });
     }
     if has_test_script(root) {
@@ -78,6 +95,7 @@ pub fn plan(root: &Path) -> Option<TestPlan> {
             command: runner.to_owned(),
             filter: Some(filter),
             cargo: false,
+            timeout_secs,
         });
     }
     if uses_pytest(root) {
@@ -86,6 +104,7 @@ pub fn plan(root: &Path) -> Option<TestPlan> {
             command: "python3 -m pytest -q".to_owned(),
             filter: Some(format!("python3 -m pytest -q -k {PLACEHOLDER}")),
             cargo: false,
+            timeout_secs,
         });
     }
     None
@@ -475,6 +494,8 @@ pub fn for_problems(root: &Path, output: &str) -> (Vec<Diagnostic>, String) {
 /// shows when no failing test could be read.
 const MAX_FAILURES: usize = 30;
 const TAIL_LINES: usize = 40;
+/// How much of the end a failed run shows beside its failing tests.
+const CLOSING_LINES: usize = 12;
 
 /// The report for the agent: the command, how it ended, the lines that
 /// sum it up, and each failing test with its place and reason. When the
@@ -513,11 +534,21 @@ pub fn report(
             out.push(String::new());
             out.push("Rerun one with run_tests and its name as the filter.".to_owned());
         }
-        return out.join("\n");
     }
     let clean = without_colour(output);
     let lines: Vec<&str> = clean.lines().collect();
     let tail = |count: usize| lines[lines.len().saturating_sub(count)..].join("\n");
+    if !outcome.failures.is_empty() {
+        // A runner's closing lines may say more than the failing tests
+        // do (a suite's own checks, which part of it broke): a failed
+        // run always shows them.
+        if !succeeded {
+            out.push(String::new());
+            out.push("Last lines of the output:".to_owned());
+            out.push(tail(CLOSING_LINES));
+        }
+        return out.join("\n");
+    }
     if !succeeded {
         out.push(String::new());
         out.push(
@@ -599,6 +630,21 @@ mod tests {
         let own = plan(&dir).unwrap();
         assert_eq!(own.command, "godot --headless -s tests/run_tests.gd");
         assert!(own.filter.is_some());
+        // Ten minutes unless the project says its suite needs longer (an
+        // hour at most).
+        assert_eq!(own.timeout_secs, DEFAULT_TIMEOUT);
+        std::fs::write(
+            dir.join(".kognit/kognit.toml"),
+            "[test]\ntimeout_secs = 1200\n",
+        )
+        .unwrap();
+        assert_eq!(plan(&dir).unwrap().timeout_secs, 1200);
+        std::fs::write(
+            dir.join(".kognit/kognit.toml"),
+            "[test]\ntimeout_secs = 999999\n",
+        )
+        .unwrap();
+        assert_eq!(plan(&dir).unwrap().timeout_secs, MAX_TIMEOUT);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -609,6 +655,7 @@ mod tests {
             command: "pytest -q".to_owned(),
             filter: Some("pytest -q -k {filter}".to_owned()),
             cargo: false,
+            timeout_secs: DEFAULT_TIMEOUT,
         };
         assert_eq!(command_for(&own, None, None).unwrap(), "pytest -q");
         assert_eq!(
@@ -845,12 +892,15 @@ ok  \texample.com/other\t0.001s
 
     #[test]
     fn the_report_shows_the_failures_or_the_end_of_the_log() {
-        let outcome = read_output("  FAIL  blade   expected 2\n  3 passed, 1 failed\n");
-        let text = report("make test", "exit code 1", false, &outcome, "", true);
+        let failed = "  FAIL  blade   expected 2\nPROBLEM: a shard died\n  3 passed, 1 failed\n";
+        let outcome = read_output(failed);
+        let text = report("make test", "exit code 1", false, &outcome, failed, true);
         assert_eq!(
             text,
             "$ make test\n[exit code 1]\n3 passed, 1 failed\n\nFailing tests:\n- blade\n    \
-             expected 2\n\nRerun one with run_tests and its name as the filter."
+             expected 2\n\nRerun one with run_tests and its name as the filter.\n\n\
+             Last lines of the output:\n  FAIL  blade   expected 2\nPROBLEM: a shard died\n  \
+             3 passed, 1 failed"
         );
         // A failed run with nothing readable: the end of the log.
         let crash = "building\nerror: linker failed\n";

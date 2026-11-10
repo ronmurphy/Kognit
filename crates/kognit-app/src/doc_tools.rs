@@ -1538,11 +1538,13 @@ impl WorkspaceTools {
                     .into(),
             );
         }
+        // The project's own limit unless this run asks for another: a
+        // suite may need more than a command's ten minutes.
         let secs = input
             .get("timeout_secs")
             .and_then(Value::as_u64)
-            .unwrap_or(MAX_COMMAND_TIMEOUT)
-            .clamp(1, MAX_COMMAND_TIMEOUT);
+            .unwrap_or(plan.timeout_secs)
+            .clamp(1, crate::testrun::MAX_TIMEOUT);
         let package = match Self::package_arg(input) {
             Ok(p) => p,
             Err(e) => return ToolOutcome::Err(e),
@@ -2614,7 +2616,7 @@ impl ToolExecutor for WorkspaceTools {
                     "properties": {
                         "filter": { "type": "string", "description": "Only run tests whose path contains this text." },
                         "package": { "type": "string", "description": "Only this crate (cargo test -p), by its Cargo.toml [package] name. Omit for the whole workspace." },
-                        "timeout_secs": { "type": "integer", "description": "Default and max 600." },
+                        "timeout_secs": { "type": "integer", "description": "Default 600, or the project's `[test] timeout_secs`; max 3600." },
                         "log_name": { "type": "string", "description": "Save the full timestamped output as .kognit/logs/<log_name>.log (overwrites). Letters, digits, . - _ only." }
                     },
                     "additionalProperties": false

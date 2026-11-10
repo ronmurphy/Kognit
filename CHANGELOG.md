@@ -9,7 +9,21 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### `run_tests` for any project, and a Run tests button - commit: pending
+### `run_tests`: a long suite's own time limit, and the closing lines - commit: pending
+- Brad's use for it: OFR's sharded suite (`tools/run_suite.py`), about
+  six minutes, called once and answered with the summary. Two things
+  stood in the way.
+- A test run was stopped at ten minutes with no way round it. A project
+  can now say `timeout_secs = 1200` under `[test]` (an hour at most),
+  and the agent can give one run its own `timeout_secs` up to the same.
+  The Run tests button follows the project's limit too.
+- A failed run now always ends with its last dozen lines, also when
+  failing tests were read from it. A suite's own closing lines can say
+  what no failing test does (OFR's prints `PROBLEM:` lines and whether
+  the player's files were touched).
+- Files: `testrun.rs`, `workspace.rs`, `doc_tools.rs`, `app.rs`, docs.
+
+### `run_tests` for any project, and a Run tests button - commit: 2ae47b7
 - `run_tests` ran Cargo's tests and nothing else. Now a project says how
   its tests are run in `kognit.toml`:
   `[test]`, `command = "pytest -q"`, and optionally `filter = "pytest -q

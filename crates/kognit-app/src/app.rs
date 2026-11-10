@@ -2580,6 +2580,7 @@ impl KognitApp {
     /// The command that runs the project's tests, for the Problems pane's
     /// Run tests button. Looked up again every couple of seconds, not
     /// every frame: finding it reads `kognit.toml` and looks for files.
+    /// (How long it may run is read when the button is pressed.)
     fn test_command(&mut self) -> Option<String> {
         let root = self.files.root()?.to_path_buf();
         let fresh = self
@@ -2611,13 +2612,20 @@ impl KognitApp {
         let output = self.output_log_tx.clone();
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
         self.check_done = Some(done_rx);
+        // Ten minutes, or for the tests what the project's `[test]
+        // timeout_secs` allows a long suite.
+        let limit = match kind {
+            crate::bottom::Run::Check => crate::testrun::DEFAULT_TIMEOUT,
+            crate::bottom::Run::Tests => crate::testrun::plan(&root)
+                .map_or(crate::testrun::DEFAULT_TIMEOUT, |plan| plan.timeout_secs),
+        };
         self.rt.spawn(async move {
             // With the project's `[env]` (kognit.toml), like the tools.
             let env = crate::workspace::project_env(&root);
             let result = crate::shell::run_shell_with(
                 &root,
                 &command,
-                std::time::Duration::from_secs(600),
+                std::time::Duration::from_secs(limit),
                 &env,
                 None,
                 Some(&tasks),
