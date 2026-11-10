@@ -983,6 +983,20 @@ the chat's file id so the same file is written over; anything else is
 and hands Kognit's tools the editor's state there too, so a Kognit started
 while the screen is locked has its agent, its session and its tools.
 
+**A chat per folder.** An agent runs in the folder it was started in, so
+a chat cannot follow the user to another folder. `request_folder` (File ▸
+Open Folder, Open Recent, Close Folder and Chat) asks first when a turn
+is running or a review is open (`folder_dialog`), then `change_folder`
+saves the chat, moves `last_chat` into `folder_chats` (one entry per
+other folder, `config::stash_folder_chat`), drops the review and the
+turn's notes, clears the chat (which ends the agent), closes the saved
+tabs and opens the new folder. `reopen_last_chat` then takes that
+folder's entry back out of `folder_chats` (`take_folder_chat`) and
+resumes it; it does the same at start-up when Kognit is started on a
+folder other than the last one. So `last_chat` is always the open
+folder's chat and `folder_chats` holds only the others. Opening the
+folder that is already open only re-reads it.
+
 **Restart from the agent** (`restart_kognit`, `mcp.rs`). The user, away
 from the computer, asks for a new build to be run. The tool refuses while
 the editor has unsaved changes: the app copies the dirty tabs' titles into

@@ -51,6 +51,13 @@ impl FileTree {
         self.root = Some(root);
     }
 
+    /// Show no folder at all (File ▸ Close Folder and Chat).
+    pub fn clear_root(&mut self) {
+        self.root = None;
+        self.tree = None;
+        self.branch = None;
+    }
+
     pub fn branch(&self) -> Option<&str> {
         self.branch.as_deref()
     }

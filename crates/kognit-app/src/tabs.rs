@@ -188,6 +188,17 @@ impl Tabs {
         self.close_others(active)
     }
 
+    /// Close every tab without unsaved changes, the active one too (the
+    /// folder is being left). Tabs with unsaved changes stay.
+    pub fn close_all_saved(&mut self) {
+        self.panes.retain(|p| p.doc.is_dirty());
+        if self.panes.is_empty() {
+            // There is always at least one tab: a blank document.
+            self.panes.push(EditorPane::new());
+        }
+        self.active = 0;
+    }
+
     pub fn new_untitled(&mut self) {
         self.open_doc(Document::new());
     }
@@ -364,6 +375,24 @@ mod tests {
         // Previews are not restored next time.
         t.open_preview(&c).unwrap();
         assert_eq!(t.open_paths().len(), 2);
+    }
+
+    #[test]
+    fn leaving_a_folder_closes_saved_tabs_and_keeps_unsaved_ones() {
+        let a = temp_file("leave-a.txt", "a");
+        let b = temp_file("leave-b.txt", "b");
+        let mut t = Tabs::new();
+        t.open(&a).unwrap();
+        t.open(&b).unwrap();
+        // `b` is active and gets an unsaved change.
+        t.doc.set_text("b, edited");
+        t.close_all_saved();
+        assert_eq!(t.open_paths(), [b], "only the unsaved tab is left");
+        // With nothing unsaved, one blank tab remains.
+        t.save();
+        t.close_all_saved();
+        assert_eq!(t.len(), 1);
+        assert_eq!(t.doc.path(), None);
     }
 
     #[test]

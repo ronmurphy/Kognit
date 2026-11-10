@@ -9,7 +9,35 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-09
 
-### The agent's model and other header options are remembered - commit: pending
+### Each folder has its own chat; File ▸ Open Recent and Close Folder and Chat - commit: pending
+- Found while planning to open a second project in Kognit: Open Folder
+  left the chat alone, so the agent kept running in the old folder while
+  the tree showed the new one, and the settings then noted that session
+  as the new folder's chat, which the next start would have tried to
+  load in the wrong folder.
+- Opening another folder now saves the chat, stops its agent, closes the
+  saved tabs (unsaved ones stay) and reopens the new folder's own chat,
+  the one open when that folder was last left. The settings keep one
+  chat per folder (`folder_chats`, beside `last_chat` for the open one).
+- **File ▸ Close Folder and Chat** (Brad's idea) does the same and
+  leaves no folder open. **File ▸ Open Recent** lists the last ten
+  folders. Close Folder and Chat is also a palette command.
+- If the agent is still working or changed files wait for review, a
+  question comes first ("Open it anyway" / "Stay here").
+- Clearing the chat (New chat, leaving a folder) now also drops an
+  event read ahead from the agent that is gone.
+- Tested: unit tests for the per-folder list, the recent list and the
+  tab closing; live in the test copy (which gained a second folder,
+  `ws2`): close folder, start-up bringing the chat back, switching
+  between two folders with each resuming its own session, and the
+  question with a review open. The folder dialog itself cannot be driven
+  there, so Open Folder was tried through Open Recent, which calls the
+  same code.
+- Files: `app.rs`, `config.rs`, `tabs.rs`, `file_tree.rs`, `chat.rs`,
+  `palette.rs`, `tools/test-copy/run.sh`, `README.md`,
+  `ARCHITECTURE.md`, `docs/UI-DESIGN.md`, `TASKLIST.md`.
+
+### The agent's model and other header options are remembered - commit: 86248f0
 - Brad's report: he picked Fable in the chat header's Model dropdown,
   and after every restart the agent was back on Opus. A new session
   starts on the agent's own defaults and Kognit did not keep the pick.

@@ -1630,6 +1630,7 @@ impl ChatPanel {
             // A new chat means a fresh agent session too.
             self.acp = None;
             self.acp_rx = None;
+            self.held_event = None; // from the agent that is gone
             self.acp_ready = false;
             self.acp_session_id = None;
             self.acp_modes.clear();

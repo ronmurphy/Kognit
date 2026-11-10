@@ -42,6 +42,15 @@ layer can be understood on its own.
   `.kognit/chats/<id>.txt` for the agent to search when it needs
   something older. That keeps a resume quick and cheap however long the
   chat was.
+- One folder, one chat. A chat and its agent belong to the folder they
+  ran in, so **File ▸ Open Folder** (or **Open Recent**, the last ten
+  folders) saves the chat on screen, stops its agent, closes the saved
+  tabs and brings up the new folder's own chat: the one that was open
+  when you last left that folder, resumed as at start-up. A folder with
+  no chat yet gets an empty one. **File ▸ Close Folder and Chat** does
+  the same and leaves no folder open. Tabs with unsaved changes stay
+  open, and Kognit asks first if the agent is still working or changed
+  files still wait for review.
 - Pick up where Claude Code left off. Sessions you had with the `claude`
   CLI or the VS Code extension in this folder appear in **History** too
   (they live under `~/.claude/projects/`). With the ACP backend, picking

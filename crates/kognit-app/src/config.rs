@@ -63,6 +63,9 @@ pub struct Settings {
     pub terminal_shell: String,
     /// Last opened folder, reopened on launch.
     pub last_workspace: Option<PathBuf>,
+    /// Folders opened lately, newest first, for File ▸ Open Recent.
+    #[serde(default)]
+    pub recent_folders: Vec<PathBuf>,
     /// Files that were open in tabs, reopened with the workspace.
     #[serde(default)]
     pub open_files: Vec<PathBuf>,
@@ -114,11 +117,50 @@ pub struct Settings {
     /// TOML writes a list of tables after the plain keys.
     #[serde(default)]
     pub saved_layouts: Vec<SavedLayout>,
+    /// The chat last open in each *other* folder, so that File ▸ Open Folder
+    /// brings a folder's own chat back. The open folder's chat is
+    /// `last_chat`; it moves here when the folder is left, and back out
+    /// when the folder is opened again (`stash_folder_chat`,
+    /// `take_folder_chat`).
+    #[serde(default)]
+    pub folder_chats: Vec<LastChat>,
     /// The chat that was open when Kognit last closed, reopened with the
     /// folder at the next start. Last in the struct because TOML writes it
     /// as a table of its own, and tables go after plain keys.
     #[serde(default)]
     pub last_chat: Option<LastChat>,
+}
+
+/// How many folders File ▸ Open Recent lists.
+const MAX_RECENT_FOLDERS: usize = 10;
+
+/// Put `folder` at the top of the recent list, once.
+pub fn remember_folder(list: &mut Vec<PathBuf>, folder: &Path) {
+    list.retain(|f| f != folder);
+    list.insert(0, folder.to_path_buf());
+    list.truncate(MAX_RECENT_FOLDERS);
+}
+
+/// How many folders' chats are remembered; the oldest is dropped first.
+const MAX_FOLDER_CHATS: usize = 40;
+
+/// Remember `chat` as its folder's chat, replacing what was kept for that
+/// folder before. Called when a folder is left.
+pub fn stash_folder_chat(list: &mut Vec<LastChat>, chat: LastChat) {
+    // `retain` keeps the items the closure says yes to.
+    list.retain(|c| c.workspace != chat.workspace);
+    list.push(chat);
+    if list.len() > MAX_FOLDER_CHATS {
+        list.remove(0); // the one stashed longest ago
+    }
+}
+
+/// Take the chat remembered for `workspace` out of the list, if there is
+/// one. Called when that folder is opened: its chat becomes `last_chat`.
+pub fn take_folder_chat(list: &mut Vec<LastChat>, workspace: &Path) -> Option<LastChat> {
+    // `?` returns `None` from here when no item matches.
+    let i = list.iter().position(|c| c.workspace == workspace)?;
+    Some(list.remove(i))
 }
 
 /// One arrangement saved by name in View ▸ Layout.
@@ -188,6 +230,7 @@ impl Default for Settings {
             connect_seen: false,
             terminal_shell: String::new(),
             last_workspace: None,
+            recent_folders: Vec::new(),
             open_files: Vec::new(),
             active_file: None,
             open_list_collapsed: false,
@@ -200,6 +243,7 @@ impl Default for Settings {
             keep_awake: false,
             agent_options: Vec::new(),
             saved_layouts: Vec::new(),
+            folder_chats: Vec::new(),
             last_chat: None,
         }
     }
@@ -403,9 +447,36 @@ mod tests {
         settings.last_chat.as_mut().unwrap().chat_id = None;
         let back: Settings = toml::from_str(&toml::to_string_pretty(&settings).unwrap()).unwrap();
         assert_eq!(back.last_chat, settings.last_chat);
+        // Each other folder keeps its own chat: one per folder, the newest
+        // winning, and taking one out leaves the rest.
+        let chat = |dir: &str, session: &str| LastChat {
+            workspace: PathBuf::from(dir),
+            chat_id: None,
+            acp_session: Some(session.into()),
+        };
+        stash_folder_chat(&mut settings.folder_chats, chat("/a", "one"));
+        stash_folder_chat(&mut settings.folder_chats, chat("/b", "two"));
+        stash_folder_chat(&mut settings.folder_chats, chat("/a", "three"));
+        let back: Settings = toml::from_str(&toml::to_string_pretty(&settings).unwrap()).unwrap();
+        assert_eq!(back.folder_chats, settings.folder_chats);
+        assert_eq!(back.last_chat, settings.last_chat);
+        let mut list = back.folder_chats;
+        assert_eq!(
+            take_folder_chat(&mut list, Path::new("/a")),
+            Some(chat("/a", "three"))
+        );
+        assert_eq!(take_folder_chat(&mut list, Path::new("/a")), None);
+        assert_eq!(list, [chat("/b", "two")]);
+        // Recent folders: newest first, each once.
+        let mut recent = Vec::new();
+        remember_folder(&mut recent, Path::new("/a"));
+        remember_folder(&mut recent, Path::new("/b"));
+        remember_folder(&mut recent, Path::new("/a"));
+        assert_eq!(recent, [PathBuf::from("/a"), PathBuf::from("/b")]);
         // An older config, without the new keys, still loads.
         let old: Settings = toml::from_str("model = \"x\"\n").unwrap();
         assert_eq!(old.last_chat, None);
+        assert!(old.folder_chats.is_empty());
         assert!(!old.remote_control && !old.keep_awake);
     }
 

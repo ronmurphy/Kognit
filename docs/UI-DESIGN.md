@@ -124,6 +124,9 @@ The one-document assumptions, and what each becomes:
   affected tab.
 - **Settings**: `last_workspace` gains `open_files` so tabs come back on
   the next start, and `last_chat` so the chat that was open does too.
+  `folder_chats` keeps the chat of every other folder, and
+  `recent_folders` feeds File ▸ Open Recent. Leaving a folder closes its
+  saved tabs and its chat (File ▸ Close Folder and Chat leaves none open).
 
 ### Open list and header line (replaces the tab bar)
 

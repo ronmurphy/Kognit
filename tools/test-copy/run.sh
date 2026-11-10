@@ -7,9 +7,9 @@
 # It runs inside a headless gamescope: nothing shows on the desktop, and it
 # keeps drawing while the screen is locked (the real window pauses). Drive
 # it with the egui MCP server on port 5720 (the real Kognit has 5719).
-# Its settings (home/) and scratch workspace (ws/, a small git repository)
-# are kept here rather than in /tmp, so they survive a reboot; delete them
-# to start over. Settings come from config.toml: the fake ACP agent, with
+# Its settings (home/) and scratch workspaces (ws/, a small git repository,
+# and ws2/, a plain folder) are kept here rather than in /tmp, so they
+# survive a reboot; delete them to start over. Settings come from config.toml: the fake ACP agent, with
 # Remote Control on.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -48,6 +48,14 @@ if [[ ! -d "$here/ws/.git" ]]; then
     git -C "$here/ws" init -q
     git -C "$here/ws" add notes.md
     git -C "$here/ws" -c user.name=test -c user.email=test@example.com commit -qm start
+fi
+
+# A second folder, for trying File > Open Recent and Close Folder and Chat
+# (the folder dialog cannot be driven in the headless copy; list it in
+# `recent_folders` in home/kognit/config.toml).
+if [[ ! -d "$here/ws2" ]]; then
+    mkdir -p "$here/ws2"
+    printf '# Second folder\n' >"$here/ws2/second.md"
 fi
 
 (cd "$repo" && cargo build -q)

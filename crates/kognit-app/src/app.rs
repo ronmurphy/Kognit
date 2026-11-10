@@ -58,6 +58,9 @@ pub struct KognitApp {
     review_warning_waived: bool,
     /// The user chose to quit anyway; let the next close request through.
     quit_confirmed: bool,
+    /// Open Folder or Close Folder was chosen while the agent was working
+    /// or a review was open: the change waits for the user's answer.
+    pending_folder: Option<FolderChange>,
     /// File ▸ Restart Kognit was chosen: the window is closing so that a
     /// new Kognit can start (see `restart.rs`). Cleared if the user cancels
     /// at the unsaved-changes question.
@@ -191,6 +194,7 @@ impl KognitApp {
             show_settings: false,
             settings_page: settings_ui::Page::default(),
             pending_close: None,
+            pending_folder: None,
             pending_quit: false,
             review_warning_waived: false,
             quit_confirmed: false,
@@ -299,20 +303,37 @@ impl KognitApp {
         }
     }
 
-    /// At start-up, once the last folder is open: reopen the chat that was
-    /// open when Kognit last closed, if it belongs to this folder. This runs
-    /// before the window first draws, so it works when Kognit is restarted
+    /// Once a folder is open (at start-up, or after File ▸ Open Folder):
+    /// reopen the chat that was open when this folder was last open; each
+    /// folder has its own. At start-up this runs before the window first
+    /// draws, so it works when Kognit is restarted
     /// while the screen is locked (from the phone, with `restart_kognit`):
     /// the agent starts, loads the session and turns Remote Control on, all
     /// without the window.
     /// Returns whether there was a chat to reopen.
     fn reopen_last_chat(&mut self, ctx: &egui::Context) -> bool {
+        let Some(root) = self.files.root().map(PathBuf::from) else {
+            return false;
+        };
+        // `last_chat` is the chat of the folder Kognit last had open. If
+        // that is another folder (this one was opened from File ▸ Open
+        // Folder, or named on the command line), put it with the other
+        // folders' chats and look there for this folder's.
+        let noted_for = self
+            .settings
+            .last_chat
+            .as_ref()
+            .map(|c| c.workspace.clone());
+        if noted_for.as_deref() != Some(root.as_path()) {
+            if let Some(other) = self.settings.last_chat.take() {
+                crate::config::stash_folder_chat(&mut self.settings.folder_chats, other);
+            }
+            self.settings.last_chat =
+                crate::config::take_folder_chat(&mut self.settings.folder_chats, &root);
+        }
         let Some(last) = self.settings.last_chat.clone() else {
             return false;
         };
-        if self.files.root() != Some(last.workspace.as_path()) {
-            return false;
-        }
         self.sync_chat_settings();
         let agent = self.agent_context();
         self.chat.reopen(last.chat_id, last.acp_session, &agent);
@@ -392,7 +413,16 @@ impl KognitApp {
             _ => None,
         };
         if last != self.settings.last_chat {
-            self.settings.last_chat = last;
+            // `replace` puts the new value in and hands back the old one.
+            let old = std::mem::replace(&mut self.settings.last_chat, last);
+            // The note being replaced may be another folder's chat (Kognit
+            // was started on a different folder than last time): keep it
+            // for when that folder is opened again.
+            if let Some(old) = old {
+                if Some(old.workspace.as_path()) != self.files.root() {
+                    crate::config::stash_folder_chat(&mut self.settings.folder_chats, old);
+                }
+            }
             if let Err(e) = self.settings.save() {
                 tracing::warn!("could not save settings: {e}");
             }
@@ -573,9 +603,131 @@ impl KognitApp {
         self.tasks.clear_finished();
         self.changes.clear();
         self.files.set_root(path.clone());
+        crate::config::remember_folder(&mut self.settings.recent_folders, &path);
         self.settings.last_workspace = Some(path);
         if let Err(e) = self.settings.save() {
             tracing::warn!("could not save settings: {e}");
+        }
+    }
+
+    /// The user asked for another folder, or for none (the File menu, the
+    /// palette). A chat belongs to its folder, so the one on screen ends
+    /// with it; if that would cut off a running turn or drop a review, ask
+    /// first (`folder_dialog`).
+    fn request_folder(&mut self, change: FolderChange, ctx: &egui::Context) {
+        // Canonical paths make "is this the open folder?" a plain comparison.
+        let change = match change {
+            FolderChange::Open(p) => FolderChange::Open(std::fs::canonicalize(&p).unwrap_or(p)),
+            FolderChange::Close => FolderChange::Close,
+        };
+        match &change {
+            // Already open: just read it again, and leave the chat alone.
+            FolderChange::Open(p) if self.files.root() == Some(p.as_path()) => {
+                self.files.refresh();
+            }
+            FolderChange::Close if self.files.root().is_none() => {}
+            _ if self.chat.is_busy() || self.review_waiting() > 0 => {
+                self.pending_folder = Some(change);
+            }
+            _ => self.change_folder(change, ctx),
+        }
+    }
+
+    /// Leave the open folder for another one, or for none. The chat is
+    /// saved and remembered as this folder's, its agent is stopped (it runs
+    /// in this folder), and the saved tabs are closed; tabs with unsaved
+    /// changes stay open so nothing is lost. The new folder's own chat, if
+    /// it has one, is then reopened as at start-up.
+    fn change_folder(&mut self, change: FolderChange, ctx: &egui::Context) {
+        // 1. Remember this folder's chat for when it is opened again.
+        self.chat.save_now();
+        self.remember_open_chat();
+        if let Some(chat) = self.settings.last_chat.take() {
+            crate::config::stash_folder_chat(&mut self.settings.folder_chats, chat);
+        }
+        // 2. Drop what belongs to the old folder's agent: a review (its
+        //    changes stay on disk) and the notes kept for the turn's review.
+        self.review = None;
+        self.review_queue.clear();
+        self.review_taken = 0;
+        self.acp_changes.clear();
+        self.acp_native_before.clear();
+        self.acp_native_unsaved.clear();
+        self.acp_git_before = None;
+        self.acp_turns_held = 0;
+        // 3. End the chat and its agent. `clear`, not `new_chat`: the latter
+        //    may ask for a new agent, and step 5 decides that.
+        self.chat.clear();
+        self.editor.close_all_saved();
+        // 4. The folder itself.
+        match change {
+            FolderChange::Open(path) => self.open_folder(path),
+            FolderChange::Close => {
+                self.tasks.clear_finished();
+                self.changes.clear();
+                self.files.clear_root();
+                self.settings.last_workspace = None;
+                self.status = "Folder closed".into();
+            }
+        }
+        self.save_session();
+        // 5. The new folder's chat, as at start-up. With no folder open
+        //    there is nothing to reopen and no agent to start.
+        if self.files.root().is_some() {
+            // `reopen_last_chat` finds this folder's chat among those kept.
+            if !self.reopen_last_chat(ctx) && self.settings.remote_control {
+                self.sync_chat_settings();
+                let agent = self.agent_context();
+                self.chat.start_agent(ctx, &agent);
+            }
+        }
+        if let Err(e) = self.settings.save() {
+            tracing::warn!("could not save settings: {e}");
+        }
+    }
+
+    /// The question `request_folder` leaves when leaving the folder would
+    /// stop a running turn or drop a review.
+    fn folder_dialog(&mut self, ctx: &egui::Context) {
+        let Some(change) = self.pending_folder.clone() else {
+            return;
+        };
+        let (title, go) = match change {
+            FolderChange::Open(_) => ("Open another folder?", "Open it anyway"),
+            FolderChange::Close => ("Close this folder?", "Close it anyway"),
+        };
+        let mut decision: Option<bool> = None; // Some(true)=go on, Some(false)=stay
+        egui::Window::new(title)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                if self.chat.is_busy() {
+                    ui.label(format!(
+                        "{} is still working in this folder. Leaving the folder stops it.",
+                        self.chat.speaker()
+                    ));
+                }
+                let waiting = self.review_waiting();
+                if waiting > 0 {
+                    ui.label(review_warning(waiting, "Leaving this folder"));
+                }
+                ui.horizontal(|ui| {
+                    if ui.button(go).clicked() {
+                        decision = Some(true);
+                    }
+                    if ui.button("Stay here").clicked() {
+                        decision = Some(false);
+                    }
+                });
+            });
+        match decision {
+            Some(true) => {
+                self.pending_folder = None;
+                self.change_folder(change, ctx);
+            }
+            Some(false) => self.pending_folder = None,
+            None => {}
         }
     }
 
@@ -1081,8 +1233,55 @@ impl KognitApp {
                 }
                 if ui.button("Open Folder…").clicked() {
                     if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                        self.open_folder(p);
+                        self.request_folder(FolderChange::Open(p), ctx);
                     }
+                    ui.close();
+                }
+                // Folders opened lately, other than the open one. Cloned so
+                // the loop can call `&mut self` methods.
+                let recent: Vec<PathBuf> = self
+                    .settings
+                    .recent_folders
+                    .iter()
+                    .filter(|f| Some(f.as_path()) != self.files.root())
+                    .cloned()
+                    .collect();
+                ui.add_enabled_ui(!recent.is_empty(), |ui| {
+                    ui.menu_button("Open Recent", |ui| {
+                        for folder in recent {
+                            // The folder's own name; the full path on hover.
+                            let name = folder
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| folder.display().to_string());
+                            if ui
+                                .button(name)
+                                .on_hover_text(folder.display().to_string())
+                                .clicked()
+                            {
+                                if folder.is_dir() {
+                                    self.request_folder(FolderChange::Open(folder), ctx);
+                                } else {
+                                    self.status = format!("{} is gone", folder.display());
+                                    self.settings.recent_folders.retain(|f| *f != folder);
+                                }
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                if ui
+                    .add_enabled(
+                        self.files.root().is_some(),
+                        egui::Button::new("Close Folder and Chat"),
+                    )
+                    .on_hover_text(
+                        "Close this folder, its saved tabs and its chat. \
+                         The chat is kept: it comes back when the folder is opened again.",
+                    )
+                    .clicked()
+                {
+                    self.request_folder(FolderChange::Close, ctx);
                     ui.close();
                 }
                 ui.separator();
@@ -2012,7 +2211,12 @@ impl KognitApp {
                         ui.label(format!("Unsaved: {}", names.join(", ")));
                     }
                     if waiting > 0 {
-                        ui.label(review_warning(waiting, self.restarting));
+                        let verb = if self.restarting {
+                            "Restarting"
+                        } else {
+                            "Quitting"
+                        };
+                        ui.label(review_warning(waiting, verb));
                     }
                     ui.horizontal(|ui| {
                         if names.is_empty() {
@@ -2862,9 +3066,10 @@ impl KognitApp {
             }
             C::OpenFolderDialog => {
                 if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                    self.open_folder(p);
+                    self.request_folder(FolderChange::Open(p), ctx);
                 }
             }
+            C::CloseFolder => self.request_folder(FolderChange::Close, ctx),
             C::Save => {
                 if self.editor.doc.path().is_some() {
                     self.editor.save();
@@ -3380,6 +3585,7 @@ impl eframe::App for KognitApp {
             }
         }
         self.unsaved_changes_dialog(ctx);
+        self.folder_dialog(ctx);
         self.phone_window(ctx);
         // The palette offers whichever Remote Control switch applies.
         self.palette
@@ -3402,14 +3608,22 @@ impl eframe::App for KognitApp {
     }
 }
 
-/// The quit and restart question's line about an open review.
-fn review_warning(files: usize, restarting: bool) -> String {
+/// What File ▸ Open Folder and Close Folder ask for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FolderChange {
+    Open(PathBuf),
+    Close,
+}
+
+/// The line about an open review in the quit, restart and folder questions.
+/// `verb` is what the user is about to do: "Quitting", "Restarting",
+/// "Leaving this folder".
+fn review_warning(files: usize, verb: &str) -> String {
     let what = if files == 1 {
         "1 changed file is".to_owned()
     } else {
         format!("{files} changed files are")
     };
-    let verb = if restarting { "Restarting" } else { "Quitting" };
     format!(
         "{what} still waiting for your review. {verb} now keeps the changes on \
          disk but drops the review; you can still check them with git diff."
