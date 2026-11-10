@@ -36,7 +36,10 @@ const MAX_TOTAL_BYTES: u64 = 40 * 1024 * 1024;
 /// Files that are not code but name code: a Godot scene connects a signal
 /// to a function by its name, a web page calls a script's function. They
 /// are read for mentions only.
-const MENTION_ONLY: [&str; 4] = ["tscn", "tres", "godot", "html"];
+const MENTION_ONLY: [&str; 14] = [
+    "tscn", "tres", "godot", "html", "htm", "xaml", "cshtml", "razor", "vbhtml", "aspx", "jsp",
+    "erb", "vue", "svelte",
+];
 
 /// One definition: a function, a type, a class.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +48,9 @@ pub struct Def {
     pub file: usize,
     /// 1-based line.
     pub line: usize,
+    /// How far in it is nested (the Outline's depth), which says where
+    /// its body ends: at the next definition no deeper than it.
+    depth: usize,
     /// `fn`, `struct`, `class`, `func`... as written.
     pub keyword: String,
     pub name: String,
@@ -362,10 +368,20 @@ impl CodeMap {
         out
     }
 
-    /// Everything about one name: where it is defined and who uses it.
-    pub fn about_name(&self, name: &str) -> String {
-        let name = name.trim();
-        let Some(ids) = self.by_name.get(name) else {
+    /// Everything about one name: where it is defined, who uses it (by
+    /// file and by the function the use is in) and, for a function, what
+    /// it calls in turn. `Tree::new` or `Tree.new` asks for the `new`
+    /// that belongs to `Tree` only.
+    pub fn about_name(&self, asked: &str) -> String {
+        let asked = asked.trim();
+        let (owner, name) = match asked.rsplit_once("::").or_else(|| asked.rsplit_once('.')) {
+            Some((owner, name)) if !owner.is_empty() && !name.is_empty() => {
+                // `a::b::Tree::new`: the owner is the last part, `Tree`.
+                (Some(owner.rsplit(['.', ':']).next().unwrap_or(owner)), name)
+            }
+            _ => (None, asked),
+        };
+        let Some(all) = self.by_name.get(name) else {
             // Not a definition Kognit found: near misses help a typo.
             let near: Vec<&str> = self
                 .by_name
@@ -383,11 +399,43 @@ impl CodeMap {
                 )
             };
         };
+        let ids: Vec<usize> = match owner {
+            Some(owner) => all
+                .iter()
+                .copied()
+                .filter(|&d| self.defs[d].owners.iter().any(|o| o == owner))
+                .collect(),
+            None => all.clone(),
+        };
+        if ids.is_empty() {
+            // The owners there are, to ask again with.
+            let mut owners: Vec<&str> = all
+                .iter()
+                .flat_map(|&d| self.defs[d].owners.first())
+                .map(String::as_str)
+                .collect();
+            owners.sort();
+            owners.dedup();
+            return format!(
+                "No `{name}` belongs to `{}`. `{name}` is defined {}, belonging to: {}.",
+                owner.unwrap_or_default(),
+                plural(all.len() as u32, "time"),
+                if owners.is_empty() {
+                    "nothing (it stands alone)".to_owned()
+                } else {
+                    owners.join(", ")
+                }
+            );
+        }
         let mut out = String::new();
-        for &id in ids {
+        for &id in &ids {
             let d = &self.defs[id];
+            let of = match d.owners.first() {
+                Some(owner) => format!(" (of {owner})"),
+                None => String::new(),
+            };
             out.push_str(&format!(
-                "{} {} is defined at {}:{}",
+                "{} {}{of} is defined at {}:{}",
                 d.keyword, d.name, self.files[d.file].rel, d.line
             ));
             if let Some(why) = d.reached_by {
@@ -397,7 +445,8 @@ impl CodeMap {
         }
         if ids.len() > 1 {
             out.push_str(&format!(
-                "{} definitions share this name: the uses below are of any of them.\n",
+                "{} definitions share this name: the uses below are of any of them. \
+                 Ask for `Owner::{name}` to look at one.\n",
                 ids.len()
             ));
         }
@@ -417,19 +466,39 @@ impl CodeMap {
                 continue;
             };
             total += uses;
-            // The lines, so the agent can open the right place at once.
+            // The lines, grouped by the function each is in, so the agent
+            // sees who calls it and can open the right place at once.
             let lines = lines_with(&file.text, file.comment, name, best.form)
                 .into_iter()
                 // The definition's own line is not a use.
                 .filter(|l| {
                     !ids.iter()
                         .any(|&d| self.defs[d].file == f && self.defs[d].line == *l)
+                });
+            let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
+            for line in lines.take(MAX_LINES_SHOWN) {
+                let inside = self.function_at(f, line).map_or("at the top", |d| &d.name);
+                match groups.last_mut() {
+                    Some((last, list)) if *last == inside => list.push(line),
+                    _ => groups.push((inside, vec![line])),
+                }
+            }
+            let places: Vec<String> = groups
+                .iter()
+                .map(|(inside, list)| {
+                    let list: Vec<String> = list.iter().map(|l| l.to_string()).collect();
+                    let list = list.join(", ");
+                    if *inside == "at the top" {
+                        format!("at the top: {list}")
+                    } else {
+                        format!("in {inside}: {list}")
+                    }
                 })
-                .take(8)
-                .map(|l| l.to_string())
-                .collect::<Vec<_>>()
-                .join(", ");
-            rows.push((uses, format!("- {}: {uses} (line {lines})\n", file.rel)));
+                .collect();
+            rows.push((
+                uses,
+                format!("- {}: {uses} ({})\n", file.rel, places.join("; ")),
+            ));
         }
         if rows.is_empty() {
             let kind = if first.is_function() {
@@ -459,7 +528,98 @@ impl CodeMap {
                 out.push_str(&format!("(and {} more files)\n", rows.len() - 40));
             }
         }
+        // The other direction, for one function: what it calls.
+        if let [only] = ids[..] {
+            let def = &self.defs[only];
+            if def.is_function() {
+                out.push_str(&self.calls_of(def));
+            }
+        }
         out.push_str(CAVEAT);
+        out
+    }
+
+    /// The function a line of a file is in: the last function defined at
+    /// or above it. (A line after a function's end, at the top level, is
+    /// credited to that function: the scanner sees starts, not ends.)
+    fn function_at(&self, file: usize, line: usize) -> Option<&Def> {
+        // `rev` then `find`: the last one that fits, without walking the
+        // whole list twice.
+        self.defs
+            .iter()
+            .rev()
+            .find(|d| d.file == file && d.is_function() && d.line <= line)
+    }
+
+    /// What `def`, a function, calls: the project's own functions and
+    /// macros named in its body, which runs from its line to the next
+    /// definition that is no deeper.
+    fn calls_of(&self, def: &Def) -> String {
+        let file = &self.files[def.file];
+        let end = self
+            .defs
+            .iter()
+            .filter(|d| d.file == def.file && d.line > def.line && d.depth <= def.depth)
+            .map(|d| d.line)
+            .min();
+        let body: Vec<&str> = file
+            .text
+            .lines()
+            .skip(def.line - 1)
+            .take(end.map_or(usize::MAX, |e| e - def.line))
+            .collect();
+        let mut called: BTreeMap<&str, u32> = BTreeMap::new();
+        each_word(
+            &body.join("\n"),
+            file.comment,
+            |word, _line, dotted, follow| {
+                // Its own name is its definition (on the first line), or
+                // far more often another type's method of the same name
+                // (`self.items.len()` inside `len`) than a call of itself.
+                if word == def.name {
+                    return;
+                }
+                let Some((name, ids)) = self.by_name.get_key_value(word) else {
+                    return;
+                };
+                // A call of one of the project's functions, written the way
+                // that function is called, where its type (if any) is known.
+                let is_call = ids.iter().map(|&d| &self.defs[d]).any(|d| {
+                    matches!(d.form, Form::PlainCall | Form::AnyCall | Form::Macro)
+                        && d.form.matches(dotted, follow)
+                        && (d.owners.is_empty()
+                            || d.file == def.file
+                            || d.owners.iter().any(|o| file.words.contains_key(o)))
+                });
+                if is_call {
+                    *called.entry(name.as_str()).or_default() += 1;
+                }
+            },
+        );
+        if called.is_empty() {
+            return "It calls none of the project's own functions.\n".to_owned();
+        }
+        let mut rows: Vec<(u32, &str)> = called.into_iter().map(|(n, c)| (c, n)).collect();
+        rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+        let mut out = format!(
+            "It calls {} of the project's own:\n",
+            plural(rows.len() as u32, "function")
+        );
+        const MAX: usize = 30;
+        for (count, name) in rows.iter().take(MAX) {
+            let ids = &self.by_name[*name];
+            let place = match ids[..] {
+                [one] => {
+                    let d = &self.defs[one];
+                    format!("{}:{}", self.files[d.file].rel, d.line)
+                }
+                _ => format!("one of {} definitions", ids.len()),
+            };
+            out.push_str(&format!("- {name} ({place}): {count}\n"));
+        }
+        if rows.len() > MAX {
+            out.push_str(&format!("(and {} more)\n", rows.len() - MAX));
+        }
         out
     }
 
@@ -598,6 +758,9 @@ impl CodeMap {
     }
 }
 
+/// How many line numbers a file's row lists at most.
+const MAX_LINES_SHOWN: usize = 12;
+
 /// "1 use", "3 uses": a count with its word, plural when it should be.
 fn plural(n: u32, word: &str) -> String {
     if n == 1 {
@@ -617,11 +780,10 @@ fn definitions(index: usize, file: &FileEntry, defs: &mut Vec<Def>) {
     let lines: Vec<&str> = file.text.lines().collect();
     let is_gdscript = file.rel.ends_with(".gd");
     let is_go = file.rel.ends_with(".go");
-    // Whether the rows being read sit inside `impl Trait for Type`: their
-    // functions are called through the trait, not by name here.
-    let mut in_trait_impl = false;
-    // The type or class the rows being read belong to, if any.
-    let mut owner: Option<String> = None;
+    // The types and classes the row being read is nested in, outermost
+    // first: (depth, name, whether it is `impl Trait for Type`). A row
+    // belongs to the last one that is shallower than it.
+    let mut nest: Vec<(usize, String, bool)> = Vec::new();
     let items = crate::outline::outline(Some(path), &file.text);
     // A GDScript file is a class: its functions are that class's methods.
     // Other files know it by its `class_name`, or by its file name (in a
@@ -644,88 +806,158 @@ fn definitions(index: usize, file: &FileEntry, defs: &mut Vec<Def>) {
         Vec::new()
     };
     for item in items {
-        // "fn load", "struct Tree", "func (t *T) Walk", "stop()" (a shell
-        // function, listed without a keyword).
+        // "fn load", "struct Tree", "func (t *T) Walk", and "stop()" or
+        // "Total()": a function listed by its shape, with no keyword.
         let (keyword, rest) = item
             .label
             .split_once(' ')
             .unwrap_or(("function", &item.label));
+        // Leave the types this row is not inside of.
+        nest.retain(|(depth, _, _)| *depth < item.depth);
         if keyword == "impl" {
-            in_trait_impl = rest.contains(" for ");
-            owner = impl_type(rest);
+            if let Some(name) = impl_type(rest) {
+                nest.push((item.depth, name, rest.contains(" for ")));
+            }
             continue;
         }
-        if item.depth == 0 {
-            in_trait_impl = false;
-            owner = None;
-        }
-        // The name is the last word, without `Type.` or `module::` in
-        // front or the `()` a shell function is listed with.
+        // The name is the last word, without the `()` a function listed by
+        // shape carries. `Type.name`, `module::name` and Go's receiver
+        // `(t *Tree) Walk` say whose it is.
         let last = rest
             .rsplit(' ')
             .next()
             .unwrap_or(rest)
             .trim_end_matches("()");
-        let name = last.rsplit(['.', ':']).next().unwrap_or(last);
+        let (qualifier, name) = match last.rsplit_once(['.', ':']) {
+            Some((q, n)) => (Some(q.trim_end_matches(':')), n),
+            None => (None, last),
+        };
         if name.is_empty() {
             continue;
         }
-        // A test: an attribute with "test" in it on the lines just above.
-        let is_test = (1..=3)
+        let receiver = rest
+            .strip_prefix('(')
+            .and_then(|r| r.split_once(')'))
+            .and_then(|(inside, _)| inside.split_whitespace().last())
+            .map(|t| t.trim_start_matches('*'));
+        let written_owner = qualifier
+            .or(receiver)
+            .and_then(|q| q.rsplit(['.', ':']).next())
+            .filter(|q| !q.is_empty());
+        let source = lines.get(item.line - 1).copied().unwrap_or("");
+        // What stands on the lines just above: attributes (`#[test]`,
+        // `[Fact]`), annotations (`@Override`), decorators (`@app.route`).
+        let above: Vec<&str> = (1..=3)
             .filter_map(|back| item.line.checked_sub(1 + back))
             .filter_map(|l| lines.get(l))
             .map(|l| l.trim_start())
-            .take_while(|l| l.starts_with("#[") || l.starts_with("///"))
-            .any(|l| l.starts_with("#[") && l.contains("test"))
+            .take_while(|l| l.starts_with(['#', '@', '[']) || l.starts_with("///"))
+            .collect();
+        // `#[cfg(test)]` is not a test itself: it is code only tests use.
+        let for_tests_only = above.iter().any(|l| l.starts_with("#[cfg(test"));
+        let is_test = above
+            .iter()
+            // The attribute itself, up to its `]`: not a comment after it.
+            .map(|l| l.split(']').next().unwrap_or(l))
+            .any(|l| l.starts_with("#[") && l.contains("test") && !l.starts_with("#[cfg("))
             || name.starts_with("test_")
             || (is_go && name.starts_with("Test"));
-        let reached_by = if keyword == "mod" {
+        // An annotation above, or in front on the same line: a framework
+        // or a base class finds this by it. (Rust's `#[…]` attributes are
+        // not that, tests aside.)
+        let annotated = above
+            .iter()
+            .any(|l| l.starts_with('@') || l.starts_with('['))
+            || source.trim_start().starts_with(['@', '[']);
+        let in_trait_impl = nest.last().is_some_and(|(_, _, of_trait)| *of_trait);
+        let owner = nest.last().map(|(_, name, _)| name.clone());
+        let reached_by = if matches!(keyword, "mod" | "namespace") {
             Some("a module")
         } else if is_test {
             Some("a test, run by the test runner")
-        } else if in_trait_impl && item.depth > 0 {
+        } else if for_tests_only {
+            Some("built only for tests")
+        } else if in_trait_impl {
             Some("a trait method, called through the trait")
-        } else if name == "main" || (is_go && name == "init") {
+        } else if matches!(name, "main" | "Main") || (is_go && name == "init") {
             Some("the program's entry point")
         } else if is_gdscript && name.starts_with('_') {
             Some("called by the engine")
         } else if name.starts_with("__") && name.ends_with("__") {
             Some("a special method, called by the language")
+        } else if matches!(name, "New" | "constructor" | "initialize")
+            || owner.as_deref() == Some(name)
+        {
+            Some("a constructor, called by making one")
+        } else if annotated {
+            Some("annotated: a framework or a base class may call it")
+        } else if has_word(source, "override") || has_word(source, "Overrides") {
+            Some("overrides a base method, called through the base")
+        } else if has_word(source, "Handles") {
+            Some("an event handler")
         } else if is_go && name.starts_with(|c: char| c.is_uppercase()) {
             Some("exported from its package")
         } else {
             None
         };
-        let is_function = matches!(keyword, "fn" | "def" | "func" | "function");
+        let is_function = matches!(
+            keyword,
+            "fn" | "def" | "func" | "function" | "fun" | "Sub" | "Function"
+        );
+        // Whose method it is: the type it is nested in, else the one its
+        // own name is written with; a GDScript file's functions belong to
+        // the script.
+        let owners = match (&owner, written_owner) {
+            (Some(owner), _) => vec![owner.clone()],
+            (None, Some(written)) => vec![written.to_owned()],
+            _ if is_gdscript && is_function => script_names.clone(),
+            _ => Vec::new(),
+        };
         let form = match keyword {
             "macro_rules!" => Form::Macro,
             "mod" => Form::Path,
-            // Inside a type or class it is a method; so is every function
-            // of a GDScript file, which is a class as a whole.
-            _ if is_function && (owner.is_some() || is_gdscript) => Form::AnyCall,
+            // A method (or a GDScript function: a script is a class) is
+            // called both ways, `name(…)` and `value.name(…)`.
+            _ if is_function && !owners.is_empty() => Form::AnyCall,
             _ if is_function => Form::PlainCall,
             _ => Form::Mention,
         };
         defs.push(Def {
             file: index,
             line: item.line,
+            depth: item.depth,
             keyword: keyword.to_owned(),
             name: name.to_owned(),
             reached_by,
-            owners: match (&owner, item.depth > 0) {
-                // Inside a type or class: it belongs to that.
-                (Some(owner), true) => vec![owner.clone()],
-                // A GDScript file's own functions belong to the script.
-                _ if is_gdscript && is_function => script_names.clone(),
-                _ => Vec::new(),
-            },
+            owners,
             form,
         });
-        // A class or trait opens a body of its own methods.
-        if item.depth == 0 && matches!(keyword, "class" | "trait") {
-            owner = Some(name.to_owned());
+        // A type or class opens a body of its own methods.
+        if matches!(
+            keyword,
+            "class"
+                | "struct"
+                | "trait"
+                | "interface"
+                | "record"
+                | "object"
+                | "protocol"
+                | "extension"
+                | "module"
+                | "Class"
+                | "Module"
+                | "Structure"
+                | "Interface"
+        ) {
+            nest.push((item.depth, name.to_owned(), false));
         }
     }
+}
+
+/// Whether `word` stands in `line` as a word of its own.
+fn has_word(line: &str, word: &str) -> bool {
+    line.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .any(|w| w == word)
 }
 
 impl Def {
@@ -816,8 +1048,7 @@ fn impl_type(header: &str) -> Option<String> {
 }
 
 /// `line` without its comment, if `marker` starts one. `//` after a `:`
-/// is left alone (an address, `https://…`), and `#` only counts at the
-/// start of the line or after a space (not `#[attr]`, `"#fff"`, `$#`).
+/// is left alone (an address, `https://…`).
 fn without_comment<'a>(line: &'a str, marker: Option<&str>) -> &'a str {
     let Some(marker) = marker else {
         return line;
@@ -828,6 +1059,11 @@ fn without_comment<'a>(line: &'a str, marker: Option<&str>) -> &'a str {
         let before = line[..at].chars().next_back();
         let real = match marker {
             "//" => before != Some(':'),
+            // Lua's `--`.
+            "--" => true,
+            // `#`, and Visual Basic's `'`: only at the start of the line
+            // or after a space (not `"#fff"`, `$#`, or `it's` in a string),
+            // and not Rust's `#[attribute]`.
             _ => before.is_none_or(char::is_whitespace) && !line[at..].starts_with("#["),
         };
         if real {
@@ -1004,11 +1240,31 @@ fn shout() {}
         let map = map();
         let grow = map.about_name("grow");
         assert!(
-            grow.contains("fn grow is defined at src/lib.rs:10"),
+            grow.contains("fn grow (of Tree) is defined at src/lib.rs:10"),
             "{grow}"
         );
         assert!(grow.contains("2 calls in 1 file:"), "{grow}");
-        assert!(grow.contains("- src/main.rs: 2 (line 6, 7)"), "{grow}");
+        assert!(grow.contains("- src/main.rs: 2 (in main: 6, 7)"), "{grow}");
+        // And the other way: what `grow` calls.
+        assert!(
+            grow.contains("It calls 1 function of the project's own:\n- helper (src/lib.rs:21): 1"),
+            "{grow}"
+        );
+        assert!(
+            map.about_name("helper")
+                .contains("It calls none of the project's own"),
+            "helper"
+        );
+        // `Tree::new` picks the `new` that belongs to `Tree`.
+        let new = map.about_name("Tree::new");
+        assert!(
+            new.contains("fn new (of Tree) is defined at src/lib.rs:6"),
+            "{new}"
+        );
+        assert!(new.contains("- src/main.rs: 1 (in main: 5)"), "{new}");
+        let wrong = map.about_name("Bush::new");
+        assert!(wrong.contains("No `new` belongs to `Bush`"), "{wrong}");
+        assert!(wrong.contains("belonging to: Tree"), "{wrong}");
         // A type is counted by mentions, in its own file too (not its
         // definition line).
         let tree = map.about_name("Tree");
@@ -1084,6 +1340,53 @@ fn shout() {}
     }
 
     #[test]
+    fn classes_own_their_methods_in_the_c_like_languages_and_basic() {
+        let cart = "\
+namespace Shop
+{
+    public class Cart
+    {
+        public Cart(int size)
+        {
+        }
+
+        public int Total()
+        {
+            return Helper(1);
+        }
+
+        [Fact]
+        public void Checked() {
+        }
+
+        private static int Helper(int x) => x;
+        private void Spare() {
+        }
+    }
+}
+";
+        let user = "class Till {\n    void Ring(Cart cart) {\n        cart.Total();\n    }\n}\n";
+        let form = "Public Class Form1\n    Private Sub Save_Click(sender As Object) Handles Save.Click\n        Store(1)\n    End Sub\n    Private Sub Store(n As Integer)\n    End Sub\n    ' Unused(1) is only in this comment\n    Private Sub Unused(n As Integer)\n    End Sub\nEnd Class\n";
+        let map = CodeMap::of(&[("Cart.cs", cart), ("Till.cs", user), ("Form1.vb", form)]);
+        let total = map.about_name("Total");
+        assert!(
+            total.contains("function Total (of Cart) is defined at Cart.cs:9"),
+            "{total}"
+        );
+        assert!(total.contains("- Till.cs: 1 (in Ring: 3)"), "{total}");
+        assert!(total.contains("- Helper (Cart.cs:18): 1"), "{total}");
+        // Not suspects: the constructor, the annotated test, the event
+        // handler, and what is called. Suspects: what nothing names,
+        // which in this small sample includes two classes nothing makes.
+        let suspects: Vec<&str> = map
+            .possibly_unused()
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(suspects, ["Spare", "Till", "Ring", "Form1", "Unused"]);
+    }
+
+    #[test]
     fn scenes_count_as_mentions_and_engine_callbacks_are_not_suspects() {
         let gd = "extends Node\n\nfunc _ready():\n\tpass\n\nfunc _on_button_pressed():\n\tpass\n\nfunc used_by_scene():\n\tpass\n\nfunc orphan():\n\tpass # orphan() again, in a comment\n";
         let scene =
@@ -1118,13 +1421,20 @@ fn shout() {}
         let map = CodeMap::of(&[("a.rs", a), ("b.rs", b)]);
         let run = map.about_name("run");
         assert!(run.contains("2 definitions share this name"), "{run}");
-        assert!(run.contains("- b.rs: 1 (line 6)"), "{run}");
+        assert!(run.contains("- b.rs: 1 (in go: 6)"), "{run}");
+        assert!(run.contains("Ask for `Owner::run` to look at one"), "{run}");
+        let of_b = map.about_name("B.run");
+        assert!(
+            of_b.contains("fn run (of B) is defined at b.rs:3"),
+            "{of_b}"
+        );
+        assert!(!of_b.contains("a.rs"), "{of_b}");
         let file = map.about_file("a.rs");
         assert!(
             file.contains("fn run (0 uses of this name, shared with 1 other definition)"),
             "{file}"
         );
-        assert!(size.contains("- ui/user.gd: 1 (line 3)"), "{size}");
+        assert!(size.contains("- ui/user.gd: 1 (in _ready: 3)"), "{size}");
         assert_eq!(pascal_case("dungeon_map"), "DungeonMap");
         assert_eq!(impl_type("<T: Debug> Tree<T>").as_deref(), Some("Tree"));
         assert_eq!(

@@ -9,7 +9,40 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### `code_map` after its first real call - commit: pending
+### `code_map`: more languages, callers by function, what a function calls - commit: pending
+- Brad, before the user's side is built: does the agent's tool need
+  anything first? And it has to cope with many languages (C#, Visual
+  Basic, Java, JavaScript, TypeScript...), not be right for all of them
+  at once, but be aware of them.
+- Languages. The scanner the Outline and the map share now also reads
+  C#, Java, C and C++ (a function by its shape, `type name(…) {`, told
+  from `if (x) {` and from declarations), Visual Basic (`Sub`,
+  `Function`, `Class`…, in any case), Kotlin, Swift, PHP, Ruby and Lua;
+  and in JavaScript and TypeScript, functions kept in a `const` and
+  methods in a class. Their comments (`'`, `--`) are left out of the
+  counts, and `.xaml`, `.cshtml`, `.vue` and the like count as mentions.
+- Owners by nesting: a method belongs to the class it is inside, however
+  deep (namespace, class, method), or to the type its own name is
+  written with (`Tree::grow`, Go's `(t *Tree)`).
+- Not called unused: constructors, annotated or attributed code
+  (`@Override`, `[Fact]`, a decorator), overrides, Visual Basic event
+  handlers (`Handles`), code built only for tests.
+- The answers. A use is now given with the function it is in
+  (`app.rs: 2 (in request_folder: 663; in folder_dialog: 750)`), and a
+  function's report ends with the project's functions it calls.
+  `Owner::name` (`Tree::new`, `Cart.total`) picks one of several
+  same-named things.
+- Honest about cover: Rust and GDScript have been run on real projects;
+  the rest only on small samples in the tests. The tool's description
+  and the agent guide say so. CSS (which class is used where) is a
+  different kind of map and is not done.
+- Tested: unit tests per language for the scanner and a C# and Visual
+  Basic sample for the map; Kognit and OFR give the same suspects as
+  before (3 and 6).
+- Files: `outline.rs`, `codemap.rs`, `doc_tools.rs`, `app.rs`,
+  `README.md`, `docs/AGENT-GUIDE.md`.
+
+### `code_map` after its first real call - commit: d594c99
 - Claude Code called the tool on Kognit itself (overview, suspects,
   `app.rs`, two names). `navigate` came back exact: six calls, the same
   lines a search finds. Three things were wrong or awkward to read:

@@ -170,16 +170,23 @@ The code map:
 
 - `code_map(name?, file?, unused?, under?)`: what is defined where in the
   project's code, and who uses it. One call in place of a round of
-  searches. With `name`: where that function, type or class is defined
-  and every file that uses it, with counts and line numbers. With `file`:
+  searches. With `name`: where that function, type or class is defined;
+  every file that uses it, with counts, line numbers and the function
+  each use is in; and for a function, which of the project's functions
+  it calls. When several things share a name, `Owner::name` (or
+  `Owner.name`) picks one: `Tree::new`, `Cart.total`. With `file`:
   what the file defines and how used each thing is, the files it uses
   code from, the files that use it. With `unused: true`: definitions
   whose name appears nowhere else (`under` narrows it to a folder). With
   nothing: an overview and the most used names. Read-only, no approval,
   read from the files on disk each time.
-- It matches names in the text, with no compiler (Rust, Python,
-  GDScript, JavaScript, TypeScript, Go, shell; Godot scenes and HTML
-  count as mentions; files git ignores are left out). So: things that
+- It matches names in the text, with no compiler, for Rust, Python,
+  GDScript, JavaScript, TypeScript, C#, Java, C, C++, Visual Basic, Go,
+  Kotlin, Swift, PHP, Ruby, Lua and shell. Scenes, pages and markup
+  (`.tscn`, `.html`, `.xaml`, `.vue`...) count as mentions; files git
+  ignores are left out. The languages are not equally well covered:
+  Rust and GDScript have been tried on real projects, the others only
+  on small samples, so check an answer that looks thin. So: things that
   share a name are counted together and the answer says so; a method is
   only looked for in files that name its type; and "unused" means "its
   name is written nowhere else", which is a suspect, not a verdict.
@@ -355,8 +362,10 @@ is the client. What it does around you:
     the checked-out branch to its upstream (to `origin` as a new branch
     if it has none). Never forced. Push only when the user asks.
   - `code_map(name?, file?, unused?)`: who uses a function or type
-    (files, counts, line numbers), what a file defines and depends on,
-    and which definitions nothing else mentions. One call in place of
+    (files, counts, line numbers, the function each use is in), what a
+    function calls, what a file defines and depends on, and which
+    definitions nothing else mentions. `Owner::name` picks one of
+    several same-named things. One call in place of
     several searches: ask it first. It matches names with no compiler,
     so same-named things are counted together and "unused" is a suspect
     to check, never proof (for Rust, the compiler's dead-code warnings

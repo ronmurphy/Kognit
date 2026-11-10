@@ -81,12 +81,13 @@ use it from the phone). In the app it is **Help ▸ How to…**.
   this is how Kognit fits it: nothing here is specific to one toolkit.
 - A code map for the agent. `code_map` answers in one call what
   otherwise takes a round of searches: who uses this function or type
-  (files, counts, line numbers), what a file defines and which files it
-  depends on, and which definitions nothing else mentions (suspects for
-  dead code). It works by matching names across the project's code,
-  with no compiler, for Rust, Python, GDScript, JavaScript, TypeScript,
-  Go and shell, so it is quick and works on any of them, and it is
-  approximate: same-named things are counted together and "unused" is
+  (files, counts, line numbers, the function each use is in), what a
+  function calls in turn, what a file defines and which files it depends
+  on, and which definitions nothing else mentions (suspects for dead
+  code). It works by matching names across the project's code, with no
+  compiler, for the languages the Outline knows (Rust and GDScript are
+  the ones tried on real projects so far), so it is quick and works on
+  any of them, and it is approximate: same-named things are counted together and "unused" is
   something to check, not a verdict. From a terminal:
   `kognit --code-map <folder> [unused | name <name> | file <path>]`.
 - `/exit` or `/quit` in the chat ends it, as in a terminal: the chat is
@@ -310,8 +311,9 @@ width from the text, and Kognit's editor shares the window with the chat.
 
 The **Outline** tab, beside Files and Git, lists what is in the open
 document: functions and types for code (Rust, Python, GDScript,
-JavaScript, TypeScript, Go, shell), headings for Markdown, tables for
-TOML, indented as they nest. Click a row to go there; the row the cursor
+JavaScript, TypeScript, C#, Java, C, C++, Visual Basic, Go, Kotlin,
+Swift, PHP, Ruby, Lua, shell), headings for Markdown, tables for TOML,
+indented as they nest. Click a row to go there; the row the cursor
 is in is marked, and a filter box narrows the list. It reads the text
 line by line (no compiler), so it is instant and works on unsaved text,
 and may miss a definition written in an unusual way.

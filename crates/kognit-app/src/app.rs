@@ -3851,8 +3851,9 @@ impl KognitApp {
         if !crate::outline::supported(path.as_deref()) {
             ui.label(
                 egui::RichText::new(
-                    "No outline for this kind of file. Code (Rust, Python, GDScript, \
-                     JavaScript, TypeScript, Go, shell), Markdown and TOML have one.",
+                    "No outline for this kind of file. Code in the common languages \
+                     (Rust, Python, GDScript, JavaScript, TypeScript, C#, Java, C, \
+                     C++, Visual Basic, Go and others), Markdown and TOML have one.",
                 )
                 .small()
                 .color(p.muted),

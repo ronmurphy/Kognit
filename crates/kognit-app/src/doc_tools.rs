@@ -1049,8 +1049,8 @@ impl WorkspaceTools {
         let answer = tokio::task::spawn_blocking(move || {
             let map = crate::codemap::CodeMap::build(&root);
             if map.defs.is_empty() {
-                return "No definitions found: this folder has no code Kognit maps (Rust, \
-                        Python, GDScript, JavaScript, TypeScript, Go, shell)."
+                return "No definitions found: this folder has no code in a language \
+                        Kognit maps (see the tool's description for the list)."
                     .to_owned();
             }
             match (name, file, unused) {
@@ -2845,20 +2845,24 @@ impl ToolExecutor for WorkspaceTools {
                 "code_map",
                 "A map of the project's code: what is defined where and who uses it. \
                  Ask it before searching by hand. With `name`: where that function, \
-                 type or class is defined, and every file that uses it, with counts \
-                 and line numbers. With `file`: what that file defines (and how used \
-                 each thing is), which files it uses code from and which use it. With \
-                 `unused: true`: definitions whose name appears nowhere else, as \
-                 suspects for dead code (`under` narrows it to a folder). With no \
-                 arguments: an overview and the most used names. Read-only, from the \
-                 files on disk. It matches names in the text with no compiler (Rust, \
-                 Python, GDScript, JavaScript, TypeScript, Go, shell; Godot scenes and \
-                 HTML are read for mentions): things sharing a name are counted \
+                 type or class is defined; every file that uses it, with counts, line \
+                 numbers and the function each use is in; and, for a function, which \
+                 of the project's functions it calls. `Owner::name` or `Owner.name` \
+                 picks one of several things with the same name (`Tree::new`). With \
+                 `file`: what that file defines (and how used each thing is), which \
+                 files it uses code from and which use it. With `unused: true`: \
+                 definitions whose name appears nowhere else, as suspects for dead \
+                 code (`under` narrows it to a folder). With no arguments: an overview \
+                 and the most used names. Read-only, from the files on disk. It \
+                 matches names in the text with no compiler, for Rust, Python, \
+                 GDScript, JavaScript, TypeScript, C#, Java, C, C++, Visual Basic, \
+                 Go, Kotlin, Swift, PHP, Ruby, Lua and shell (scenes, pages and \
+                 markup are read for mentions): things sharing a name are counted \
                  together, and 'unused' must be checked before anything is removed.",
                 json!({
                     "type": "object",
                     "properties": {
-                        "name": { "type": "string", "description": "A function, type or class name, exactly as defined (e.g. \"load_config\")." },
+                        "name": { "type": "string", "description": "A function, type or class name, exactly as defined (e.g. \"load_config\"), or Owner::name for a method (e.g. \"Tree::new\")." },
                         "file": { "type": "string", "description": "A file, by its path from the project folder." },
                         "unused": { "type": "boolean", "description": "List the definitions nothing else mentions." },
                         "under": { "type": "string", "description": "With unused: only files whose path starts with this (e.g. \"src/ui\")." }
@@ -3990,7 +3994,7 @@ mod tests {
         // No card: it only reads.
         let out = ask(t.execute("code_map", &json!({"name": "helper"})).await);
         assert!(out.contains("fn helper is defined at a.rs:1"), "{out}");
-        assert!(out.contains("- b.rs: 1 (line 2)"), "{out}");
+        assert!(out.contains("- b.rs: 1 (in main: 2)"), "{out}");
         let out = ask(t.execute("code_map", &json!({"unused": true})).await);
         assert!(out.contains("fn spare"), "{out}");
         assert!(!out.contains("fn helper"), "{out}");
