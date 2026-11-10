@@ -28,6 +28,9 @@ pub struct TestPlan {
     /// How long a run may take, in seconds: [`DEFAULT_TIMEOUT`] unless
     /// the project's `[test] timeout_secs` says otherwise.
     pub timeout_secs: u64,
+    /// The project's `[test] watch`: regular expressions for lines of the
+    /// output that are always reported.
+    pub watch: Vec<String>,
 }
 
 /// How long a test run gets when nobody says, and the most it can be
@@ -50,6 +53,7 @@ pub fn plan(root: &Path) -> Option<TestPlan> {
         .timeout_secs
         .unwrap_or(DEFAULT_TIMEOUT)
         .clamp(1, MAX_TIMEOUT);
+    let watch = own.watch;
     if let Some(command) = own.command.filter(|c| !c.trim().is_empty()) {
         return Some(TestPlan {
             source: "kognit.toml",
@@ -59,6 +63,7 @@ pub fn plan(root: &Path) -> Option<TestPlan> {
             filter: own.filter.filter(|f| f.contains(PLACEHOLDER)),
             cargo: false,
             timeout_secs,
+            watch: watch.clone(),
         });
     }
     let has = |name: &str| root.join(name).exists();
@@ -69,6 +74,7 @@ pub fn plan(root: &Path) -> Option<TestPlan> {
             filter: None, // built by `cargo_test_command` instead
             cargo: true,
             timeout_secs,
+            watch: watch.clone(),
         });
     }
     if has("go.mod") {
@@ -78,6 +84,7 @@ pub fn plan(root: &Path) -> Option<TestPlan> {
             filter: Some(format!("go test ./... -run {PLACEHOLDER}")),
             cargo: false,
             timeout_secs,
+            watch: watch.clone(),
         });
     }
     if has_test_script(root) {
@@ -96,6 +103,7 @@ pub fn plan(root: &Path) -> Option<TestPlan> {
             filter: Some(filter),
             cargo: false,
             timeout_secs,
+            watch: watch.clone(),
         });
     }
     if uses_pytest(root) {
@@ -105,6 +113,7 @@ pub fn plan(root: &Path) -> Option<TestPlan> {
             filter: Some(format!("python3 -m pytest -q -k {PLACEHOLDER}")),
             cargo: false,
             timeout_secs,
+            watch: watch.clone(),
         });
     }
     None
@@ -198,9 +207,42 @@ pub struct Outcome {
     /// The lines that sum the run up ("2 failed, 5 passed in 0.12s").
     pub summary: Vec<String>,
     pub failures: Vec<Failed>,
+    /// The lines the project asked to be shown whatever else is: see
+    /// [`Outcome::watching`].
+    pub notes: Vec<String>,
 }
 
 impl Outcome {
+    /// The same, with the lines of `output` that match any of the
+    /// project's `watch` expressions kept as notes. A project's runner may
+    /// say that something is wrong in words no other runner uses (a part
+    /// of the suite that died, a check of its own); the project names
+    /// those lines, and they are then never lost in a long log. An
+    /// expression that cannot be read is passed over, with a line in
+    /// Kognit's log.
+    pub fn watching(mut self, watch: &[String], output: &str) -> Outcome {
+        let watched: Vec<regex::Regex> = watch
+            .iter()
+            .filter_map(|pattern| match regex::Regex::new(pattern) {
+                Ok(watched) => Some(watched),
+                Err(e) => {
+                    tracing::warn!("kognit.toml [test] watch `{pattern}`: {e}");
+                    None
+                }
+            })
+            .collect();
+        if watched.is_empty() {
+            return self;
+        }
+        let text = as_shown(output);
+        self.notes = text
+            .lines()
+            .filter(|line| watched.iter().any(|w| w.is_match(line)))
+            .map(|line| line.trim().to_owned())
+            .collect();
+        self
+    }
+
     /// The same, with the files named from the project folder where a
     /// runner gave their full path (`/home/…/project/src/x.test.js`).
     pub fn under(mut self, root: &Path) -> Outcome {
@@ -220,21 +262,30 @@ fn re(pattern: &str) -> regex::Regex {
     regex::Regex::new(pattern).expect("valid regex")
 }
 
-/// `text` without the escape codes a terminal reads as colour.
-fn without_colour(text: &str) -> String {
-    re(r"\x1b\[[0-9;]*[A-Za-z]")
-        .replace_all(text, "")
-        .into_owned()
+/// `text` as a terminal would leave it on the screen: without the escape
+/// codes for colour, and with only the last writing of a line that was
+/// written over in place (a progress line: `3 done\r4 done\r5 done`).
+fn as_shown(text: &str) -> String {
+    let plain = re(r"\x1b\[[0-9;]*[A-Za-z]").replace_all(text, "");
+    let shown: Vec<&str> = plain
+        .lines()
+        // After the last carriage return; one at the very end rewrites
+        // nothing.
+        .map(|line| line.trim_end_matches('\r'))
+        .map(|line| line.rsplit('\r').next().unwrap_or(line))
+        .collect();
+    shown.join("\n")
 }
 
 /// Read a test run's output by the marks the common runners leave:
 /// pytest's `FAILED file::test - why`, Jest's `● test`, Vitest's and many
-/// home-made runners' `FAIL name`, Go's `--- FAIL: Test`, TAP's `not ok`.
+/// home-made runners' `FAIL name` (also behind a label, `shard 3: FAIL
+/// name`), Go's `--- FAIL: Test`, TAP's `not ok`.
 /// A reader of text, like the code map: a runner it has never seen may
 /// still be understood, and one it has may print something it misses,
 /// which is why the report falls back on the end of the log.
 pub fn read_output(output: &str) -> Outcome {
-    let text = without_colour(output);
+    let text = as_shown(output);
     let lines: Vec<&str> = text.lines().collect();
     let mut failures: Vec<Failed> = Vec::new();
     // Jest tells each failure twice, as `✕ name` in the list and as a
@@ -244,12 +295,14 @@ pub fn read_output(output: &str) -> Outcome {
 
     let pytest = re(r"^(?:FAILED|ERROR) (\S+::\S+)(?: - (.*))?$");
     let jest = re(r"^\s*● (.+)$");
-    let marked = re(r"^\s*(?:FAIL|FAILED|✕|✗|✖|×)\s+(.+)$");
+    // A runner that gathers several logs says whose line it is first:
+    // `shard 3: FAIL  name   why`, `bosses: FAIL  name`.
+    let marked = re(r"^\s*(?:(\w[\w .#-]{0,23}):\s+)?(?:FAIL|FAILED|✕|✗|✖|×)\s+(.+)$");
     // `(0.59ms)`, `(3 ms)`: how long a test took, after its name.
     let took = re(r"\s*\(\d+(?:\.\d+)?\s*m?s\)$");
     // A line about some other test, or the run as a whole: where one
     // failure's lines end.
-    let other = re(r"^\s*(?:FAIL|FAILED|PASS|ok|✕|✗|✖|×|✔|✓|ℹ)\s");
+    let other = re(r"^\s*(?:\w[\w .#-]{0,23}:\s+)?(?:FAIL|FAILED|PASS|ok|✕|✗|✖|×|✔|✓|ℹ)\s");
     let go = re(r"^\s*--- FAIL: (\S+)");
     let tap = re(r"^not ok\b\s*\d*\s*-?\s*(.*)$");
     for (i, line) in lines.iter().enumerate() {
@@ -291,7 +344,7 @@ pub fn read_output(output: &str) -> Outcome {
             // `FAIL  name   why`: two spaces or more part the name from
             // the reason. `FAIL src/sum.test.js` alone names a file whose
             // tests are listed one by one elsewhere.
-            let said = took.replace(found[1].trim(), "");
+            let said = took.replace(found[2].trim(), "");
             let (name, why) = match said.split_once("  ") {
                 Some((name, why)) => (name.trim(), why.trim()),
                 None => (said.as_ref(), ""),
@@ -303,7 +356,11 @@ pub fn read_output(output: &str) -> Outcome {
             }
             let block: Vec<&str> = rest().take_while(|l| !other.is_match(l)).take(30).collect();
             failures.push(Failed {
-                name: name.to_owned(),
+                // With whose line it was, when the runner said.
+                name: match found.get(1) {
+                    Some(label) => format!("{name} ({})", label.as_str().trim()),
+                    None => name.to_owned(),
+                },
                 place: block.iter().find_map(|l| stack_place(l)),
                 message: if why.is_empty() {
                     first_words(&block)
@@ -341,7 +398,11 @@ pub fn read_output(output: &str) -> Outcome {
         .collect();
     let keep = summary.len().saturating_sub(4);
     summary.drain(..keep);
-    Outcome { summary, failures }
+    Outcome {
+        summary,
+        failures,
+        notes: Vec::new(),
+    }
 }
 
 /// Whether a line sums a run up: it counts tests by how they ended.
@@ -417,25 +478,31 @@ fn pytest_place(lines: &[&str], name: &str) -> Option<(String, usize, usize)> {
 /// failure points at. One with no place has an empty file name: the row
 /// says what failed, and has no link.
 pub fn problems(outcome: &Outcome) -> Vec<Diagnostic> {
-    outcome
-        .failures
-        .iter()
-        .map(|failed| {
-            let (file, line, col) = failed.place.clone().unwrap_or_default();
-            let why = failed.message.lines().next().unwrap_or("").trim();
-            Diagnostic {
-                file,
-                line,
-                col,
-                level: "error".to_owned(),
-                message: if why.is_empty() {
-                    format!("test {}: failed", failed.name)
-                } else {
-                    format!("test {}: {why}", failed.name)
-                },
-            }
-        })
-        .collect()
+    // The lines the project watches for come first: they are about the
+    // run as a whole.
+    let noted = outcome.notes.iter().map(|note| Diagnostic {
+        file: String::new(),
+        line: 0,
+        col: 0,
+        level: "error".to_owned(),
+        message: note.clone(),
+    });
+    let failed = outcome.failures.iter().map(|failed| {
+        let (file, line, col) = failed.place.clone().unwrap_or_default();
+        let why = failed.message.lines().next().unwrap_or("").trim();
+        Diagnostic {
+            file,
+            line,
+            col,
+            level: "error".to_owned(),
+            message: if why.is_empty() {
+                format!("test {}: failed", failed.name)
+            } else {
+                format!("test {}: {why}", failed.name)
+            },
+        }
+    });
+    noted.chain(failed).collect()
 }
 
 /// Cargo's failing tests as rows for the Problems tab, each at the line
@@ -474,7 +541,7 @@ pub fn cargo_problems(report: &crate::shell::TestReport) -> Vec<Diagnostic> {
 /// What a finished test run means for the Problems tab, whichever runner
 /// printed `output`: the rows, and a few words on how it went ("229
 /// passed, 0 failed"; empty if the output did not say).
-pub fn for_problems(root: &Path, output: &str) -> (Vec<Diagnostic>, String) {
+pub fn for_problems(root: &Path, output: &str, watch: &[String]) -> (Vec<Diagnostic>, String) {
     let cargo = crate::shell::parse_cargo_test(output);
     if !cargo.is_empty() {
         let went = format!(
@@ -483,7 +550,7 @@ pub fn for_problems(root: &Path, output: &str) -> (Vec<Diagnostic>, String) {
         );
         return (cargo_problems(&cargo), went);
     }
-    let outcome = read_output(output).under(root);
+    let outcome = read_output(output).watching(watch, output).under(root);
     let mut rows = problems(&outcome);
     // Whatever else reads as an error: the tests did not build, say.
     rows.extend(crate::shell::parse_diagnostics(output));
@@ -493,12 +560,15 @@ pub fn for_problems(root: &Path, output: &str) -> (Vec<Diagnostic>, String) {
 /// How many failing tests a report lists, and how much of the log's end it
 /// shows when no failing test could be read.
 const MAX_FAILURES: usize = 30;
+const MAX_NOTES: usize = 60;
 const TAIL_LINES: usize = 40;
 /// How much of the end a failed run shows beside its failing tests.
 const CLOSING_LINES: usize = 12;
 
 /// The report for the agent: the command, how it ended, the lines that
-/// sum it up, and each failing test with its place and reason. When the
+/// sum it up, the lines the project watches for, and each failing test
+/// with its place and reason (`filter` is the plan's command for running
+/// only some, shown as the way to run one again). When the
 /// run failed and no failing test could be read, the end of the log, so
 /// that what happened is seen either way.
 pub fn report(
@@ -507,10 +577,18 @@ pub fn report(
     succeeded: bool,
     outcome: &Outcome,
     output: &str,
-    can_filter: bool,
+    filter: Option<&str>,
 ) -> String {
     let mut out = vec![format!("$ {command}"), format!("[{status}]")];
     out.extend(outcome.summary.iter().cloned());
+    if !outcome.notes.is_empty() {
+        out.push(String::new());
+        out.push("Lines this project asks to be shown (kognit.toml [test] watch):".to_owned());
+        out.extend(outcome.notes.iter().take(MAX_NOTES).cloned());
+        if outcome.notes.len() > MAX_NOTES {
+            out.push(format!("... and {} more", outcome.notes.len() - MAX_NOTES));
+        }
+    }
     if !outcome.failures.is_empty() {
         out.push(String::new());
         out.push("Failing tests:".to_owned());
@@ -530,12 +608,16 @@ pub fn report(
                 outcome.failures.len() - MAX_FAILURES
             ));
         }
-        if can_filter {
+        if let Some(filter) = filter {
+            // What a filter is (a test's name, a function's, a pattern)
+            // is the runner's business: show where it goes.
             out.push(String::new());
-            out.push("Rerun one with run_tests and its name as the filter.".to_owned());
+            out.push(format!(
+                "Rerun some with run_tests and a `filter`; it goes into `{filter}`."
+            ));
         }
     }
-    let clean = without_colour(output);
+    let clean = as_shown(output);
     let lines: Vec<&str> = clean.lines().collect();
     let tail = |count: usize| lines[lines.len().saturating_sub(count)..].join("\n");
     if !outcome.failures.is_empty() {
@@ -656,6 +738,7 @@ mod tests {
             filter: Some("pytest -q -k {filter}".to_owned()),
             cargo: false,
             timeout_secs: DEFAULT_TIMEOUT,
+            watch: Vec::new(),
         };
         assert_eq!(command_for(&own, None, None).unwrap(), "pytest -q");
         assert_eq!(
@@ -880,10 +963,10 @@ ok  \texample.com/other\t0.001s
             "test a knocked blade stays near: expected 2, got 5"
         );
         // And for the pane's own Run tests button: the rows and how it went.
-        let (rows, went) = for_problems(Path::new("/work"), own);
+        let (rows, went) = for_problems(Path::new("/work"), own, &[]);
         assert_eq!((rows.len(), went.as_str()), (1, "41 passed, 1 failed"));
         let cargo = "test a::b ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
-        let (rows, went) = for_problems(Path::new("/work"), cargo);
+        let (rows, went) = for_problems(Path::new("/work"), cargo, &[]);
         assert_eq!(
             (rows.len(), went.as_str()),
             (0, "1 passed, 0 failed, 0 ignored")
@@ -891,14 +974,102 @@ ok  \texample.com/other\t0.001s
     }
 
     #[test]
+    fn a_runner_that_gathers_shards_is_read_with_the_lines_its_project_watches() {
+        // The closing output of a suite run in parts, as OFR's agent
+        // described its own: each failure behind the part it came from, a
+        // progress line written over in place, then the suite's own
+        // findings and its tallies.
+        let output = "\
+212 tests in 7 shards + the bosses beside them (share)\r\n\
+  40 done, 0 FAIL so far\r  212 done, 2 FAIL so far\rshard 3: FAIL    and then the door opens   expected true\n\
+bosses: FAIL  the king wakes   got 3, want 4\n\
+PROBLEM: shard 5 died\n\
+PROBLEM: _test_blade never started\n\
+slowest: _test_long 41s\n\
+wall 290s on 7 shards (serial sum 880s)\n\
+player files untouched: NO\n\
+bosses: 11 passed, 1 failed, 0 SCRIPT ERROR (beside the shards)\n\
+view: NO TALLY\n\
+  198 passed, 1 failed, 0 SCRIPT ERROR  (a full serial run would read 206)\n";
+        let watch = [
+            "^PROBLEM: ".to_owned(),
+            "NO TALLY".to_owned(),
+            "untouched: NO".to_owned(),
+            "(unclosed".to_owned(), // not an expression: passed over
+        ];
+        let outcome = read_output(output).watching(&watch, output);
+        // The failure written after the progress line is read, with the
+        // part of the suite it came from.
+        assert_eq!(
+            outcome.failures,
+            [
+                Failed {
+                    name: "and then the door opens (shard 3)".to_owned(),
+                    place: None,
+                    message: "expected true".to_owned(),
+                },
+                Failed {
+                    name: "the king wakes (bosses)".to_owned(),
+                    place: None,
+                    message: "got 3, want 4".to_owned(),
+                },
+            ]
+        );
+        assert_eq!(
+            outcome.notes,
+            [
+                "PROBLEM: shard 5 died",
+                "PROBLEM: _test_blade never started",
+                "player files untouched: NO",
+                "view: NO TALLY",
+            ]
+        );
+        assert_eq!(
+            outcome.summary.last().map(String::as_str),
+            Some("198 passed, 1 failed, 0 SCRIPT ERROR  (a full serial run would read 206)")
+        );
+        let filter = Some("python3 tools/run_suite.py --only {filter}");
+        let text = report("suite", "exit code 1", false, &outcome, output, filter);
+        assert!(
+            text.contains(
+                "Lines this project asks to be shown (kognit.toml [test] watch):\n\
+                 PROBLEM: shard 5 died\nPROBLEM: _test_blade never started"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("- the king wakes (bosses)\n    got 3, want 4"),
+            "{text}"
+        );
+        assert!(
+            text.contains("it goes into `python3 tools/run_suite.py --only {filter}`"),
+            "{text}"
+        );
+        // The progress line's earlier writings are gone from the tail.
+        assert!(!text.contains("40 done"), "{text}");
+        // In the Problems tab: what the project watches for, then the tests.
+        let rows = problems(&outcome);
+        assert_eq!(rows.len(), 6);
+        assert_eq!(rows[0].message, "PROBLEM: shard 5 died");
+    }
+
+    #[test]
     fn the_report_shows_the_failures_or_the_end_of_the_log() {
         let failed = "  FAIL  blade   expected 2\nPROBLEM: a shard died\n  3 passed, 1 failed\n";
         let outcome = read_output(failed);
-        let text = report("make test", "exit code 1", false, &outcome, failed, true);
+        let text = report(
+            "make test",
+            "exit code 1",
+            false,
+            &outcome,
+            failed,
+            Some("make test T={filter}"),
+        );
         assert_eq!(
             text,
             "$ make test\n[exit code 1]\n3 passed, 1 failed\n\nFailing tests:\n- blade\n    \
-             expected 2\n\nRerun one with run_tests and its name as the filter.\n\n\
+             expected 2\n\nRerun some with run_tests and a `filter`; it goes into `make test \
+             T={filter}`.\n\n\
              Last lines of the output:\n  FAIL  blade   expected 2\nPROBLEM: a shard died\n  \
              3 passed, 1 failed"
         );
@@ -910,7 +1081,7 @@ ok  \texample.com/other\t0.001s
             false,
             &read_output(crash),
             crash,
-            false,
+            None,
         );
         assert!(text.contains("no failing test could be read"), "{text}");
         assert!(text.ends_with("building\nerror: linker failed"), "{text}");
@@ -922,7 +1093,7 @@ ok  \texample.com/other\t0.001s
             true,
             &read_output(pass),
             pass,
-            true,
+            Some("pytest -q -k {filter}"),
         );
         assert_eq!(text, "$ pytest -q\n[exit code 0]\n5 passed in 0.1s");
     }

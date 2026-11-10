@@ -1614,7 +1614,9 @@ impl WorkspaceTools {
         // be `cargo nextest` or the like, and print it) is read by the
         // marks test runners share.
         if !plan.cargo && report.is_empty() {
-            let outcome = crate::testrun::read_output(&result.output).under(&root);
+            let outcome = crate::testrun::read_output(&result.output)
+                .watching(&plan.watch, &result.output)
+                .under(&root);
             // Failing tests go to the Problems tab at the place each points
             // at, with whatever else in the output reads as an error (the
             // tests did not build, say).
@@ -1627,7 +1629,7 @@ impl WorkspaceTools {
                 result.exit_code == Some(0),
                 &outcome,
                 &result.output,
-                plan.filter.is_some(),
+                plan.filter.as_deref(),
             );
             return ToolOutcome::Ok(format!("{note}{text}{saved}"));
         }

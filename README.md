@@ -433,12 +433,16 @@ The tests are named the same way:
 command = "godot --headless -s tests/run_tests.gd"
 filter = "godot --headless -s tools/run_one_test.gd -- {filter}"   # optional
 timeout_secs = 1200                                                # optional
+watch = ["^PROBLEM: "]                                             # optional
 ```
 
 `command` backs the pane's **Run tests** button and the assistant's
 `run_tests`; `filter`, with `{filter}` where a test's name goes, is how
 one test or group is run again; `timeout_secs` gives a long suite more
-than the ten minutes a run gets otherwise (an hour at most). Without
+than the ten minutes a run gets otherwise (an hour at most); `watch`
+lists lines of the output that must always be reported, as regular
+expressions, for what a project's own runner prints when something is
+wrong that is not a failing test. Without
 `[test]`, Kognit uses the usual
 command for what the folder holds: Cargo, Go, a `package.json` test
 script, pytest. The failing tests land in Problems, each at the line its

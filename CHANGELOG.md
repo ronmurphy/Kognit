@@ -9,7 +9,30 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### `run_tests`: a long suite's own time limit, and the closing lines - commit: pending
+### `run_tests`: what OFR's agent said about its suite's output - commit: pending
+- Asked over a cross-session message, OFR's agent read `run_suite.py`
+  and answered how its final output is really shaped. Three things in
+  Kognit's reader followed from it, none of them specific to OFR.
+- A failure behind a label is read: `shard 3: FAIL  name   why`,
+  `bosses: FAIL  name`. The label goes after the name, in brackets.
+- `[test] watch` in `kognit.toml`: regular expressions for lines that
+  are always reported, in the summary and in the Problems tab. A suite
+  says some things in its own words (OFR's `PROBLEM:` lines, "NO TALLY",
+  "untouched: NO"), and a tail of twelve lines can lose them when a dead
+  shard prints dozens.
+- A line written over in place (a progress line, sent down a pipe as
+  carriage returns) is read as a terminal would show it: the last
+  writing only. Before, its earlier writings were glued in front of
+  whatever came next.
+- The hint for running one test again shows the project's filter
+  command, in place of saying the failing test's name is the filter
+  (for OFR the name printed is a check's sentence, not the function).
+- Not yet run on OFR's real suite: its agent will try `kognit
+  --run-tests` at its next gate and send the report.
+- Files: `testrun.rs`, `workspace.rs`, `doc_tools.rs`, `app.rs`,
+  `main.rs`, docs.
+
+### `run_tests`: a long suite's own time limit, and the closing lines - commit: 889fbcd
 - Brad's use for it: OFR's sharded suite (`tools/run_suite.py`), about
   six minutes, called once and answered with the summary. Two things
   stood in the way.

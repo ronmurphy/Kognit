@@ -50,6 +50,7 @@ pub fn load_memory(root: &Path) -> Option<String> {
 /// command = "pytest -q"
 /// filter = "pytest -q -k {filter}"            # to run only some
 /// timeout_secs = 1200                         # for a long suite
+/// watch = ["^PROBLEM: "]                      # lines always reported
 ///
 /// [env]                                       # for commands Kognit runs
 /// XDG_DATA_HOME = "${workspace}/.kognit/test-data/${run}"
@@ -95,6 +96,11 @@ pub struct TestConfig {
     /// How long the tests may run, in seconds, when the suite needs more
     /// than the ten minutes a command gets by default.
     pub timeout_secs: Option<u64>,
+    /// Lines of the output that must always be reported, as regular
+    /// expressions: what this project's runner prints when something is
+    /// wrong that is not a failing test (`"^PROBLEM: "`).
+    #[serde(default)]
+    pub watch: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
@@ -128,6 +134,9 @@ pub fn load_project_config(root: &Path) -> ProjectConfig {
                 }
                 if layer.test.timeout_secs.is_some() {
                     cfg.test.timeout_secs = layer.test.timeout_secs;
+                }
+                if !layer.test.watch.is_empty() {
+                    cfg.test.watch = layer.test.watch;
                 }
                 // Key by key: the personal file changes or adds single
                 // variables without repeating the team's.

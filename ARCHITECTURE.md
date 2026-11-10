@@ -349,7 +349,12 @@ up are kept as the summary. Like the code map it is a reader of text,
 so it is allowed to miss: a failed run with no failure read returns the
 end of the log, and the agent is no worse off than with `run_command`.
 The Problems pane's Run tests button and `kognit --run-tests` use the
-same two functions.
+same two functions. What a general reader cannot know, the project says:
+`[test] watch` is a list of regular expressions for lines that are
+always reported (a suite's own "PROBLEM:" lines), `timeout_secs` its
+time limit. Before reading, the output is made what a terminal would
+show: colour codes out, and of a line written over in place (a progress
+line, with carriage returns) only the last writing.
 
 `run_tests` uses `run_shell_full`, which skips the truncation: a failing test
 reported in the middle of a long log must still reach the parser, and only

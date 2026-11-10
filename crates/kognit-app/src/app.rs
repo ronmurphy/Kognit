@@ -2614,11 +2614,16 @@ impl KognitApp {
         self.check_done = Some(done_rx);
         // Ten minutes, or for the tests what the project's `[test]
         // timeout_secs` allows a long suite.
-        let limit = match kind {
-            crate::bottom::Run::Check => crate::testrun::DEFAULT_TIMEOUT,
-            crate::bottom::Run::Tests => crate::testrun::plan(&root)
-                .map_or(crate::testrun::DEFAULT_TIMEOUT, |plan| plan.timeout_secs),
+        // For the tests, the project's plan also says which lines of the
+        // output it wants shown whatever else is (`[test] watch`).
+        let plan = match kind {
+            crate::bottom::Run::Check => None,
+            crate::bottom::Run::Tests => crate::testrun::plan(&root),
         };
+        let limit = plan
+            .as_ref()
+            .map_or(crate::testrun::DEFAULT_TIMEOUT, |plan| plan.timeout_secs);
+        let watch = plan.map(|plan| plan.watch).unwrap_or_default();
         self.rt.spawn(async move {
             // With the project's `[env]` (kognit.toml), like the tools.
             let env = crate::workspace::project_env(&root);
@@ -2640,7 +2645,8 @@ impl KognitApp {
                             (crate::shell::parse_diagnostics(&r.output), command.clone())
                         }
                         crate::bottom::Run::Tests => {
-                            let (rows, went) = crate::testrun::for_problems(&root, &r.output);
+                            let (rows, went) =
+                                crate::testrun::for_problems(&root, &r.output, &watch);
                             // "cargo test (229 passed, 0 failed)", or how
                             // it ended if the output counted nothing.
                             let went = if went.is_empty() { r.status() } else { went };

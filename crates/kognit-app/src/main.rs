@@ -218,8 +218,10 @@ fn run_tests_once(root: &std::path::Path, filter: Option<&str>) -> i32 {
     let passed = result.exit_code == Some(0);
     let cargo = shell::parse_cargo_test(&result.output);
     if cargo.is_empty() {
-        let outcome = testrun::read_output(&result.output).under(root);
-        let can_filter = plan.filter.is_some();
+        let outcome = testrun::read_output(&result.output)
+            .watching(&plan.watch, &result.output)
+            .under(root);
+        let filter = plan.filter.as_deref();
         println!(
             "{}",
             testrun::report(
@@ -228,7 +230,7 @@ fn run_tests_once(root: &std::path::Path, filter: Option<&str>) -> i32 {
                 passed,
                 &outcome,
                 &result.output,
-                can_filter
+                filter
             )
         );
     } else {
