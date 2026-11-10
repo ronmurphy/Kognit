@@ -977,29 +977,45 @@ Linux, once the file is replaced while it runs (`cargo build`,
 new build is at the path without the suffix. A program file that is gone
 altogether is reported in the status bar before the window closes.
 
-**Reopening the chat.** Settings keep `last_chat` (folder, chat file id,
-agent session), which the app brings up to date each frame from
-`ChatPanel::open_chat` and saves only on a change. After the last folder
-and tabs, `reopen_last_chat` passes it to `ChatPanel::reopen`: an ACP chat
+**Reopening the chat.** The folder's session file (next paragraph) keeps
+the open chat (chat file id, agent session), which the app brings up to
+date each frame from `ChatPanel::open_chat` and saves only on a change.
+After the folder and tabs, `reopen_last_chat` passes it to `ChatPanel::reopen`: an ACP chat
 with a session is resumed in it (`resume_session`, session/load), keeping
 the chat's file id so the same file is written over; anything else is
 `load_saved`. It runs in `KognitApp::new`, before the window first draws,
 and hands Kognit's tools the editor's state there too, so a Kognit started
 while the screen is locked has its agent, its session and its tools.
 
-**A chat per folder.** An agent runs in the folder it was started in, so
-a chat cannot follow the user to another folder. `request_folder` (File ▸
-Open Folder, Open Recent, Close Folder and Chat) asks first when a turn
+**A session per folder** (`session.rs`). An agent runs in the folder it
+was started in, so a chat cannot follow the user to another folder; and
+a second Kognit, on another folder, must not undo what the first noted.
+So what was open in a folder is kept in the folder: `.kognit/session.toml`
+holds its tabs (`open_files`, `active_file`) and its chat (`chat_id`,
+`acp_session`). The app holds the open folder's `FolderSession`, brings
+it up to date (`save_session` for tabs, `remember_open_chat` each frame)
+and writes it when it differs. `enter_folder` opens a folder, loads its
+session, restores the tabs and calls `reopen_last_chat`; start-up
+(`kognit`, which opens `last_workspace`, or `kognit <folder>`) and File ▸
+Open Folder both go through it. `request_folder` asks first when a turn
 is running or a review is open (`folder_dialog`), then `change_folder`
-saves the chat, moves `last_chat` into `folder_chats` (one entry per
-other folder, `config::stash_folder_chat`), drops the review and the
-turn's notes, clears the chat (which ends the agent), closes the saved
-tabs and opens the new folder. `reopen_last_chat` then takes that
-folder's entry back out of `folder_chats` (`take_folder_chat`) and
-resumes it; it does the same at start-up when Kognit is started on a
-folder other than the last one. So `last_chat` is always the open
-folder's chat and `folder_chats` holds only the others. Opening the
-folder that is already open only re-reads it.
+brings the session file up to date, drops the review and the turn's
+notes, clears the chat (which ends the agent), closes the saved tabs and
+enters the new folder. Opening the folder that is already open only
+re-reads it.
+
+The settings file used to hold this (`open_files`, `active_file`,
+`last_chat`, `folder_chats`). Those keys are kept as an older Kognit left
+them and no longer changed: a folder with no session file yet starts from
+them (`FolderSession::from_settings`) and writes its own at once.
+
+What two Kognits still share is the settings file itself (preferences,
+`last_workspace`, `recent_folders`): each writes its whole copy, so the
+last to save wins. That is why a restart does not rely on
+`last_workspace`: the app tells `restart.rs` its folder each frame and
+`start_again` names it to the new process. The inspector port is the
+other shared thing: `start_inspection` tries 5719 and the next seven
+ports, and the one that worked goes to Settings and the agent's preamble.
 
 **Restart from the agent** (`restart_kognit`, `mcp.rs`). The user, away
 from the computer, asks for a new build to be run. The tool refuses while

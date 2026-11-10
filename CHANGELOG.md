@@ -7,9 +7,41 @@ Because a commit's hash is only known after it is made, the newest entry says
 
 To find the commit for a feature by words instead: `git log --oneline --grep="search_files"`.
 
+## 2026-11-10
+
+### Tabs and chat are kept per folder, so several Kognits can run side by side - commit: pending
+- Brad wants a second Kognit open on another project (the OFR agent
+  working there while Kognit itself is worked on here). Both would have
+  written the same settings file, each undoing the other's last folder,
+  chat and tabs. He left the design to me: session state per folder,
+  always, with no flag.
+- New `session.rs`: a folder's tabs and chat live in its own
+  `.kognit/session.toml`. `kognit <folder>` now brings that folder up
+  as it was left (it used to open it bare), and File ▸ Open Folder
+  brings the folder's tabs back as well as its chat.
+- The settings file's old keys for this (`open_files`, `active_file`,
+  `last_chat`, `folder_chats`) are kept as they were and no longer
+  changed; a folder with no session file starts from them once.
+- A restart returns to the window's own folder: the new process is told
+  it, rather than reading the shared "last folder".
+- The inspector tries 5719 and the next seven ports, so a second Kognit
+  gets its own; Settings shows the port and the agent's note names it
+  (it used to say 5719 even for the test copy on 5720).
+- Still shared: preferences. Each Kognit writes its whole settings
+  file, so change settings in one window at a time. Two Kognits on the
+  *same* folder are not handled.
+- Tested: unit tests for the session file and the hand-over from the
+  settings. Live: two test copies at once on two folders (ports 5720
+  and 5721, each folder's chat taken over from the old settings), tabs
+  coming back per folder across Open Recent, and a restart started with
+  the folder as its argument.
+- Files: `session.rs` (new), `app.rs`, `app/settings_ui.rs`,
+  `config.rs`, `chat.rs`, `restart.rs`, `main.rs`, `README.md`,
+  `ARCHITECTURE.md`, `docs/UI-DESIGN.md`, `docs/AGENT-GUIDE.md`.
+
 ## 2026-11-09
 
-### The review note names the rejected changes; git's read-only tools for ACP agents - commit: pending
+### The review note names the rejected changes; git's read-only tools for ACP agents - commit: 51f817c
 - From the OFR agent's first visit (its notes are in `ROADMAP.md`). It
   was told "the user accepted 1 and rejected 1" and had to run a diff to
   learn which, and it was told to call `read_document`, a tool only the

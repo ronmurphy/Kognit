@@ -3,9 +3,9 @@
 //! The app closes its window the normal way (asking about unsaved files,
 //! saving the chat, the open tabs and the settings in `on_exit`). Once the
 //! window is gone and `eframe::run_native` has returned, `main` starts a new
-//! Kognit and this one exits. The new one opens the last folder and tabs
-//! from the saved session, as it would when started from the menu, and the
-//! chat that was open.
+//! Kognit and this one exits. The new one is told this window's folder
+//! and opens it with its tabs and its chat, from the folder's session file
+//! (`session.rs`).
 //!
 //! An agent can ask for a restart too, with the `restart_kognit` tool (the
 //! user, away from the computer, wants a new build running): see
@@ -63,6 +63,21 @@ pub fn set_review_waiting(files: usize) {
 /// How many files wait for review (see `REVIEW_WAITING`).
 pub fn review_waiting() -> usize {
     REVIEW_WAITING.load(Ordering::Relaxed)
+}
+
+/// The folder open in this window, as it last drew. `start_again` names
+/// it to the new Kognit, so a restart comes back to this window's folder
+/// even when another Kognit, with another folder, was the last to write
+/// the settings' "last folder".
+static FOLDER: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// The app, each frame: the open folder, if any.
+pub fn set_folder(root: Option<&std::path::Path>) {
+    // A poisoned lock (a thread panicked holding it) still has the value.
+    let mut folder = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
+    if folder.as_deref() != root {
+        *folder = root.map(PathBuf::from);
+    }
 }
 
 /// How long the `restart_kognit` tool's answer has to reach the agent
@@ -201,10 +216,15 @@ pub fn start_again() {
         }
     };
     let me = std::process::id().to_string();
-    match std::process::Command::new(&exe)
-        .args([WAIT_FOR, &me])
-        .spawn()
-    {
+    let folder = FOLDER.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut command = std::process::Command::new(&exe);
+    command.args([WAIT_FOR, &me]);
+    // After the wait argument, which the new Kognit takes off first, the
+    // folder is its first argument: the folder to open.
+    if let Some(folder) = folder {
+        command.arg(folder);
+    }
+    match command.spawn() {
         Ok(child) => tracing::info!("restart: started {} (pid {})", exe.display(), child.id()),
         Err(e) => tracing::error!("restart: could not start {}: {e}", exe.display()),
     }

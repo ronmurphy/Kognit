@@ -463,18 +463,21 @@ impl KognitApp {
                 .changed()
             {
                 *persist = true;
-                if self.settings.inspection && !self.inspection_active {
+                if self.settings.inspection && self.inspection_port.is_none() {
                     self.start_inspection(ctx);
                 }
             }
-            if self.inspection_active && !self.settings.inspection {
-                ui.weak("Still open until Kognit is restarted.");
-            } else if self.inspection_active {
-                // EGUI_INSPECTION may name another address (a test copy
-                // uses 5720); otherwise it is the one Settings opens.
-                let addr = egui_inspection::bind_addr_from_env()
-                    .unwrap_or_else(|| "127.0.0.1:5719".to_owned());
-                ui.weak(format!("Listening on {addr}."));
+            match self.inspection_port {
+                Some(_) if !self.settings.inspection => {
+                    ui.weak("Still open until Kognit is restarted.");
+                }
+                // Not always 5719: `EGUI_INSPECTION` may name another port
+                // (the test copy's 5720), and a second Kognit takes the
+                // next free one.
+                Some(port) => {
+                    ui.weak(format!("Listening on 127.0.0.1:{port}."));
+                }
+                None => {}
             }
         });
         ui.end_row();

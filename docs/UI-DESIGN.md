@@ -122,10 +122,11 @@ The one-document assumptions, and what each becomes:
   dirty tab. `File ▸ New` makes a new untitled tab.
 - **Rename and delete events** (`apply_fs_events`): follow or close the
   affected tab.
-- **Settings**: `last_workspace` gains `open_files` so tabs come back on
-  the next start, and `last_chat` so the chat that was open does too.
-  `folder_chats` keeps the chat of every other folder, and
-  `recent_folders` feeds File ▸ Open Recent. Leaving a folder closes its
+- **Session**: each folder's `.kognit/session.toml` keeps its tabs and
+  its chat, so both come back with the folder (at start-up and from File
+  ▸ Open Folder), and two Kognits on two folders do not share them. The
+  settings file keeps `last_workspace`, and `recent_folders` for File ▸
+  Open Recent. Leaving a folder closes its
   saved tabs and its chat (File ▸ Close Folder and Chat leaves none open).
 
 ### Open list and header line (replaces the tab bar)

@@ -170,8 +170,8 @@ pub struct AgentContext {
     pub memory: Option<String>,
     /// The open items of TASKLIST.md (the To do pane), if any.
     pub todo: Option<String>,
-    /// The inspector port (egui-mcp) is open this session.
-    pub inspection: bool,
+    /// The inspector port (egui-mcp), if it is open this session.
+    pub inspection: Option<u16>,
     /// Where tools mirror command output (the terminal panel).
     pub output_log: Option<mpsc::UnboundedSender<String>>,
     /// The Tasks pane's registry, so commands the tools run are listed
@@ -3331,10 +3331,11 @@ fn acp_preamble(agent: &AgentContext, tools: bool) -> String {
         Some(m) if !m.trim().is_empty() => format!("{} lines, below", m.lines().count()),
         _ => "none yet".into(),
     };
-    let inspector = if agent.inspection {
-        "open on 127.0.0.1:5719 (attach with the egui MCP server if you have it at user scope)"
-    } else {
-        "closed (Settings ▸ Inspection turns it on)"
+    let inspector = match agent.inspection {
+        Some(port) => format!(
+            "open on 127.0.0.1:{port} (attach with the egui MCP server if you have it at user scope)"
+        ),
+        None => "closed (Settings ▸ Inspection turns it on)".to_owned(),
     };
     let tools = if tools {
         "offered as the MCP server `kognit` (in Claude Code: `mcp__kognit__run_command` \
@@ -4027,7 +4028,7 @@ mod tests {
         let with = AgentContext {
             memory: Some("- 2026-11-07: use tabs\n".into()),
             todo: Some("Git:\n- [ ] Add git2\n- [ ] Show the branch\n".into()),
-            inspection: true,
+            inspection: Some(5719),
             ..Default::default()
         };
         let pre = acp_preamble(&with, true);

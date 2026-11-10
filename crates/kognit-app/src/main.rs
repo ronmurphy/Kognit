@@ -30,6 +30,7 @@ mod phone;
 mod restart;
 mod review;
 mod screenshot;
+mod session;
 mod shell;
 mod tabs;
 mod tasks;

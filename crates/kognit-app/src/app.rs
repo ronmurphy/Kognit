@@ -15,7 +15,7 @@ use kognit_ai::{AnthropicProvider, ModelInfo, Provider};
 use kognit_core::{Decision, DiffReview, Document, Edit};
 
 use crate::chat::{AgentContext, Backend, ChatPanel, HeaderOptions};
-use crate::config::{LastChat, SavedLayout, Settings};
+use crate::config::{SavedLayout, Settings};
 use crate::doc_tools::{CaretInfo, DocKey, FileChange, FsEvent, SelectionInfo};
 use crate::file_tree::FileTree;
 use crate::review::{review_ui, ReviewAction};
@@ -41,6 +41,9 @@ pub struct KognitApp {
     models_rx: Option<tokio::sync::oneshot::Receiver<Result<Vec<ModelInfo>, String>>>,
 
     files: FileTree,
+    /// The open folder's tabs and chat as last written to its
+    /// `.kognit/session.toml` (see `session.rs`).
+    session: crate::session::FolderSession,
     /// The open documents; `editor` dereferences to the active one.
     editor: Tabs,
     chat: ChatPanel,
@@ -157,7 +160,9 @@ pub struct KognitApp {
     font_report: crate::fonts::FontReport,
     /// The inspector port is open (from the setting or the environment).
     /// It cannot be closed again without a restart.
-    inspection_active: bool,
+    /// The port the inspector listens on, once it does (see
+    /// `start_inspection`).
+    inspection_port: Option<u16>,
     status: String,
     /// Holds off sleep while the "keep the computer awake" setting is on
     /// (dropping it lets go).
@@ -189,6 +194,7 @@ impl KognitApp {
             models: Vec::new(),
             models_rx: None,
             files: FileTree::default(),
+            session: crate::session::FolderSession::default(),
             editor: Tabs::new(),
             chat: ChatPanel::new(),
             show_settings: false,
@@ -241,13 +247,16 @@ impl KognitApp {
                 .ok()
                 .filter(|p| !p.is_empty()),
             font_report,
-            inspection_active: egui_inspection::bind_addr_from_env().is_some(),
+            // `EGUI_INSPECTION` opened it already, perhaps on a port of
+            // its own (the test copy's 5720).
+            inspection_port: egui_inspection::bind_addr_from_env()
+                .map(|addr| port_of(&addr).unwrap_or(INSPECTOR_PORT)),
             status: String::new(),
             sleep_block: None,
             show_phone: false,
             layout_name: String::new(),
         };
-        if app.settings.inspection && !app.inspection_active {
+        if app.settings.inspection && app.inspection_port.is_none() {
             app.start_inspection(&cc.egui_ctx);
         }
         app.rebuild_provider();
@@ -261,7 +270,8 @@ impl KognitApp {
         }
 
         match start_path {
-            Some(p) if p.is_dir() => app.open_folder(p),
+            // `kognit <folder>`: that folder, with its own tabs and chat.
+            Some(p) if p.is_dir() => app.enter_folder(p, &cc.egui_ctx),
             Some(p) if p.is_file() => {
                 if let Some(parent) = p.parent() {
                     app.open_folder(parent.to_path_buf());
@@ -271,16 +281,7 @@ impl KognitApp {
             _ => {
                 if let Some(ws) = app.settings.last_workspace.clone() {
                     if ws.is_dir() {
-                        app.open_folder(ws);
-                        app.restore_tabs();
-                        if !app.reopen_last_chat(&cc.egui_ctx) && app.settings.remote_control {
-                            // Nothing to reopen, but the user wants to be
-                            // reachable from the phone: start the agent now,
-                            // and it turns Remote Control on.
-                            app.sync_chat_settings();
-                            let agent = app.agent_context();
-                            app.chat.start_agent(&cc.egui_ctx, &agent);
-                        }
+                        app.enter_folder(ws, &cc.egui_ctx);
                     }
                 }
             }
@@ -288,15 +289,36 @@ impl KognitApp {
         app
     }
 
-    /// Reopen the files that were open last time (missing ones are skipped).
+    /// Open `path` and bring back what was open in it: its tabs and its
+    /// chat, from the folder's own session file. At start-up and after
+    /// File ▸ Open Folder alike.
+    fn enter_folder(&mut self, path: PathBuf, ctx: &egui::Context) {
+        self.open_folder(path);
+        let Some(root) = self.files.root().map(PathBuf::from) else {
+            return;
+        };
+        self.session = crate::session::FolderSession::load(&root, &self.settings);
+        self.restore_tabs();
+        if !self.reopen_last_chat(ctx) && self.settings.remote_control {
+            // Nothing to reopen, but the user wants to be reachable from
+            // the phone: start the agent now, and it turns Remote Control
+            // on.
+            self.sync_chat_settings();
+            let agent = self.agent_context();
+            self.chat.start_agent(ctx, &agent);
+        }
+    }
+
+    /// Reopen the files that were open in this folder last time (missing
+    /// ones are skipped).
     fn restore_tabs(&mut self) {
-        let files = self.settings.open_files.clone();
+        let files = self.session.open_files.clone();
         for p in files.iter().filter(|p| p.is_file()) {
             if let Err(e) = self.editor.open(p) {
                 tracing::warn!("{e}");
             }
         }
-        if let Some(active) = self.settings.active_file.clone() {
+        if let Some(active) = self.session.active_file.clone() {
             if let Some(i) = self.editor.find(&active) {
                 self.editor.set_active(i);
             }
@@ -312,31 +334,16 @@ impl KognitApp {
     /// without the window.
     /// Returns whether there was a chat to reopen.
     fn reopen_last_chat(&mut self, ctx: &egui::Context) -> bool {
-        let Some(root) = self.files.root().map(PathBuf::from) else {
+        let (chat_id, acp_session) = (
+            self.session.chat_id.clone(),
+            self.session.acp_session.clone(),
+        );
+        if self.files.root().is_none() || (chat_id.is_none() && acp_session.is_none()) {
             return false;
-        };
-        // `last_chat` is the chat of the folder Kognit last had open. If
-        // that is another folder (this one was opened from File ▸ Open
-        // Folder, or named on the command line), put it with the other
-        // folders' chats and look there for this folder's.
-        let noted_for = self
-            .settings
-            .last_chat
-            .as_ref()
-            .map(|c| c.workspace.clone());
-        if noted_for.as_deref() != Some(root.as_path()) {
-            if let Some(other) = self.settings.last_chat.take() {
-                crate::config::stash_folder_chat(&mut self.settings.folder_chats, other);
-            }
-            self.settings.last_chat =
-                crate::config::take_folder_chat(&mut self.settings.folder_chats, &root);
         }
-        let Some(last) = self.settings.last_chat.clone() else {
-            return false;
-        };
         self.sync_chat_settings();
         let agent = self.agent_context();
-        self.chat.reopen(last.chat_id, last.acp_session, &agent);
+        self.chat.reopen(chat_id, acp_session, &agent);
         // Kognit's tools get the editor's state now rather than at the first
         // turn, which might come from the phone before the window has drawn.
         self.chat.set_tool_context(ctx, &agent);
@@ -398,33 +405,25 @@ impl KognitApp {
         self.show_phone = open;
     }
 
-    /// Keep the settings' note of the open chat current (each frame), so
+    /// Keep the folder's note of the open chat current (each frame), so
     /// the next start reopens it: a restart asked for while the window is
     /// not drawing finds it on disk already. Saved only when it changes.
+    /// An empty chat (New chat) clears the note: nothing to reopen.
     fn remember_open_chat(&mut self) {
         let (chat_id, acp_session) = self.chat.open_chat();
-        let last = match self.files.root() {
-            Some(root) if chat_id.is_some() || acp_session.is_some() => Some(LastChat {
-                workspace: root.to_path_buf(),
-                chat_id,
-                acp_session,
-            }),
-            // An empty chat (New chat), or no folder: nothing to reopen.
-            _ => None,
-        };
-        if last != self.settings.last_chat {
-            // `replace` puts the new value in and hands back the old one.
-            let old = std::mem::replace(&mut self.settings.last_chat, last);
-            // The note being replaced may be another folder's chat (Kognit
-            // was started on a different folder than last time): keep it
-            // for when that folder is opened again.
-            if let Some(old) = old {
-                if Some(old.workspace.as_path()) != self.files.root() {
-                    crate::config::stash_folder_chat(&mut self.settings.folder_chats, old);
-                }
-            }
-            if let Err(e) = self.settings.save() {
-                tracing::warn!("could not save settings: {e}");
+        if chat_id != self.session.chat_id || acp_session != self.session.acp_session {
+            self.session.chat_id = chat_id;
+            self.session.acp_session = acp_session;
+            self.write_session();
+        }
+    }
+
+    /// Write the open folder's session to its `.kognit/`. With no folder
+    /// open there is nowhere to keep it, and nothing is remembered.
+    fn write_session(&mut self) {
+        if let Some(root) = self.files.root() {
+            if let Err(e) = self.session.save(root) {
+                tracing::warn!("could not save the session: {e}");
             }
         }
     }
@@ -465,16 +464,14 @@ impl KognitApp {
         }
     }
 
-    /// Remember which tabs are open for next time.
+    /// Remember which tabs are open in this folder for next time.
     fn save_session(&mut self) {
         let open = self.editor.open_paths();
         let active = self.editor.doc.path().map(PathBuf::from);
-        if open != self.settings.open_files || active != self.settings.active_file {
-            self.settings.open_files = open;
-            self.settings.active_file = active;
-            if let Err(e) = self.settings.save() {
-                tracing::warn!("could not save settings: {e}");
-            }
+        if open != self.session.open_files || active != self.session.active_file {
+            self.session.open_files = open;
+            self.session.active_file = active;
+            self.write_session();
         }
     }
 
@@ -634,17 +631,16 @@ impl KognitApp {
     }
 
     /// Leave the open folder for another one, or for none. The chat is
-    /// saved and remembered as this folder's, its agent is stopped (it runs
-    /// in this folder), and the saved tabs are closed; tabs with unsaved
-    /// changes stay open so nothing is lost. The new folder's own chat, if
-    /// it has one, is then reopened as at start-up.
+    /// saved and noted in this folder's session file with its tabs, its
+    /// agent is stopped (it runs in this folder), and the saved tabs are
+    /// closed; tabs with unsaved changes stay open so nothing is lost. The
+    /// new folder's own tabs and chat then come back as at start-up.
     fn change_folder(&mut self, change: FolderChange, ctx: &egui::Context) {
-        // 1. Remember this folder's chat for when it is opened again.
+        // 1. Bring this folder's session file up to date, for when the
+        //    folder is opened again.
         self.chat.save_now();
         self.remember_open_chat();
-        if let Some(chat) = self.settings.last_chat.take() {
-            crate::config::stash_folder_chat(&mut self.settings.folder_chats, chat);
-        }
+        self.save_session();
         // 2. Drop what belongs to the old folder's agent: a review (its
         //    changes stay on disk) and the notes kept for the turn's review.
         self.review = None;
@@ -656,33 +652,23 @@ impl KognitApp {
         self.acp_git_before = None;
         self.acp_turns_held = 0;
         // 3. End the chat and its agent. `clear`, not `new_chat`: the latter
-        //    may ask for a new agent, and step 5 decides that.
+        //    may ask for a new agent, and `enter_folder` decides that.
         self.chat.clear();
         self.editor.close_all_saved();
-        // 4. The folder itself.
+        // 4. The new folder, with its own tabs and chat; or none.
         match change {
-            FolderChange::Open(path) => self.open_folder(path),
+            FolderChange::Open(path) => self.enter_folder(path, ctx),
             FolderChange::Close => {
                 self.tasks.clear_finished();
                 self.changes.clear();
                 self.files.clear_root();
+                self.session = crate::session::FolderSession::default();
                 self.settings.last_workspace = None;
                 self.status = "Folder closed".into();
+                if let Err(e) = self.settings.save() {
+                    tracing::warn!("could not save settings: {e}");
+                }
             }
-        }
-        self.save_session();
-        // 5. The new folder's chat, as at start-up. With no folder open
-        //    there is nothing to reopen and no agent to start.
-        if self.files.root().is_some() {
-            // `reopen_last_chat` finds this folder's chat among those kept.
-            if !self.reopen_last_chat(ctx) && self.settings.remote_control {
-                self.sync_chat_settings();
-                let agent = self.agent_context();
-                self.chat.start_agent(ctx, &agent);
-            }
-        }
-        if let Err(e) = self.settings.save() {
-            tracing::warn!("could not save settings: {e}");
         }
     }
 
@@ -793,7 +779,7 @@ impl KognitApp {
             tasks: Some(self.tasks.clone()),
             problems: Some(self.problems_tx.clone()),
             agent_edits: Some(self.agent_edits_tx.clone()),
-            inspection: self.inspection_active,
+            inspection: self.inspection_port,
         }
     }
 
@@ -1896,19 +1882,26 @@ impl KognitApp {
     /// Open the inspector port, as `EGUI_INSPECTION=1` would at startup.
     /// Loopback only; the thread it spawns lives for the process, which is
     /// why there is no stop: turning the setting off takes effect at the
-    /// next start.
+    /// next start. A second Kognit finds 5719 taken by the first, so the
+    /// next few ports are tried in turn; the one that worked is shown in
+    /// Settings and told to the agent.
     fn start_inspection(&mut self, ctx: &egui::Context) {
-        const ADDR: &str = "127.0.0.1:5719";
         ctx.add_plugin(egui_inspection::InspectionPlugin::new(Some(
             "Kognit".into(),
         )));
-        match egui_inspection::serve(ctx, ADDR) {
-            Ok(()) => {
-                self.inspection_active = true;
-                self.status = format!("Inspector listening on {ADDR}");
+        let mut last_error = String::new();
+        for port in INSPECTOR_PORT..INSPECTOR_PORT + INSPECTOR_TRIES {
+            let addr = format!("127.0.0.1:{port}");
+            match egui_inspection::serve(ctx, &addr) {
+                Ok(()) => {
+                    self.inspection_port = Some(port);
+                    self.status = format!("Inspector listening on {addr}");
+                    return;
+                }
+                Err(e) => last_error = e.to_string(),
             }
-            Err(e) => self.status = format!("Inspector could not listen on {ADDR}: {e}"),
         }
+        self.status = format!("Inspector could not listen: {last_error}");
     }
 
     /// What the user picked in Connect an assistant.
@@ -2069,7 +2062,7 @@ impl KognitApp {
                             ui.ctx()
                                 .request_repaint_after(std::time::Duration::from_millis(500));
                         }
-                        if self.inspection_active {
+                        if self.inspection_port.is_some() {
                             ui.weak("inspectable").on_hover_text(
                                 "The inspector port is open (Settings ▸ Inspection)",
                             );
@@ -3368,6 +3361,9 @@ impl eframe::App for KognitApp {
                 .collect(),
         );
         crate::restart::set_review_waiting(self.review_waiting());
+        // The folder a restart comes back to: this window's, whatever
+        // another Kognit has open.
+        crate::restart::set_folder(self.files.root());
         // The agent asked for a restart (from the phone, most likely).
         if crate::restart::take_tool_request() {
             self.review_warning_waived = true;
@@ -3625,6 +3621,17 @@ impl eframe::App for KognitApp {
         }
         self.resize_edges(ui);
     }
+}
+
+/// The inspector's usual port (what `egui-mcp` attaches to by default).
+const INSPECTOR_PORT: u16 = 5719;
+/// How many ports from there on are tried: one per Kognit running.
+const INSPECTOR_TRIES: u16 = 8;
+
+/// The port in an address like `127.0.0.1:5720`.
+fn port_of(addr: &str) -> Option<u16> {
+    // `rsplit_once` splits at the last `:`; `?` gives up if there is none.
+    addr.rsplit_once(':')?.1.parse().ok()
 }
 
 /// What File ▸ Open Folder and Close Folder ask for.

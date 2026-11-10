@@ -44,6 +44,9 @@ Inside the folder:
   once it stops being true (a bug that has been fixed, say).
 - `.kognit/logs/<name>.log`: output of commands run with a log name, one
   `[+seconds]` timestamp per line, written while the program runs.
+- `.kognit/session.toml`: the tabs and the chat that were open in this
+  folder, which Kognit brings back when the folder is opened. Kognit's
+  own; leave it alone.
 - `.kognit/chats/`: saved conversations. When a long one is resumed, its
   recap gives the user's latest requests and how it ended, and the whole
   transcript is in `.kognit/chats/<id>.txt` (the recap names the file).

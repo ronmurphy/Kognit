@@ -45,12 +45,20 @@ layer can be understood on its own.
 - One folder, one chat. A chat and its agent belong to the folder they
   ran in, so **File ▸ Open Folder** (or **Open Recent**, the last ten
   folders) saves the chat on screen, stops its agent, closes the saved
-  tabs and brings up the new folder's own chat: the one that was open
-  when you last left that folder, resumed as at start-up. A folder with
-  no chat yet gets an empty one. **File ▸ Close Folder and Chat** does
-  the same and leaves no folder open. Tabs with unsaved changes stay
-  open, and Kognit asks first if the agent is still working or changed
-  files still wait for review.
+  tabs and brings up the new folder's own tabs and chat: those that were
+  open when you last left that folder, the chat resumed as at start-up.
+  A folder with no chat yet gets an empty one. **File ▸ Close Folder and
+  Chat** does the same and leaves no folder open. Tabs with unsaved
+  changes stay open, and Kognit asks first if the agent is still working
+  or changed files still wait for review.
+- Several Kognits at once, one per folder. Each folder keeps its own
+  tabs and chat in its `.kognit/session.toml`, so `kognit ~/other-project`
+  beside the Kognit you already have open brings that folder up as you
+  left it, and neither window disturbs the other's. A restart returns to
+  the window's own folder. Your preferences (theme, agent, layouts) are
+  still one shared settings file: change them in one window at a time,
+  since a window started earlier does not see the change until it
+  restarts and writes its own copy back when it saves.
 - Pick up where Claude Code left off. Sessions you had with the `claude`
   CLI or the VS Code extension in this folder appear in **History** too
   (they live under `~/.claude/projects/`). With the ACP backend, picking
@@ -501,8 +509,10 @@ opens and cached; a built-in copy covers a first start offline.
 ## Letting an agent drive Kognit (egui-mcp)
 
 Kognit compiles in egui's inspection plugin. Tick **Settings ▸ Advanced ▸ Inspection**
-and it listens on `127.0.0.1:5719` for an inspector from then on (turning
-it on works at once; turning it off applies at the next start), or start
+and it listens on `127.0.0.1:5719` for an inspector from then on (a second
+Kognit running beside it takes 5720, and so on; Settings shows the port,
+and the agent is told it. Turning it on works at once; turning it off
+applies at the next start), or start
 it with the variable set for one run:
 
 ```bash
