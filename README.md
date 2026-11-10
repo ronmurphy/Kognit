@@ -282,6 +282,13 @@ first, or press Ctrl+Shift+P, to run a command by name instead: Save All,
 Close Saved Files, Toggle Terminal, New Chat, Settings, Theme, and the
 rest. Clicking the window title in the title bar opens it too.
 
+### Indent guides
+
+In code, a faint vertical line marks each level of indentation, so a
+block can be followed down the page; the lines run through blank lines
+inside a block and stop where it ends. Two-space and four-space (or tab)
+indentation are told apart. **View ▸ Indent guides** turns them off.
+
 ### Outline
 
 The **Outline** tab, beside Files and Git, lists what is in the open

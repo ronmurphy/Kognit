@@ -41,6 +41,9 @@ pub struct Settings {
     /// Whether the Files side bar is shown.
     #[serde(default = "default_true")]
     pub show_files: bool,
+    /// Draw indent guides in code (View ▸ Indent guides).
+    #[serde(default = "default_true")]
+    pub indent_guides: bool,
     /// Whether the Open pane (the list of open documents) is shown.
     #[serde(default = "default_true")]
     pub show_open: bool,
@@ -200,6 +203,7 @@ impl Default for Settings {
             acp_command: "claude-agent-acp".to_owned(),
             terminal_open: false,
             show_files: true,
+            indent_guides: true,
             show_open: true,
             show_chat: true,
             window_size: None,

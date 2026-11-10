@@ -9,7 +9,18 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### An Outline pane: functions, types and headings - commit: pending
+### Indent guides in the editor - commit: pending
+- Eighth of the Godot ideas. In code (not Markdown or plain text) a
+  faint vertical line is drawn at each level of indentation a line sits
+  inside, through blank lines within a block. The indent step is found
+  from the text (two columns, or four for four spaces and tabs). On by
+  default; View ▸ Indent guides.
+- Tested: unit test for the levels; live in the test copy on a Rust
+  sample (the three guides of a nested blank line found at their
+  columns in the screenshot's pixels).
+- Files: `editor.rs`, `app.rs`, `config.rs`, `README.md`, `TASKLIST.md`.
+
+### An Outline pane: functions, types and headings - commit: 1cb11c9
 - Seventh of the Godot ideas (the method list under its script list).
   A new **Outline** tab beside Files and Git lists the open document's
   definitions (Rust, Python, GDScript, JavaScript, TypeScript, Go,

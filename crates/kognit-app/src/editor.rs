@@ -97,6 +97,8 @@ pub struct EditorPane {
     /// the count was clicked (the app then shows the Problems tab).
     pub problem_counts: (usize, usize),
     pub problems_clicked: bool,
+    /// Draw indent guides (the View menu's setting, passed in by the app).
+    pub indent_guides: bool,
     /// True while another widget (the terminal) owns the keyboard, so Ctrl+F
     /// and friends are not stolen from it.
     pub suppress_shortcuts: bool,
@@ -126,6 +128,7 @@ impl EditorPane {
             nav_clicked: None,
             problem_counts: (0, 0),
             problems_clicked: false,
+            indent_guides: true,
             suppress_shortcuts: false,
         }
     }
@@ -696,6 +699,39 @@ impl EditorPane {
                         starts_line = row.ends_with_newline;
                     }
                 }
+                // Indent guides: a faint vertical line at each level of
+                // indentation a line sits inside, so the eye can follow a
+                // block down the page. Code only: prose has no blocks.
+                if self.indent_guides && !matches!(language.as_str(), "md" | "txt") {
+                    let lines: Vec<&str> = self.text.split('\n').collect();
+                    let levels = guide_levels(&lines);
+                    let unit = indent_unit(&lines);
+                    let clip = ui.clip_rect();
+                    let stroke = egui::Stroke::new(1.0, palette.border);
+                    let painter = ui.painter();
+                    // Rows and lines go together as for the line numbers:
+                    // a wrapped line's rows all belong to one line.
+                    let mut line = 0usize;
+                    for row in &output.galley.rows {
+                        let top = output.galley_pos.y + row.pos.y;
+                        let bottom = top + row.rect().height();
+                        if bottom >= clip.top() && top <= clip.bottom() {
+                            let level_count = levels.get(line).copied().unwrap_or(0);
+                            for level in 0..level_count {
+                                // Half a point in, so the line is crisp
+                                // and clear of the first character.
+                                let x = output.galley_pos.x + (level * unit) as f32 * char_w + 0.5;
+                                painter.line_segment(
+                                    [egui::pos2(x, top), egui::pos2(x, bottom)],
+                                    stroke,
+                                );
+                            }
+                        }
+                        if row.ends_with_newline {
+                            line += 1;
+                        }
+                    }
+                }
                 // Bring a requested caret into view (centred), now that the
                 // galley says where it is.
                 if let Some(idx) = pending_scroll {
@@ -885,6 +921,76 @@ pub fn language_for(path: Option<&Path>) -> &'static str {
     }
 }
 
+/// How many columns a tab takes in the editor (egui lays one out as four
+/// spaces).
+const TAB_COLUMNS: usize = 4;
+
+/// The indentation of `line` in columns, or `None` for a blank line (which
+/// has no indentation of its own: see `guide_levels`).
+fn indent_columns(line: &str) -> Option<usize> {
+    let mut columns = 0;
+    for c in line.chars() {
+        match c {
+            ' ' => columns += 1,
+            '\t' => columns += TAB_COLUMNS,
+            '\r' => {}
+            _ => return Some(columns),
+        }
+    }
+    None // only white space
+}
+
+/// How many columns one level of indentation is in this text: 2 for code
+/// indented by two spaces, else 4 (four spaces, or tabs). Found from the
+/// least-indented lines near the top, which is where it shows.
+fn indent_unit(lines: &[&str]) -> usize {
+    let smallest = lines
+        .iter()
+        .take(400)
+        .filter(|l| !l.starts_with('\t'))
+        .filter_map(|l| indent_columns(l))
+        .filter(|&c| c > 0)
+        .min();
+    match smallest {
+        Some(2) | Some(3) => 2,
+        _ => 4,
+    }
+}
+
+/// For each line, how many indent guides to draw on it: one per level of
+/// indentation it sits inside. A blank line takes the smaller count of
+/// the lines around it, so a guide runs unbroken through a gap in a block
+/// but stops where the block ends.
+fn guide_levels(lines: &[&str]) -> Vec<usize> {
+    let unit = indent_unit(lines);
+    let own: Vec<Option<usize>> = lines
+        .iter()
+        .map(|l| indent_columns(l).map(|c| c / unit))
+        .collect();
+    // For blank lines: the level of the nearest line with text below...
+    let mut below = vec![0; own.len()];
+    let mut next = 0;
+    for i in (0..own.len()).rev() {
+        if let Some(level) = own[i] {
+            next = level;
+        }
+        below[i] = next;
+    }
+    // ...and above, taking the smaller of the two.
+    let mut levels = Vec::with_capacity(own.len());
+    let mut previous = 0;
+    for (i, level) in own.iter().enumerate() {
+        match level {
+            Some(level) => {
+                previous = *level;
+                levels.push(*level);
+            }
+            None => levels.push(previous.min(below[i])),
+        }
+    }
+    levels
+}
+
 /// The header line's problem count: "2 errors, 1 warning", or `None`
 /// when the file has neither.
 pub fn problem_summary((errors, warnings): (usize, usize)) -> Option<String> {
@@ -1032,6 +1138,22 @@ mod op_tests {
             problem_summary((2, 1)).as_deref(),
             Some("2 errors, 1 warning")
         );
+    }
+
+    #[test]
+    fn indent_guides_follow_blocks_through_blank_lines() {
+        let code = "fn a() {\n    if x {\n        y();\n\n        z();\n    }\n\n}\n\tw();\n";
+        let lines: Vec<&str> = code.split('\n').collect();
+        assert_eq!(indent_unit(&lines), 4);
+        // fn, if, y, (blank inside the if), z, }, (blank before the last
+        // brace: the block has ended), }, a tab-indented line, the end.
+        assert_eq!(guide_levels(&lines), [0, 1, 2, 2, 2, 1, 0, 0, 1, 0]);
+        // Two-space code has guides every two columns.
+        let two: Vec<&str> = "a:\n  b:\n    c: 1\n".split('\n').collect();
+        assert_eq!(indent_unit(&two), 2);
+        assert_eq!(guide_levels(&two), [0, 1, 2, 0]);
+        assert_eq!(indent_columns("  \t x"), Some(7));
+        assert_eq!(indent_columns("   "), None);
     }
 
     #[test]

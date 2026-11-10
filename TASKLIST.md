@@ -21,6 +21,6 @@
 - [x] severity toggles with counts (errors, warnings, notes) in the Problems tab
 - [x] the Open list as a pane of its own, so it can sit beside the editor (Godot style) or above the folder tree, and stays visible when the left pane shows Git; with a filter box
 - [x] an outline under the Open list: functions for code, headings for Markdown
-- [ ] indent guides in the editor
+- [x] indent guides in the editor
 - [ ] code folding
 - [ ] minimap (a maybe: it costs width)
