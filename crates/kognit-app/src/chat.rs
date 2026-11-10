@@ -409,6 +409,9 @@ pub struct ChatPanel {
     mcp_activity: crate::mcp::Activity,
     /// Give the input box keyboard focus on the next frame.
     focus_input: bool,
+    /// Whether a turn was running when the input box was last drawn, to
+    /// notice the frame a turn ends on.
+    was_busy: bool,
     /// How many of the newest entries are drawn (older ones on request), so
     /// a month-long replayed session does not stall every frame.
     visible: usize,
@@ -500,6 +503,7 @@ impl ChatPanel {
             mcp: None,
             mcp_activity: crate::mcp::Activity::default(),
             focus_input: false,
+            was_busy: false,
             visible: 300,
             store_dir: None,
             chat_id: None,
@@ -2913,6 +2917,17 @@ impl ChatPanel {
                     .desired_width(f32::INFINITY)
                     .interactive(!self.busy);
                 let response = ui.add(edit);
+                // The box takes no typing while a turn runs, and egui takes
+                // the keyboard away from a box that cannot be typed in. So
+                // when the turn ends, give it back: the next message can be
+                // typed straight away. Not if something else has the
+                // keyboard by then (the user clicked into the editor while
+                // waiting): that was their choice.
+                let turn_ended = self.was_busy && !self.busy;
+                self.was_busy = self.busy;
+                if turn_ended && ui.memory(|m| m.focused().is_none()) {
+                    self.focus_input = true;
+                }
                 if self.focus_input {
                     response.request_focus();
                     self.focus_input = false;

@@ -9,7 +9,16 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### Code map pane, and the map kept in memory - commit: pending
+### The chat box keeps the keyboard after a turn - commit: pending
+- Type a message, send it, read the answer, type again: the second
+  message went nowhere, because the box had lost the keyboard. It takes
+  no typing while a turn runs, and egui takes the focus away from a box
+  that cannot be typed in. When the turn ends the box now takes it
+  back, unless something else has it by then (you clicked into the
+  editor or the terminal while waiting): that stays where you put it.
+- Files: `chat.rs`.
+
+### Code map pane, and the map kept in memory - commit: 9f74c83
 - A **Code map** tab in the bottom panel: the map the agent's
   `code_map` tool reads, as lists to click through. Three lists (every
   function and type with its uses, every code file, the "Unused?"
