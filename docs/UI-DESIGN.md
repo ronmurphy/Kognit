@@ -170,6 +170,12 @@ better with server-side decorations, and a frameless window has no shadow
 or rounded corners on KDE Wayland. Default is the custom bar, as in the
 mock-up.
 
+### Help menu (done)
+
+**Help ▸ How to…** opens `docs/HOWTO.md` (compiled in, written beside the
+settings so a tab can show it) as rendered Markdown; also a palette
+command. **Help ▸ About Kognit** shows the version and the repository.
+
 ### Command palette (Ctrl+P, Ctrl+Shift+P) (done: `palette.rs`)
 
 One floating box under the title bar: typing filters files in the

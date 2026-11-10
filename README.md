@@ -7,6 +7,10 @@ Kognit is deliberately small. It is being built in the open as a learning
 project: the code is commented for a reader who is new to Rust, and every
 layer can be understood on its own.
 
+New here, or forgot how something works? [docs/HOWTO.md](docs/HOWTO.md)
+has short answers (open a project, switch between two, review changes,
+use it from the phone). In the app it is **Help ▸ How to…**.
+
 ## What it does today
 
 - Open a folder and browse it in a collapsible file tree.

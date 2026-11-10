@@ -49,6 +49,8 @@ pub struct KognitApp {
     chat: ChatPanel,
 
     show_settings: bool,
+    /// Help ▸ About Kognit is open.
+    show_about: bool,
     /// The page the Settings window shows (not saved between runs).
     settings_page: settings_ui::Page,
     /// A tab the user asked to close while it had unsaved changes.
@@ -198,6 +200,7 @@ impl KognitApp {
             editor: Tabs::new(),
             chat: ChatPanel::new(),
             show_settings: false,
+            show_about: false,
             settings_page: settings_ui::Page::default(),
             pending_close: None,
             pending_folder: None,
@@ -1675,7 +1678,80 @@ impl KognitApp {
                     }
                 });
             });
+            ui.menu_button("Help", |ui| {
+                if ui
+                    .button("How to…")
+                    .on_hover_text("Short answers: folders, chats, reviews, the phone")
+                    .clicked()
+                {
+                    self.show_howto();
+                    ui.close();
+                }
+                if ui.button("About Kognit").clicked() {
+                    self.show_about = true;
+                    ui.close();
+                }
+            });
         });
+    }
+
+    /// Help ▸ How to…: show the guide (`docs/HOWTO.md`, compiled in) in a
+    /// tab, as rendered Markdown. A tab shows a file, so the guide is
+    /// written beside the settings first; it is written again each time,
+    /// so it is always this build's guide.
+    fn show_howto(&mut self) {
+        let Some(dir) = dirs::config_dir().map(|d| d.join("kognit")) else {
+            self.status = "No settings folder to keep the guide in".into();
+            return;
+        };
+        let path = dir.join("HOWTO.md");
+        // `and_then` runs the write only if the folder could be made.
+        let written = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, HOWTO));
+        if let Err(e) = written {
+            self.status = format!("Could not write the guide: {e}");
+            return;
+        }
+        self.open_file(path);
+        // An open tab may hold an older build's text: read the file again.
+        if !self.editor.doc.is_dirty() {
+            if let Some(path) = self.editor.doc.path().map(PathBuf::from) {
+                if let Ok(doc) = Document::open(&path) {
+                    self.editor.set_document(doc);
+                }
+            }
+        }
+        self.editor.mode = crate::editor::ViewMode::Preview;
+        self.status = "How to… (Help menu)".into();
+    }
+
+    /// Help ▸ About Kognit: the version and where the project lives.
+    fn about_window(&mut self, ctx: &egui::Context) {
+        if !self.show_about {
+            return;
+        }
+        let mut open = true; // the window's own close button clears it
+        let mut howto = false;
+        egui::Window::new("About Kognit")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.heading("Kognit");
+                // `env!` reads the value when Kognit is compiled.
+                ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+                ui.label("An editor with Claude built in.");
+                ui.hyperlink(env!("CARGO_PKG_REPOSITORY"));
+                ui.add_space(6.0);
+                if ui.button("How to…").clicked() {
+                    howto = true;
+                }
+            });
+        if howto {
+            self.show_howto();
+            open = false;
+        }
+        self.show_about = open;
     }
 
     /// The body of one pane. The tab bar above it is drawn by the tree
@@ -3141,6 +3217,7 @@ impl KognitApp {
             C::AttachImageFile => self.chat.pick_image_file(ctx),
             C::RefreshFolder => self.files.refresh(),
             C::Settings => self.show_settings = true,
+            C::HowTo => self.show_howto(),
             C::ThemeDark => ctx.set_theme(egui::ThemePreference::Dark),
             C::ThemeLight => ctx.set_theme(egui::ThemePreference::Light),
             C::ThemeSystem => ctx.set_theme(egui::ThemePreference::System),
@@ -3600,6 +3677,7 @@ impl eframe::App for KognitApp {
             }
         }
         self.unsaved_changes_dialog(ctx);
+        self.about_window(ctx);
         self.folder_dialog(ctx);
         self.phone_window(ctx);
         // The palette offers whichever Remote Control switch applies.
@@ -3622,6 +3700,9 @@ impl eframe::App for KognitApp {
         self.resize_edges(ui);
     }
 }
+
+/// The user's guide, shown by Help ▸ How to….
+const HOWTO: &str = include_str!("../../../docs/HOWTO.md");
 
 /// The inspector's usual port (what `egui-mcp` attaches to by default).
 const INSPECTOR_PORT: u16 = 5719;

@@ -9,7 +9,27 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### Tabs and chat are kept per folder, so several Kognits can run side by side - commit: pending
+### Help menu: a how-to guide and About - commit: pending
+- Brad: "we need to put that in to a file for the user to know… I know
+  people, we will forget." The rules for folders, chats and running two
+  Kognits were only in chat replies and the long README.
+- New `docs/HOWTO.md`: short task-by-task answers (open, switch and
+  close a project, two projects at once, continue a chat, review
+  changes, phone and locked screen, restart, layouts, the Web pane,
+  where Kognit keeps things).
+- **Help ▸ How to…** shows it in a tab as rendered Markdown (also a
+  palette command). It is compiled in and written to the settings
+  folder each time, so it is always the running build's guide.
+  **Help ▸ About Kognit** shows the version and the repository link.
+- `CLAUDE.md` now asks for the guide to be kept in step with changes
+  to what the user does.
+- Tested live in the test copy: the menu, the guide tab in preview and
+  the About window.
+- Files: `docs/HOWTO.md` (new), `app.rs`, `palette.rs`,
+  `crates/kognit-app/Cargo.toml`, `README.md`, `CLAUDE.md`,
+  `docs/UI-DESIGN.md`.
+
+### Tabs and chat are kept per folder, so several Kognits can run side by side - commit: 3ebc437
 - Brad wants a second Kognit open on another project (the OFR agent
   working there while Kognit itself is worked on here). Both would have
   written the same settings file, each undoing the other's last folder,

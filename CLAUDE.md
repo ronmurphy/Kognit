@@ -19,5 +19,8 @@
   entry per feature commit, naming the commit hash; the newest entry says
   `commit: pending` and the next commit fills it in). Update them when
   behaviour changes; add new tool ideas to the roadmap's backlog.
+  `docs/HOWTO.md` is the user's short how-to guide, shown by Help ▸ How
+  to… (compiled in); when a change alters what the user does (a menu
+  item, a setting's name, a workflow), update its entry or add one.
   `docs/AGENT-GUIDE.md` is what the in-app assistant reads about Kognit
   and its tools (compiled in); keep its tool list in step with `doc_tools.rs`.

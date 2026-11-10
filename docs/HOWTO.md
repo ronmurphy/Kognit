@@ -1,0 +1,143 @@
+# Kognit: how to
+
+Short answers to "how do I…". Open this page any time from **Help ▸ How
+to…**. The README has the full description of every feature.
+
+## Folders and projects
+
+### Open a project
+
+**File ▸ Open Folder…**, or **File ▸ Open Recent** for one of the last
+ten folders. From a terminal: `kognit ~/my-project`.
+
+Kognit brings back what was open in that folder the last time: its tabs
+and its chat. A folder you open for the first time starts with an empty
+chat.
+
+### Switch to another project
+
+Open the other folder the same way. Kognit then:
+
+1. saves the chat you were in and stops its agent,
+2. closes the saved tabs (tabs with unsaved changes stay open),
+3. brings up the other folder's own tabs and chat.
+
+If the agent is still working, or changed files still wait for your
+review, Kognit asks before it switches.
+
+To come back, use **File ▸ Open Recent**. Your chat resumes by itself.
+
+### Close a project
+
+**File ▸ Close Folder and Chat**. The chat is kept and comes back when
+you open the folder again. (Typing `/exit` in the chat does not close
+it; use this menu item.)
+
+### Work on two projects at once
+
+Start a second Kognit on the other folder, from a terminal:
+
+```
+kognit ~/other-project
+```
+
+Each folder keeps its own tabs and chat, so the two windows do not
+disturb each other, and a restart brings each window back to its own
+folder.
+
+Two things to remember:
+
+- **One Kognit per folder.** Do not open the same folder in two windows.
+- **Settings are shared.** Theme, agent, model and layouts are one file
+  for all windows. Change settings in one window at a time; the other
+  window picks them up after it restarts.
+
+## The chat
+
+### Continue an earlier conversation
+
+Click **History** in the chat header and pick it. Sessions you had with
+the `claude` program in this folder are listed too, and resume with the
+agent's full memory. A star (☆) on a row bookmarks it to the top.
+
+### Start a fresh conversation
+
+Click **New chat** in the chat header.
+
+### Choose the model or the mode
+
+Use the dropdowns in the chat header. The **Mode** dropdown sets what
+the agent must ask before doing (ask first, accept edits, plan). Your
+picks are remembered and set again each time a session starts.
+
+### Let the agent work without asking each time
+
+Pick a less strict mode in the **Mode** dropdown. To skip the diff
+review as well, tick **Auto-apply edits** in **Settings ▸ Assistant**.
+
+## Reviewing changes
+
+When the agent has changed files, each file is shown as a diff.
+
+1. Mark each change **Accept** or **Reject** (or use **Accept all** /
+   **Reject all**).
+2. Click **Finish**. Nothing is decided until you do.
+3. If more files were changed, the next one appears. The line "Queued
+   edits: file 1 of 3" says how many are left.
+
+Rejected changes are put back as they were, and the agent is told which
+ones.
+
+A review is not kept across a restart: Kognit warns you first, and the
+changes stay on disk, so `git diff` still shows them.
+
+## Away from the computer
+
+### Use Kognit from your phone
+
+Tick **Turn on Claude Code's Remote Control in each chat** in **Settings
+▸ Remote**. Each chat then shows a link to continue it from claude.ai or
+the Claude phone app. What the agent changes while you are away waits in
+the review until you are back.
+
+### Keep it running while the screen is locked
+
+Tick **Keep the computer awake while Kognit runs** in **Settings ▸
+Remote** so the computer does not sleep. The screen still locks. While it is locked Kognit's window is
+paused, but the agent keeps working; its changes are reviewed when you
+unlock.
+
+## Kognit itself
+
+### Run a new build
+
+After installing a new build, choose **File ▸ Restart Kognit**. It comes
+back with the same folder, tabs and chat. Kognit asks first about
+unsaved files and about a review that is still open.
+
+### Save a window layout
+
+Arrange the panes, then **View ▸ Layout**: type a name and click **Save
+layout**. Saved layouts are listed in the same menu.
+
+### Read a web page or search
+
+The **Web** tab beside the editor shows pages as plain text. A site's
+own search box appears above the page. For sites that need a real
+browser (Google's results, anything you log in to), click **Open in
+browser**.
+
+### Find a command
+
+**Ctrl+Shift+P** opens the command palette, which lists everything the
+menus do. **Ctrl+P** opens a file by name.
+
+## Where Kognit keeps things
+
+- `~/.config/kognit/config.toml`: your settings, shared by all windows.
+- `.kognit/` in each project folder (git-ignored):
+  - `session.toml`: the tabs and chat that were open,
+  - `chats/`: saved conversations,
+  - `memory.md`: notes the assistant keeps about the project,
+  - `logs/`: output of commands run with a log name.
+- `TASKLIST.md` in the project folder: the shared to-do list.
