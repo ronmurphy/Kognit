@@ -158,6 +158,26 @@ Each project has its own list. Yours is kept in `.kognit/tools.toml`. To
 share tools with everyone on the project, put them in a `[tools]` table
 in `kognit.toml` instead.
 
+### Run a project's tests
+
+Open the **Problems** tab and click **Run tests**. The failing tests are
+listed there; click one to go to the line it failed on. The agent runs
+the same thing when you ask it to run the tests.
+
+Kognit knows the usual command for Rust (Cargo), Go, a `package.json`
+test script and pytest. For anything else, or to choose your own, put it
+in a file named `kognit.toml` in the project folder:
+
+```toml
+[test]
+command = "pytest -q"
+filter = "pytest -q -k {filter}"
+```
+
+`filter` is optional: it is the command for running only some tests,
+with `{filter}` where the name goes. The same file can name the
+project's checker for the **Run check** button, under `[check]`.
+
 ### Give a project's commands their own settings
 
 A project can ask for the same environment variables on every command

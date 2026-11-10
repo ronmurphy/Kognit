@@ -135,7 +135,7 @@ the trait in `doc_tools.rs` as `WorkspaceTools`, which exposes these tools:
 | `read_command_output` | Tasks + log | a background command's state and the log lines since the last read (a per-name mark kept in `Tasks`), newest 200 at most; lists them without a name |
 | `stop_command` | Tasks | the Tasks pane's Stop for a named background command, then its last output |
 | `get_diagnostics` | shell | `cargo check` / `tsc` parsed to file:line; optional `package` (`-p`); **approval required**; same flush |
-| `run_tests` | shell | `cargo test --workspace --no-fail-fast [-- filter]` parsed to counts plus each failing test's name, location and assertion; raw log tail if nothing parsed; `log_name` keeps the whole output for `read_log`; **approval required**; same flush |
+| `run_tests` | shell (`testrun.rs`) | the project's test command (`[test]` in `kognit.toml`, else Cargo, Go, a `package.json` script, pytest) with an optional filter; the output read to counts plus each failing test's name, location and reason (Cargo's exactly, others by the marks runners share); raw log tail if no failure could be read; `log_name` keeps the whole output for `read_log`; **approval required**; same flush |
 | `ask_user` | user | pause with a question and optional answers |
 | `screenshot` | window | `egui::Context::request_screenshot` of the next frame, scaled to 1568px, returned as an image block; PNG kept in `.kognit/screenshots/` |
 | `git_status` / `git_diff` / `git_log` | shell | read-only git, no approval; `git_status` can list ignored paths |
@@ -335,6 +335,21 @@ log file as it arrives with a `[+seconds]` prefix (header: command, cwd,
 start time, env; footer: how it ended), so the file is useful even when the
 program never finishes. `get_diagnostics` is `run_shell` plus two regexes for the
 cargo short format and tsc's `file(line,col)` format.
+
+**Tests in any language** (`testrun.rs`). `plan` says how a project's
+tests are run: its own `[test] command` (and `filter`, a command with
+`{filter}` in it), else the usual one for what the folder holds. Cargo's
+output keeps its exact reader (`shell::parse_cargo_test`); everything
+else goes through `read_output`, which knows no runner by name and looks
+for the marks they share: pytest's `FAILED file::test - why`, Jest's
+`● name` blocks, a `FAIL` or `✖` in front of a name (Vitest, Node's own
+runner, home-made ones), Go's `--- FAIL:`, TAP's `not ok`, and for the
+place a stack line or `file:line:` nearby. The lines that count things
+up are kept as the summary. Like the code map it is a reader of text,
+so it is allowed to miss: a failed run with no failure read returns the
+end of the log, and the agent is no worse off than with `run_command`.
+The Problems pane's Run tests button and `kognit --run-tests` use the
+same two functions.
 
 `run_tests` uses `run_shell_full`, which skips the truncation: a failing test
 reported in the middle of a long log must still reach the parser, and only

@@ -9,7 +9,37 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### The chat box keeps the keyboard after a turn - commit: pending
+### `run_tests` for any project, and a Run tests button - commit: pending
+- `run_tests` ran Cargo's tests and nothing else. Now a project says how
+  its tests are run in `kognit.toml`:
+  `[test]`, `command = "pytest -q"`, and optionally `filter = "pytest -q
+  -k {filter}"` for running only some. Without that, Kognit uses the
+  usual command for what the folder holds: Cargo, Go, a `package.json`
+  test script (npm, pnpm or yarn by the lock file), pytest.
+- The output of anything but Cargo is read by the marks test runners
+  share (`testrun.rs`, new): pytest's `FAILED file::test - why`, Jest's
+  `● name` blocks, `FAIL` or `✖` in front of a name (Vitest, Node's own
+  runner, a home-made runner like OFR's `  FAIL  name   detail`), Go's
+  `--- FAIL:`, TAP's `not ok`; with the file and line from a stack line
+  or a `file:line:` nearby, and the lines that count the run up. The
+  agent gets how it ended, the counts and each failing test with its
+  place and reason; a failed run with no failure read gets the end of
+  the log instead, so an unknown runner is no worse than `run_command`.
+- The Problems tab has a **Run tests** button beside Run check. Failing
+  tests are rows there (a link when the output named a file and line),
+  and after a run with none the header says which run and how it went
+  ("From: cargo test … (229 passed, 0 failed, 2 ignored)").
+- `kognit --run-tests <folder> [filter]` runs the same thing from a
+  terminal and prints the same report.
+- Tried for real on Node's own test runner (which was not in the first
+  version: it tells each failure twice, and counts as `pass 1`, `fail
+  1`); the other formats are from their runners' documented output and
+  are in the tests. pytest and Go are not installed here, so those two
+  have not been run on this computer.
+- Files: `testrun.rs` (new), `doc_tools.rs`, `workspace.rs`,
+  `bottom.rs`, `app.rs`, `shell.rs`, `main.rs`, `mcp.rs`, docs.
+
+### The chat box keeps the keyboard after a turn - commit: 7960874
 - Type a message, send it, read the answer, type again: the second
   message went nowhere, because the box had lost the keyboard. It takes
   no typing while a turn runs, and egui takes the focus away from a box

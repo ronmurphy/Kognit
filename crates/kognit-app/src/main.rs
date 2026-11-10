@@ -41,6 +41,7 @@ mod shell;
 mod tabs;
 mod tasks;
 mod terminal;
+mod testrun;
 mod theme;
 mod timefmt;
 mod todo;
@@ -118,6 +119,22 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
+    // `kognit --run-tests <folder> [filter]`: run the project's tests the
+    // way the agent's `run_tests` tool does (the `[test]` command in its
+    // kognit.toml, or the usual one for what the folder holds) and print
+    // the same report; no window, and no card, since you typed it. For
+    // trying a project's `[test]` settings from a terminal.
+    if args.first().map(String::as_str) == Some("--run-tests") {
+        let Some(folder) = args.get(1) else {
+            eprintln!("usage: kognit --run-tests <folder> [filter]");
+            std::process::exit(2);
+        };
+        std::process::exit(run_tests_once(
+            std::path::Path::new(folder),
+            args.get(2).map(String::as_str),
+        ));
+    }
+
     let start_path: Option<PathBuf> = args.first().map(PathBuf::from);
 
     // Whether the window gets a system title bar is decided before it is
@@ -155,4 +172,80 @@ fn main() -> eframe::Result {
         restart::start_again();
     }
     result
+}
+
+/// `kognit --run-tests`: run the tests of the project in `root` and print
+/// the report. Returns the process's exit code: 0 if the tests passed.
+fn run_tests_once(root: &std::path::Path, filter: Option<&str>) -> i32 {
+    // The folder's full path, as the app has it: runners that print full
+    // paths are then matched against it.
+    let root = &std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let Some(plan) = testrun::plan(root) else {
+        eprintln!(
+            "No test command known for {}: add `[test]` with `command = \"...\"` to its \
+             kognit.toml.",
+            root.display()
+        );
+        return 2;
+    };
+    let command = match testrun::command_for(&plan, filter, None) {
+        Ok(command) => command,
+        Err(why) => {
+            eprintln!("{why}");
+            return 2;
+        }
+    };
+    eprintln!("Running `{command}` (from {})...", plan.source);
+    // The command runs on Kognit's async runtime, as it does in the app;
+    // here one is made just for it. `block_on` waits for the result.
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            eprintln!("could not start: {e}");
+            return 2;
+        }
+    };
+    let env = workspace::project_env(root);
+    let hour = std::time::Duration::from_secs(3600);
+    let run = shell::run_shell_with(root, &command, hour, &env, None, None);
+    let result = match runtime.block_on(run) {
+        Ok(result) => result,
+        Err(why) => {
+            eprintln!("{why}");
+            return 2;
+        }
+    };
+    let passed = result.exit_code == Some(0);
+    let cargo = shell::parse_cargo_test(&result.output);
+    if cargo.is_empty() {
+        let outcome = testrun::read_output(&result.output).under(root);
+        let can_filter = plan.filter.is_some();
+        println!(
+            "{}",
+            testrun::report(
+                &command,
+                &result.status(),
+                passed,
+                &outcome,
+                &result.output,
+                can_filter
+            )
+        );
+    } else {
+        // Cargo's own output: its counts, and the failing tests by name.
+        println!("$ {command}\n[{}]", result.status());
+        println!(
+            "{} passed, {} failed, {} ignored",
+            cargo.passed, cargo.failed, cargo.ignored
+        );
+        for failed in &cargo.failures {
+            let at = failed.location.as_deref().unwrap_or("?");
+            println!("- {} at {at}", failed.name);
+        }
+    }
+    if passed {
+        0
+    } else {
+        1
+    }
 }

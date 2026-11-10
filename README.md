@@ -135,8 +135,9 @@ use it from the phone). In the app it is **Help ▸ How to…**.
   Starting one shows an approval card, as `run_command` does.
 - Let Claude run commands, check the build and run the tests. `run_command`,
   `get_diagnostics` (cargo check or tsc, parsed into file:line errors) and
-  `run_tests` (cargo test, summarised as pass/fail counts plus each failing
-  test with its assertion; a filter reruns one test) each
+  `run_tests` (the project's tests, whatever it is written in, summarised
+  as counts plus each failing test with its reason; a filter reruns one)
+  each
   show an approval card with the exact command; nothing runs until you click
   Allow. If Claude has edits waiting, the card says so and approving writes
   them to disk first so the check covers them; you still review them after
@@ -424,6 +425,27 @@ command = "godot --headless --check-only"
 
 That command then backs the pane's **Run check** button and the
 assistant's `get_diagnostics`; cargo and tsc are detected without it.
+
+The tests are named the same way:
+
+```toml
+[test]
+command = "godot --headless -s tests/run_tests.gd"
+filter = "godot --headless -s tools/run_one_test.gd -- {filter}"   # optional
+```
+
+`command` backs the pane's **Run tests** button and the assistant's
+`run_tests`; `filter`, with `{filter}` where a test's name goes, is how
+one test or group is run again. Without `[test]`, Kognit uses the usual
+command for what the folder holds: Cargo, Go, a `package.json` test
+script, pytest. The failing tests land in Problems, each at the line its
+failure points to when the output says, and the agent gets the counts and
+the failures in place of the whole log. Kognit reads the marks test
+runners share (pytest, Jest, Vitest, Node's own runner, Go, TAP, and
+home-made ones that print `FAIL name`); when it can read no failing test
+from a failed run, it shows the end of the log. `kognit --run-tests
+<folder> [filter]` does the same from a terminal, for trying a project's
+settings.
 
 The same file can set environment variables for every command Kognit's
 tools run in the project (`run_command`, `start_command`, `run_tests`,

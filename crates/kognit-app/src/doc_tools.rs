@@ -23,8 +23,8 @@ use serde_json::{json, Value};
 
 use crate::shell::Diagnostic;
 use crate::shell::{
-    cargo_test_command, detect_checker, detect_test_runner, parse_cargo_test, parse_diagnostics,
-    run_shell, shell_quote, tail_lines, truncate_middle, CommandResult, TestReport,
+    detect_checker, parse_cargo_test, parse_diagnostics, run_shell, shell_quote, tail_lines,
+    truncate_middle, CommandResult, TestReport,
 };
 use crate::shell::{
     is_secret_name, run_registered, run_shell_with, shown_command, valid_package_name,
@@ -1509,14 +1509,18 @@ impl WorkspaceTools {
             Ok(r) => r.to_path_buf(),
             Err(e) => return ToolOutcome::Err(e),
         };
-        if detect_test_runner(&root).is_none() {
+        // How this project's tests are run: its own command, or the usual
+        // one for what the folder holds (`testrun.rs`).
+        let Some(plan) = crate::testrun::plan(&root) else {
             return ToolOutcome::Err(
-                "No supported test runner found (only Cargo is supported, and there is no \
-                 Cargo.toml in the workspace root). Use run_command with the project's own \
-                 test command."
+                "No test command known for this project: kognit.toml has no `[test] \
+                 command`, and the workspace root has no Cargo.toml, go.mod, package.json \
+                 test script or pytest tests. Add the project's command to kognit.toml \
+                 (`[test]`, then `command = \"...\"`, and `filter = \"... {filter}\"` \
+                 to run only some), or use run_command."
                     .into(),
             );
-        }
+        };
         // An optional, non-empty filter. The chain reads: take the field if
         // present, if it is a string, trimmed, and only if not empty.
         let filter = input
@@ -1543,7 +1547,10 @@ impl WorkspaceTools {
             Ok(p) => p,
             Err(e) => return ToolOutcome::Err(e),
         };
-        let command = cargo_test_command(filter, package.as_deref());
+        let command = match crate::testrun::command_for(&plan, filter, package.as_deref()) {
+            Ok(c) => c,
+            Err(e) => return ToolOutcome::Err(e),
+        };
         // As with run_command: the whole output, timestamped, kept for
         // read_log (the summary below leaves passing tests' output out).
         let log_name = match log_name_arg(input) {
@@ -1601,34 +1608,29 @@ impl WorkspaceTools {
             result.status()
         ));
         let report = parse_cargo_test(&result.output);
+        // Anything but Cargo's own output (a project's command may still
+        // be `cargo nextest` or the like, and print it) is read by the
+        // marks test runners share.
+        if !plan.cargo && report.is_empty() {
+            let outcome = crate::testrun::read_output(&result.output).under(&root);
+            // Failing tests go to the Problems tab at the place each points
+            // at, with whatever else in the output reads as an error (the
+            // tests did not build, say).
+            let mut problems = crate::testrun::problems(&outcome);
+            problems.extend(parse_diagnostics(&result.output));
+            self.publish_problems(&command, problems);
+            let text = crate::testrun::report(
+                &command,
+                &result.status(),
+                result.exit_code == Some(0),
+                &outcome,
+                &result.output,
+                plan.filter.is_some(),
+            );
+            return ToolOutcome::Ok(format!("{note}{text}{saved}"));
+        }
         // Failing tests go to the Problems tab too, at their panic location.
-        let problems: Vec<Diagnostic> = report
-            .failures
-            .iter()
-            .map(|f| {
-                let (file, line, col) = f
-                    .location
-                    .as_deref()
-                    .and_then(|l| {
-                        let mut it = l.rsplitn(3, ':');
-                        let col = it.next()?.parse().ok()?;
-                        let line = it.next()?.parse().ok()?;
-                        Some((it.next()?.to_owned(), line, col))
-                    })
-                    .unwrap_or_default();
-                Diagnostic {
-                    file,
-                    line,
-                    col,
-                    level: "error".into(),
-                    message: format!(
-                        "test {}: {}",
-                        f.name,
-                        f.message.lines().next().unwrap_or("failed")
-                    ),
-                }
-            })
-            .collect();
+        let problems = crate::testrun::cargo_problems(&report);
         if report.is_empty() {
             // The tests did not even compile: show the compile errors.
             self.publish_problems(&command, parse_diagnostics(&result.output));
@@ -2593,15 +2595,20 @@ impl ToolExecutor for WorkspaceTools {
             ),
             ToolSpec::new(
                 "run_tests",
-                "Run the project's tests (Cargo: cargo test --workspace --no-fail-fast) and \
-                 return a summary: how many passed, failed and were ignored, and for each \
-                 failing test its name, file:line and assertion message. If the output \
-                 cannot be parsed (e.g. the tests do not compile), the end of the log is \
-                 returned instead. The user must approve the run; pending edits are \
-                 written to disk first, as with run_command. Use `filter` to rerun one \
-                 test or module: it matches any test whose full path contains it, \
-                 e.g. `tests::parses` or `shell::`. With `log_name` the whole output \
-                 (passing tests' prints included) is saved, timestamped, for read_log.",
+                "Run the project's tests and return a summary: how the run ended, the \
+                 counts, and for each failing test its name, file:line and message. The \
+                 command is the project's own (`[test] command` in kognit.toml) or, \
+                 without one, the usual one for what the folder holds: Cargo (cargo test \
+                 --workspace --no-fail-fast), Go, a package.json test script, pytest. \
+                 If no failing test can be read from the output (the tests did not \
+                 build, or an unfamiliar runner), the end of the log is returned \
+                 instead. The user must approve the run; pending edits are written to \
+                 disk first, as with run_command. Use `filter` to rerun one test or \
+                 group: for Cargo it matches any test whose full path contains it, \
+                 e.g. `tests::parses` or `shell::`; elsewhere it goes to the runner \
+                 (pytest -k, go test -run, the script's own argument, or the project's \
+                 `[test] filter` command). With `log_name` the whole output (passing \
+                 tests' prints included) is saved, timestamped, for read_log.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -3766,7 +3773,7 @@ mod tests {
         // No Cargo.toml: explained, and nothing is asked of the user.
         let out = t.execute("run_tests", &json!({})).await;
         assert!(
-            matches!(out, ToolOutcome::Err(ref e) if e.contains("Cargo.toml")),
+            matches!(out, ToolOutcome::Err(ref e) if e.contains("No test command known")),
             "{out:?}"
         );
         // With one, the run still needs approval (none without a GUI).
@@ -4032,6 +4039,57 @@ mod tests {
             matches!(out, ToolOutcome::Ok(ref s) if s.contains(&want)),
             "{out:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn run_tests_runs_the_projects_own_command() {
+        let ws = temp_ws();
+        // A stand-in for a project's runner: it prints the way a home-made
+        // one does, and fails.
+        std::fs::write(
+            ws.join("kognit.toml"),
+            "[test]\n\
+             command = \"echo '  FAIL  the blade stays near   expected 2, got 5'; \
+             echo '  3 passed, 1 failed'; exit 1\"\n\
+             filter = \"echo ran {filter}; echo '1 passed'\"\n",
+        )
+        .unwrap();
+        // The channel the Problems tab listens on.
+        let (problems_tx, mut problems_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut t = WorkspaceTools::new(Some(ws.clone()), None, "", CaretInfo::default())
+            .with_interact(auto_yes())
+            .with_problems(problems_tx);
+        let ask = |out: ToolOutcome| match out {
+            ToolOutcome::Ok(s) => s,
+            other => panic!("{other:?}"),
+        };
+        let out = ask(t.execute("run_tests", &json!({})).await);
+        assert!(out.contains("[exit code 1]\n3 passed, 1 failed"), "{out}");
+        assert!(
+            out.contains("Failing tests:\n- the blade stays near\n    expected 2, got 5"),
+            "{out}"
+        );
+        // The failing test is in the Problems tab's list too.
+        let (_, rows) = problems_rx.try_recv().expect("problems were published");
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(
+            rows[0].message,
+            "test the blade stays near: expected 2, got 5"
+        );
+        // A filter goes into the project's filter command, quoted.
+        let out = ask(t.execute("run_tests", &json!({"filter": "the door"})).await);
+        assert!(
+            out.contains("$ echo ran 'the door'; echo '1 passed'"),
+            "{out}"
+        );
+        assert!(out.contains("[exit code 0]\n1 passed"), "{out}");
+        // `package` is Cargo's.
+        let out = t.execute("run_tests", &json!({"package": "core"})).await;
+        assert!(
+            matches!(out, ToolOutcome::Err(ref e) if e.contains("for Cargo workspaces")),
+            "{out:?}"
+        );
+        let _ = std::fs::remove_dir_all(&ws);
     }
 
     #[tokio::test]

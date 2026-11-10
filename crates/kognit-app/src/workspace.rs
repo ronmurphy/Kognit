@@ -46,6 +46,10 @@ pub fn load_memory(root: &Path) -> Option<String> {
 /// [check]
 /// command = "godot --headless --check-only"   # feeds the Problems pane
 ///
+/// [test]                                      # the `run_tests` tool
+/// command = "pytest -q"
+/// filter = "pytest -q -k {filter}"            # to run only some
+///
 /// [env]                                       # for commands Kognit runs
 /// XDG_DATA_HOME = "${workspace}/.kognit/test-data/${run}"
 ///
@@ -58,6 +62,8 @@ pub fn load_memory(root: &Path) -> Option<String> {
 pub struct ProjectConfig {
     #[serde(default)]
     pub check: CheckConfig,
+    #[serde(default)]
+    pub test: TestConfig,
     /// Environment variables for the commands Kognit's tools run in this
     /// project (`run_command`, `start_command`, `run_tests`,
     /// `get_diagnostics`, the Problems pane's Run check): see
@@ -74,6 +80,17 @@ pub struct ProjectConfig {
     /// lets a personal file switch off the team's choice.
     #[serde(default)]
     pub run_tool: Option<String>,
+}
+
+/// `[test]`: how the project's tests are run (`testrun.rs`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct TestConfig {
+    /// The command that runs every test, in the workspace root with
+    /// `sh -c`.
+    pub command: Option<String>,
+    /// The command that runs some of them, with `{filter}` where the name
+    /// to match goes: `pytest -q -k {filter}`.
+    pub filter: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
@@ -98,6 +115,12 @@ pub fn load_project_config(root: &Path) -> ProjectConfig {
             Ok(layer) => {
                 if layer.check.command.is_some() {
                     cfg.check.command = layer.check.command;
+                }
+                if layer.test.command.is_some() {
+                    cfg.test.command = layer.test.command;
+                }
+                if layer.test.filter.is_some() {
+                    cfg.test.filter = layer.test.filter;
                 }
                 // Key by key: the personal file changes or adds single
                 // variables without repeating the team's.

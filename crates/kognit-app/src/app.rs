@@ -138,6 +138,9 @@ pub struct KognitApp {
     /// A Run check from the Problems pane is in flight.
     check_running: bool,
     check_done: Option<std::sync::mpsc::Receiver<()>>,
+    /// The project's test command as last looked up: the folder it is
+    /// for, when, and the command (`None`: no way to run tests is known).
+    test_command_read: Option<(PathBuf, std::time::Instant, Option<String>)>,
     /// What each shell tab is running, refreshed every frame.
     shell_jobs: Vec<crate::tasks::ShellJob>,
     acp_terminal_seq: u64,
@@ -264,6 +267,7 @@ impl KognitApp {
             force_review: false,
             check_running: false,
             check_done: None,
+            test_command_read: None,
             shell_jobs: Vec::new(),
             acp_terminal_seq: 0,
             acp_native_before: std::collections::HashMap::new(),
@@ -2440,18 +2444,24 @@ impl KognitApp {
                             .as_deref()
                             .and_then(|r| crate::shell::detect_checker(r, None))
                             .map(|(_, c)| c);
+                        let tests = self.test_command();
                         let (j, run) = self.bottom.problems_ui(
                             ui,
                             p,
                             root.as_deref(),
                             checker.as_deref(),
+                            tests.as_deref(),
                             self.check_running,
                         );
                         *jump = j;
-                        if run {
-                            if let Some(cmd) = checker {
-                                self.run_project_check(cmd);
-                            }
+                        // The command for the button that was pressed.
+                        let command = match run {
+                            Some(crate::bottom::Run::Check) => checker,
+                            Some(crate::bottom::Run::Tests) => tests,
+                            None => None,
+                        };
+                        if let (Some(kind), Some(command)) = (run, command) {
+                            self.run_for_problems(command, kind);
                         }
                     }
                     Pane::Logs => self.bottom.logs_ui(ui, p, root.as_deref()),
@@ -2567,10 +2577,31 @@ impl KognitApp {
         }
     }
 
-    /// Run the project's checker from the Problems pane: a Tasks row, the
-    /// output in the Agent output tab, the parsed diagnostics into the
-    /// pane, the same path `get_diagnostics` takes.
-    fn run_project_check(&mut self, command: String) {
+    /// The command that runs the project's tests, for the Problems pane's
+    /// Run tests button. Looked up again every couple of seconds, not
+    /// every frame: finding it reads `kognit.toml` and looks for files.
+    fn test_command(&mut self) -> Option<String> {
+        let root = self.files.root()?.to_path_buf();
+        let fresh = self
+            .test_command_read
+            .as_ref()
+            .is_some_and(|(for_root, at, _)| {
+                *for_root == root && at.elapsed() < std::time::Duration::from_secs(2)
+            });
+        if !fresh {
+            let command = crate::testrun::plan(&root).map(|plan| plan.command);
+            self.test_command_read = Some((root, std::time::Instant::now(), command));
+        }
+        self.test_command_read
+            .as_ref()
+            .and_then(|(_, _, command)| command.clone())
+    }
+
+    /// Run the project's checker or its tests from the Problems pane: a
+    /// Tasks row, the output in the Agent output tab, and what the output
+    /// says into the pane, the same path `get_diagnostics` and `run_tests`
+    /// take.
+    fn run_for_problems(&mut self, command: String, kind: crate::bottom::Run) {
         let Some(root) = self.files.root().map(Path::to_path_buf) else {
             return;
         };
@@ -2591,20 +2622,29 @@ impl KognitApp {
                 None,
                 Some(&tasks),
             )
-            .await
-            // Cut in the middle if long, as `run_shell` does.
-            .map(|mut r| {
-                r.output = crate::shell::truncate_middle(&r.output);
-                r
-            });
+            .await;
             match result {
                 Ok(r) => {
+                    // The whole output is read for problems; the log gets
+                    // it cut in the middle if it is long.
+                    let (rows, source) = match kind {
+                        crate::bottom::Run::Check => {
+                            (crate::shell::parse_diagnostics(&r.output), command.clone())
+                        }
+                        crate::bottom::Run::Tests => {
+                            let (rows, went) = crate::testrun::for_problems(&root, &r.output);
+                            // "cargo test (229 passed, 0 failed)", or how
+                            // it ended if the output counted nothing.
+                            let went = if went.is_empty() { r.status() } else { went };
+                            (rows, format!("{command} ({went})"))
+                        }
+                    };
                     let _ = output.send(format!(
-                        "$ {command}\n{}\n[exit code {:?}]\n\n",
-                        r.output, r.exit_code
+                        "$ {command}\n{}\n[{}]\n\n",
+                        crate::shell::truncate_middle(&r.output),
+                        r.status()
                     ));
-                    let diags = crate::shell::parse_diagnostics(&r.output);
-                    let _ = problems.send((command, diags));
+                    let _ = problems.send((source, rows));
                 }
                 Err(e) => {
                     let _ = output.send(format!("$ {command}\n{e}\n\n"));

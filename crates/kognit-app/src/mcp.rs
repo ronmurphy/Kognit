@@ -109,7 +109,8 @@ output is saved and read_log can search it later. Prefer it to your own shell fo
 builds, test runs, and anything long-running or worth a log. start_command runs \
 a server or watcher in the background, listed in the Tasks pane; read_command_output \
 shows what it printed since the last read and stop_command ends it. get_diagnostics and \
-run_tests fill Kognit's Problems tab. Commands ask the user on an approval card \
+run_tests run the project's checker and its tests (its own commands from kognit.toml, \
+else the usual ones for what the folder holds) and fill Kognit's Problems tab. Commands ask the user on an approval card \
 first. Your own file tools read the disk; unsaved_files shows what the user has \
 changed in Kognit's editor and not saved yet. insert_at_cursor puts text at the \
 user's cursor in the editor (any document, saved or not); the user reviews it \

@@ -15,6 +15,15 @@ use std::time::{Instant, SystemTime};
 use crate::shell::Diagnostic;
 use crate::theme::Palette;
 
+/// Which of the Problems tab's two buttons was pressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Run {
+    /// The project's checker (what `get_diagnostics` runs).
+    Check,
+    /// The project's tests (what `run_tests` runs).
+    Tests,
+}
+
 /// What the user clicked in the Problems tab.
 pub struct Jump {
     pub path: PathBuf,
@@ -106,14 +115,29 @@ impl BottomPanel {
         p: &Palette,
         root: Option<&Path>,
         checker: Option<&str>,
-        check_running: bool,
-    ) -> (Option<Jump>, bool) {
-        // The header: where the list came from, and a button to run the
-        // project's checker yourself (what `get_diagnostics` runs).
-        let mut run = false;
+        tests: Option<&str>,
+        running: bool,
+    ) -> (Option<Jump>, Option<Run>) {
+        // The header: where the list came from, and buttons to run the
+        // project's checker and its tests yourself (what `get_diagnostics`
+        // and `run_tests` run).
+        let mut run = None;
         ui.horizontal(|ui| {
             if self.problems.is_empty() {
                 ui.label(egui::RichText::new("No problems reported.").color(p.muted));
+                // After a run that found none, say which run: "From: cargo
+                // test (229 passed, 0 failed)" is the news.
+                if !self.problems_source.is_empty() {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!("From: {}", self.problems_source))
+                                .small()
+                                .color(p.muted),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(&self.problems_source);
+                }
             } else {
                 // One toggle per kind, with its count: click to hide or
                 // show that kind. A kind with none is not offered.
@@ -162,11 +186,26 @@ impl BottomPanel {
                 .on_hover_text(&self.problems_source);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if running {
+                    ui.spinner();
+                    ui.label(egui::RichText::new("running…").small().color(p.muted));
+                    return;
+                }
+                // Right to left, so the first one drawn is the rightmost.
+                if let Some(cmd) = tests {
+                    if ui
+                        .small_button("Run tests")
+                        .on_hover_text(format!(
+                            "{cmd}\n(the project's tests: kognit.toml [test] command, or \
+                             the usual one for Cargo, Go, package.json or pytest)"
+                        ))
+                        .clicked()
+                    {
+                        run = Some(Run::Tests);
+                    }
+                }
                 if let Some(cmd) = checker {
-                    if check_running {
-                        ui.spinner();
-                        ui.label(egui::RichText::new("checking…").small().color(p.muted));
-                    } else if ui
+                    if ui
                         .small_button("Run check")
                         .on_hover_text(format!(
                             "{cmd}\n(the project's checker: kognit.toml [check] command, \
@@ -174,20 +213,21 @@ impl BottomPanel {
                         ))
                         .clicked()
                     {
-                        run = true;
+                        run = Some(Run::Check);
                     }
                 }
             });
         });
         if self.problems.is_empty() {
             ui.label(
-                egui::RichText::new(if checker.is_some() {
-                    "Run check, or ask Claude to check the project or run the tests; \
-                     errors and failing tests land here, click one to jump to it."
+                egui::RichText::new(if checker.is_some() || tests.is_some() {
+                    "Run the check or the tests, or ask Claude to; errors and failing \
+                     tests land here, click one to jump to it."
                 } else {
                     "Ask Claude to check the project or run the tests; errors and failing \
-                     tests land here, click one to jump to it. A `[check] command` in \
-                     kognit.toml adds a Run check button for the project's own checker."
+                     tests land here, click one to jump to it. A `[check] command` and a \
+                     `[test] command` in kognit.toml add buttons for the project's own \
+                     checker and tests."
                 })
                 .small()
                 .color(p.muted),
@@ -218,13 +258,16 @@ impl BottomPanel {
                     let row = ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(&d.level).color(colour).small().strong());
                         let loc = format!("{}:{}:{}", d.file, d.line, d.col);
-                        if ui
-                            .add(
-                                egui::Label::new(egui::RichText::new(loc).color(p.accent))
-                                    .sense(egui::Sense::click()),
-                            )
-                            .on_hover_text("Open at this line")
-                            .clicked()
+                        // A failing test whose output named no file has
+                        // nowhere to go: no link then, only what it says.
+                        if !d.file.is_empty()
+                            && ui
+                                .add(
+                                    egui::Label::new(egui::RichText::new(loc).color(p.accent))
+                                        .sense(egui::Sense::click()),
+                                )
+                                .on_hover_text("Open at this line")
+                                .clicked()
                         {
                             let path = root
                                 .map(|r| r.join(&d.file))

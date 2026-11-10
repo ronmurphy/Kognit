@@ -607,13 +607,6 @@ impl TestReport {
     }
 }
 
-/// Which test runner fits this workspace. Only Cargo for now; another runner
-/// (npm test, pytest) would mean a detector here plus its own parser.
-pub fn detect_test_runner(root: &Path) -> Option<&'static str> {
-    // `bool::then_some(x)` is `Some(x)` when the bool is true, else `None`.
-    root.join("Cargo.toml").exists().then_some("cargo")
-}
-
 /// The `cargo test` command line, optionally limited to tests whose name
 /// contains `filter`.
 pub fn cargo_test_command(filter: Option<&str>, package: Option<&str>) -> String {

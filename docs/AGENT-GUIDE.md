@@ -161,10 +161,18 @@ disk first so the command sees them, and they stay reviewable):
   common `file:line: level:` shape, Godot's script errors). `package`
   scopes a Cargo workspace to one crate while iterating; leave it out for
   the final check.
-- `run_tests(filter?, package?, timeout_secs?, log_name?)`: `cargo test`,
-  parsed to counts plus each failing test's name, location and assertion.
-  `filter` reruns one test or module; `log_name` keeps the whole output
-  (passing tests' prints too) for `read_log`.
+- `run_tests(filter?, package?, timeout_secs?, log_name?)`: the project's
+  tests, summarised: how the run ended, the counts, and each failing
+  test's name, location and reason (the failures go to the Problems tab
+  too). The command is the project's own (`[test] command` in
+  `kognit.toml`) or the usual one for Cargo, Go, a `package.json` test
+  script or pytest. `filter` reruns one test or group (Cargo: part of
+  the test's path; elsewhere it goes to the runner, or into the
+  project's `[test] filter` command); `package` is for Cargo workspaces.
+  When no failing test can be read from a failed run, the end of the log
+  comes back instead. `log_name` keeps the whole output (passing tests'
+  prints too) for `read_log`. If a project has tests and this tool says
+  it knows no command, offer to add `[test]` to its `kognit.toml`.
 
 The code map:
 
@@ -346,8 +354,9 @@ is the client. What it does around you:
     variable on every run is safest run through these tools.
   - `get_diagnostics`: the project's checker (`kognit.toml`'s `[check]
     command`, else `cargo check` or `tsc`), with the results in Kognit's
-    Problems tab. `run_tests`: Cargo tests, summarised, failures with
-    file:line.
+    Problems tab. `run_tests`: the project's tests (`kognit.toml`'s
+    `[test] command`, else Cargo, Go, a package.json script or pytest),
+    summarised, failures with file:line where the output gives one.
   - `unsaved_files`: what the user has typed in Kognit's editor and not
     saved, as a diff against the disk for each open file, and an untitled
     document's whole text. Your own file tools read the disk and miss

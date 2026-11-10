@@ -4,7 +4,6 @@ Finished items are taken off this list; `CHANGELOG.md` keeps what was done and w
 
 ## Next (agreed 2026-11-10)
 
-- [ ] `run_tests` for any project: a `[test]` command in `kognit.toml`, like `[check]`, so the agent can run pytest, `npm test` or a Godot suite, with the failures in the Problems tab
 - [ ] Find in files: search the whole project from the window (today there is only Ctrl+F in one file and Ctrl+P for file names)
 - [ ] format on save: a `[format]` command in `kognit.toml` (black, ruff, rustfmt, prettier if installed). Built in for JavaScript, TypeScript, JSON and Markdown is possible with no program to install: dprint's formatters are Rust crates (`dprint-plugin-typescript`, `-json`, `-markdown`, all current); its style is close to prettier's, not identical
 - [ ] a desktop notification when the agent's turn ends or an approval card waits and Kognit is not the window in front
