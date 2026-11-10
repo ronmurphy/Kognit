@@ -841,7 +841,7 @@ impl WorkspaceTools {
             Err(e) => return ToolOutcome::Err(e),
         };
         let extra_env = match log_level_env(input) {
-            Ok(e) => e,
+            Ok(e) => command_env(&root, e),
             Err(e) => return ToolOutcome::Err(e),
         };
         let log_file = match &log_name {
@@ -919,12 +919,12 @@ impl WorkspaceTools {
                 "`{name}` is not a valid name (letters, digits, . - _ only)"
             ));
         }
-        let extra_env = match log_level_env(input) {
-            Ok(e) => e,
-            Err(e) => return ToolOutcome::Err(e),
-        };
         let root = match self.root() {
             Ok(r) => r.to_path_buf(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let extra_env = match log_level_env(input) {
+            Ok(e) => command_env(&root, e),
             Err(e) => return ToolOutcome::Err(e),
         };
         let Some(tasks) = self.tasks.clone() else {
@@ -1253,19 +1253,29 @@ impl WorkspaceTools {
                     .into(),
             );
         };
-        let note = match self.approve_command("Check the project", &command).await {
+        // The project's `[env]` applies to its checker too; the card
+        // shows it in front of the command, as it would be typed.
+        let env = command_env(&root, Vec::new());
+        let shown = shown_command(&command, &env);
+        let note = match self.approve_command("Check the project", &shown).await {
             Ok(n) => n,
             Err(e) => return ToolOutcome::Err(e),
         };
-        let result = match run_shell(
+        let result = match run_shell_with(
             &root,
             &command,
             Duration::from_secs(MAX_COMMAND_TIMEOUT),
+            &env,
+            None,
             self.tasks.as_ref(),
         )
         .await
         {
-            Ok(r) => r,
+            // Cut in the middle if long, as `run_shell` does.
+            Ok(mut r) => {
+                r.output = truncate_middle(&r.output);
+                r
+            }
             Err(e) => return ToolOutcome::Err(e),
         };
         self.log_output(format!(
@@ -1358,12 +1368,12 @@ impl WorkspaceTools {
             },
             None => None,
         };
+        // The project's `[env]`, shown in front of the command on the card.
+        let env = command_env(&root, Vec::new());
+        let typed = shown_command(&command, &env);
         let shown = match &log_file {
-            Some(p) => format!(
-                "{command}\n\nFull output logged to {}",
-                display_rel(&root, p)
-            ),
-            None => command.clone(),
+            Some(p) => format!("{typed}\n\nFull output logged to {}", display_rel(&root, p)),
+            None => typed,
         };
 
         let note = match self.approve_command("Run tests", &shown).await {
@@ -1378,7 +1388,7 @@ impl WorkspaceTools {
             &root,
             &command,
             Duration::from_secs(secs),
-            &[],
+            &env,
             log_file.as_deref(),
             self.tasks.as_ref(),
         )
@@ -1701,6 +1711,176 @@ impl WorkspaceTools {
             }
             Ok(r) => ToolOutcome::Err(format!("commit failed: {}", r.output.trim())),
             Err(e) => ToolOutcome::Err(e),
+        }
+    }
+
+    /// Run git for `git_fetch` and `git_push`: unwatched or in the Tasks
+    /// pane, and never able to prompt. There is no terminal to type a
+    /// password into, so a remote that needs one fails with git's own
+    /// message instead of hanging until the timeout.
+    async fn git_remote(&self, root: &Path, args: &str, watched: bool) -> Result<String, String> {
+        let no_prompt = [("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned())];
+        let tasks = if watched { self.tasks.as_ref() } else { None };
+        let r = run_shell_with(
+            root,
+            &format!("git {args}"),
+            Duration::from_secs(GIT_REMOTE_TIMEOUT),
+            &no_prompt,
+            None,
+            tasks,
+        )
+        .await?;
+        if r.exit_code == Some(0) {
+            Ok(r.output.trim().to_owned())
+        } else {
+            Err(format!(
+                "git {args} failed ({}): {}",
+                r.status(),
+                r.output.trim()
+            ))
+        }
+    }
+
+    /// The branch that is checked out, or an error on a detached HEAD
+    /// (where there is no branch to fetch for or push).
+    async fn current_branch(&self, root: &Path) -> Result<String, String> {
+        let branch = self
+            .git_remote(root, "rev-parse --abbrev-ref HEAD", false)
+            .await?;
+        if branch == "HEAD" {
+            return Err("no branch is checked out (detached HEAD)".into());
+        }
+        Ok(branch)
+    }
+
+    /// The branch's upstream (`origin/main`) and how many commits the
+    /// branch is ahead of and behind it, as of the last fetch. `None` when
+    /// the branch has no upstream.
+    async fn upstream_state(&self, root: &Path) -> Option<(String, u64, u64)> {
+        let upstream = self
+            .git_remote(
+                root,
+                "rev-parse --abbrev-ref --symbolic-full-name @{u}",
+                false,
+            )
+            .await
+            .ok()?;
+        // Prints "ahead<TAB>behind".
+        let counts = self
+            .git_remote(root, "rev-list --left-right --count HEAD...@{u}", false)
+            .await
+            .ok()?;
+        let mut numbers = counts.split_whitespace().map(|n| n.parse::<u64>().ok());
+        // `??`: one `?` for "no more words", one for "not a number".
+        let ahead = numbers.next()??;
+        let behind = numbers.next()??;
+        Some((upstream, ahead, behind))
+    }
+
+    /// `git fetch`, then where the branch stands against its upstream: the
+    /// answer to "is the remote ahead?" without a second call.
+    async fn git_fetch(&mut self) -> ToolOutcome {
+        let root = match self.root() {
+            Ok(r) => r.to_path_buf(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let note = match self
+            .approve_command(
+                "Fetch",
+                "git fetch\n\nAsks the remote what is new. Changes no files and no branch.",
+            )
+            .await
+        {
+            Ok(n) => n,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        if let Err(e) = self.git_remote(&root, "fetch", true).await {
+            return ToolOutcome::Err(e);
+        }
+        let branch = match self.current_branch(&root).await {
+            Ok(b) => b,
+            Err(e) => return ToolOutcome::Ok(format!("{note}Fetched; {e}.")),
+        };
+        let state = self.upstream_state(&root).await;
+        ToolOutcome::Ok(format!(
+            "{note}Fetched. {}",
+            standing(&branch, state.as_ref())
+        ))
+    }
+
+    /// Push the checked-out branch to its upstream, or to `origin` as a new
+    /// branch when it has none. Never forced. The card lists the commits
+    /// that will go.
+    async fn git_push(&mut self) -> ToolOutcome {
+        let root = match self.root() {
+            Ok(r) => r.to_path_buf(),
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        let branch = match self.current_branch(&root).await {
+            Ok(b) => b,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        // What to run and what to tell the user, by whether the branch
+        // already has an upstream.
+        let (args, to, commits) = match self.upstream_state(&root).await {
+            Some((upstream, 0, _)) => {
+                return ToolOutcome::Ok(format!(
+                    "Nothing to push. {}",
+                    standing(&branch, Some(&(upstream, 0, 0)))
+                ))
+            }
+            Some((upstream, _, _)) => {
+                let commits = self
+                    .git_remote(&root, "log --no-color --oneline @{u}..HEAD", false)
+                    .await
+                    .unwrap_or_default();
+                ("push".to_owned(), format!("`{upstream}`"), commits)
+            }
+            None => {
+                let remotes = self
+                    .git_remote(&root, "remote", false)
+                    .await
+                    .unwrap_or_default();
+                if !remotes.lines().any(|r| r.trim() == "origin") {
+                    return ToolOutcome::Err(format!(
+                        "`{branch}` has no upstream and there is no remote named `origin` \
+                         to push it to. The user sets a remote up (git remote add)."
+                    ));
+                }
+                // The commits no remote branch has yet, newest first.
+                let commits = self
+                    .git_remote(
+                        &root,
+                        "log --no-color --oneline -n 20 HEAD --not --remotes",
+                        false,
+                    )
+                    .await
+                    .unwrap_or_default();
+                (
+                    format!("push -u origin {}", shell_quote(&branch)),
+                    "`origin` as a new branch (and sets it as the upstream)".to_owned(),
+                    commits,
+                )
+            }
+        };
+        let count = commits.lines().count();
+        let detail = format!(
+            "git {args}\n\nPushes `{branch}` to {to}: {count} commit(s).\n{}",
+            truncate_middle(&commits)
+        );
+        let note = match self.approve_command("Push", &detail).await {
+            Ok(n) => n,
+            Err(e) => return ToolOutcome::Err(e),
+        };
+        match self.git_remote(&root, &args, true).await {
+            Ok(_) => ToolOutcome::Ok(format!(
+                "{note}Pushed {count} commit(s) from `{branch}` to {to}."
+            )),
+            // Most often the remote has commits this branch lacks.
+            Err(e) => ToolOutcome::Err(format!(
+                "{e}\nNothing was forced. If the remote is ahead, the user pulls first \
+                 (Git pane, or `git pull --ff-only`)."
+            )),
         }
     }
 
@@ -2367,6 +2547,23 @@ impl ToolExecutor for WorkspaceTools {
                 }),
             ),
             ToolSpec::new(
+                "git_fetch",
+                "Ask the remote what is new (git fetch), then say how the checked-out \
+                 branch stands against its upstream: how many commits ahead and behind. \
+                 Changes no files and no branch. The user must approve. Use it to learn \
+                 whether the remote has moved before committing more or pushing.",
+                json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+            ),
+            ToolSpec::new(
+                "git_push",
+                "Push the checked-out branch to its upstream; a branch with no upstream \
+                 goes to `origin` under the same name and gets it as its upstream. Never \
+                 forced: if the remote has commits this branch lacks, it fails and says \
+                 so. The user must approve; the card lists the commits that will go. \
+                 Push only when the user asks.",
+                json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+            ),
+            ToolSpec::new(
                 "rename_file",
                 "Rename or move a file inside the workspace. The user must approve. The \
                  editor follows the rename if the file is open.",
@@ -2515,6 +2712,8 @@ impl ToolExecutor for WorkspaceTools {
             "git_show" => self.git_show(input).await,
             "git_blame" => self.git_blame(input).await,
             "git_commit" => self.git_commit(input).await,
+            "git_fetch" => self.git_fetch().await,
+            "git_push" => self.git_push().await,
             "rename_file" => self.rename_file(input).await,
             "delete_file" => self.delete_file(input).await,
             other => ToolOutcome::Err(format!("unknown tool `{other}`")),
@@ -2669,6 +2868,35 @@ fn log_name_arg(input: &Value) -> Result<Option<String>, String> {
 
 /// `log_level` as the environment it sets: `RUST_LOG=<level>`, checked to
 /// be a filter (`debug`, `myapp=trace,hyper=warn`) and nothing else.
+/// How long `git_fetch` and `git_push` may take, in seconds: a slow
+/// network, not a hung prompt (prompts are off).
+const GIT_REMOTE_TIMEOUT: u64 = 120;
+
+/// One sentence on where `branch` stands against its upstream
+/// (`upstream_state`'s answer), for the agent.
+fn standing(branch: &str, state: Option<&(String, u64, u64)>) -> String {
+    match state {
+        None => format!("`{branch}` has no upstream branch."),
+        Some((up, 0, 0)) => format!("`{branch}` is level with `{up}`."),
+        Some((up, ahead, 0)) => format!("`{branch}` is {ahead} commit(s) ahead of `{up}`."),
+        Some((up, 0, behind)) => {
+            format!("`{branch}` is {behind} commit(s) behind `{up}`: the remote has new commits.")
+        }
+        Some((up, ahead, behind)) => format!(
+            "`{branch}` and `{up}` have diverged: {ahead} commit(s) ahead, {behind} behind."
+        ),
+    }
+}
+
+/// The environment a command is given on top of Kognit's own: the
+/// project's `[env]` from kognit.toml, then the call's own variables (a
+/// log level), which win when both set the same name.
+fn command_env(root: &Path, own: Vec<(String, String)>) -> Vec<(String, String)> {
+    let mut env = crate::workspace::project_env(root);
+    env.extend(own);
+    env
+}
+
 fn log_level_env(input: &Value) -> Result<Vec<(String, String)>, String> {
     let level = input
         .get("log_level")
@@ -3352,6 +3580,114 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("Last lines"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn commands_get_the_projects_env() {
+        let ws = temp_ws();
+        std::fs::write(
+            ws.join("kognit.toml"),
+            "[env]\nKOGNIT_TEST_DATA = \"${workspace}/data\"\n",
+        )
+        .unwrap();
+        let mut t = WorkspaceTools::new(Some(ws.clone()), None, "", CaretInfo::default())
+            .with_interact(auto_yes());
+        let out = t
+            .execute(
+                "run_command",
+                &json!({"command": "echo got=$KOGNIT_TEST_DATA"}),
+            )
+            .await;
+        let want = format!("got={}/data", ws.display());
+        assert!(
+            matches!(out, ToolOutcome::Ok(ref s) if s.contains(&want)),
+            "{out:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn git_fetch_and_push_report_where_the_branch_stands() {
+        let ws = temp_ws();
+        // A bare repository beside the workspace stands in for the remote.
+        let remote = ws.with_extension("remote.git");
+        let _ = std::fs::remove_dir_all(&remote);
+        let sh = |dir: &Path, cmd: &str| {
+            let out = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(cmd)
+                .current_dir(dir)
+                .output()
+                .expect("sh runs");
+            assert!(out.status.success(), "{cmd}: {out:?}");
+        };
+        sh(&ws, &format!("git init -q --bare {}", remote.display()));
+        sh(
+            &ws,
+            "git init -q -b main && git config user.email t@t && git config user.name T \
+             && git add README.md && git commit -qm one",
+        );
+        let mut t = WorkspaceTools::new(Some(ws.clone()), None, "", CaretInfo::default())
+            .with_interact(auto_yes());
+        // No remote at all: nowhere to push.
+        let out = t.execute("git_push", &json!({})).await;
+        assert!(
+            matches!(out, ToolOutcome::Err(ref e) if e.contains("no remote named `origin`")),
+            "{out:?}"
+        );
+        // With a remote, the first push makes the branch there and sets
+        // the upstream.
+        sh(&ws, &format!("git remote add origin {}", remote.display()));
+        let out = t.execute("git_push", &json!({})).await;
+        assert!(
+            matches!(out, ToolOutcome::Ok(ref s) if s.contains("Pushed 1 commit(s)")),
+            "{out:?}"
+        );
+        let out = t.execute("git_push", &json!({})).await;
+        assert!(
+            matches!(out, ToolOutcome::Ok(ref s) if s.contains("Nothing to push")
+                && s.contains("level with `origin/main`")),
+            "{out:?}"
+        );
+        // A new commit here: one ahead after a fetch, then pushed.
+        std::fs::write(ws.join("b.txt"), "b\n").unwrap();
+        sh(&ws, "git add b.txt && git commit -qm two");
+        let out = t.execute("git_fetch", &json!({})).await;
+        assert!(
+            matches!(out, ToolOutcome::Ok(ref s) if s.contains("1 commit(s) ahead of `origin/main`")),
+            "{out:?}"
+        );
+        let out = t.execute("git_push", &json!({})).await;
+        assert!(matches!(out, ToolOutcome::Ok(_)), "{out:?}");
+        // The remote moves on (someone else pushed): fetch says behind,
+        // and a push of a diverged branch fails without forcing.
+        let other = ws.with_extension("other");
+        let _ = std::fs::remove_dir_all(&other);
+        sh(
+            &ws,
+            &format!(
+                "git clone -q -b main {} {} && cd {} && git config user.email o@o \
+                 && git config user.name O && echo c > c.txt && git add c.txt \
+                 && git commit -qm three && git push -q",
+                remote.display(),
+                other.display(),
+                other.display()
+            ),
+        );
+        let out = t.execute("git_fetch", &json!({})).await;
+        assert!(
+            matches!(out, ToolOutcome::Ok(ref s) if s.contains("1 commit(s) behind")),
+            "{out:?}"
+        );
+        std::fs::write(ws.join("d.txt"), "d\n").unwrap();
+        sh(&ws, "git add d.txt && git commit -qm four");
+        let out = t.execute("git_push", &json!({})).await;
+        assert!(
+            matches!(out, ToolOutcome::Err(ref e) if e.contains("Nothing was forced")),
+            "{out:?}"
+        );
+        for dir in [&remote, &other] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[tokio::test]

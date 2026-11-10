@@ -132,6 +132,23 @@ own search box appears above the page. For sites that need a real
 browser (Google's results, anything you log in to), click **Open in
 browser**.
 
+### Give a project's commands their own settings
+
+A project can ask for the same environment variables on every command
+Kognit runs in it (tests, builds, the checker). Put them in a file named
+`kognit.toml` in the project folder:
+
+```toml
+[env]
+XDG_DATA_HOME = "${workspace}/.kognit/test-data/${run}"
+```
+
+`${workspace}` stands for the project folder and `${run}` for a name
+that is new each time, so every run gets a folder of its own. The
+approval card shows the variables in front of the command. This covers
+commands run through Kognit's tools and the **Run check** button, not
+ones the agent types into its own shell.
+
 ### Find a command
 
 **Ctrl+Shift+P** opens the command palette, which lists everything the
@@ -146,3 +163,5 @@ menus do. **Ctrl+P** opens a file by name.
   - `memory.md`: notes the assistant keeps about the project,
   - `logs/`: output of commands run with a log name.
 - `TASKLIST.md` in the project folder: the shared to-do list.
+- `kognit.toml` in the project folder (optional): the project's checker
+  command and environment variables.

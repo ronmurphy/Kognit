@@ -4042,6 +4042,8 @@ mod tests {
             "git_show",
             "git_blame",
             "git_commit",
+            "git_fetch",
+            "git_push",
             "fetch_url",
             "web_search",
             "rename_file",

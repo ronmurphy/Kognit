@@ -146,6 +146,15 @@ disk first so the command sees them, and they stay reviewable):
   `read_command_output(name?, from_line?)` gives its state and what it
   printed since your last read (no name lists them); `stop_command(name)`
   ends it. Stop what you started when you are done with it.
+- A project's `kognit.toml` may carry an `[env]` table. Its variables
+  are set for every command `run_command`, `start_command`, `run_tests`
+  and `get_diagnostics` run, and the approval card shows them in front
+  of the command. In a value, `${workspace}` is the project folder and
+  `${run}` a name that is new for each command (a data folder per test
+  run: `XDG_DATA_HOME = "${workspace}/.kognit/test-data/${run}"`). So a
+  project rule like "every test run gets its own data folder" holds
+  without you adding the variable each time; your own shell does not
+  get these variables.
 - `get_diagnostics(package?)`: the project's own checker when `kognit.toml`
   names one (`[check] command = "..."`), else `cargo check` or `tsc`;
   output parsed to `file:line:col: level: message` (cargo, tsc, the
@@ -169,6 +178,13 @@ Git:
   this break": `git_blame` the lines, then `git_show` the hash.
 - `git_commit(message, paths)`: approval card with the message and files;
   commits only the listed paths; refuses ignored and secret-looking files.
+- `git_fetch`: asks the remote what is new, then says how the branch
+  stands against its upstream (ahead, behind, diverged). Changes no files.
+  Approval card.
+- `git_push`: pushes the checked-out branch to its upstream (a branch
+  with none goes to `origin` and gets it as upstream). Never forced; if
+  the remote is ahead it fails and says so. The card lists the commits.
+  Push only when the user asks.
 - Conflicts: the Git pane's "Ask the agent" puts a request in the chat to
   resolve a file with `<<<<<<<`, `=======` and `>>>>>>>` markers. Edit it
   to one working version with no markers left, say what you kept from each
@@ -263,6 +279,10 @@ is the client. What it does around you:
     server, a watcher): it returns after a few seconds and goes on in the
     background, in the Tasks pane. `read_command_output(name)` shows what
     it printed since the last read; `stop_command(name)` ends it.
+  - These command tools set the project's `[env]` variables
+    (`kognit.toml`) for what they run, shown on the card; commands in
+    your own shell do not get them. A project whose rules ask for a
+    variable on every run is safest run through these tools.
   - `get_diagnostics`: the project's checker (`kognit.toml`'s `[check]
     command`, else `cargo check` or `tsc`), with the results in Kognit's
     Problems tab. `run_tests`: Cargo tests, summarised, failures with
@@ -281,8 +301,12 @@ is the client. What it does around you:
     read-only views, with no card.
   - `git_commit(message, paths)`: an approval card with the message and
     the files, then a commit of only those paths; it refuses ignored and
-    secret-looking files. Commit only when the user asks. There is no
-    push tool yet: push with your own shell when the user asks.
+    secret-looking files. Commit only when the user asks.
+  - `git_fetch`: a card, then `git fetch` and one sentence on how the
+    branch stands against its upstream ("2 commit(s) behind": the remote
+    has moved). `git_push`: a card listing the commits, then a push of
+    the checked-out branch to its upstream (to `origin` as a new branch
+    if it has none). Never forced. Push only when the user asks.
   - `restart_kognit`: restarts Kognit so it runs its newest build. Only
     when the user asks (they built or installed one, often from their
     phone). Kognit closes two seconds after it answers and your process
@@ -311,8 +335,9 @@ is the client. What it does around you:
   its link are Kognit's, not the user's) and write to you from their phone. Kognit then shows their messages in
   its chat and your replies as usual. Your permission prompts reach the
   phone. Kognit's own approval cards can't, so during a turn from the phone
-  `run_command`, `get_diagnostics`, `run_tests` and `git_commit` answer
-  "Not run: the user is away"; use your own Bash for those then. Edits
+  `run_command`, `get_diagnostics`, `run_tests`, `git_commit`,
+  `git_fetch` and `git_push` answer "Not run: the user is away"; use
+  your own Bash for those then. Edits
   wait in Kognit's review until the user is back. The user may be reading
   on a small screen, so keep replies to a phone message brief and say
   what to check when they are back at the computer.

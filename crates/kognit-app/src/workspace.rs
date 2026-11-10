@@ -45,11 +45,21 @@ pub fn load_memory(root: &Path) -> Option<String> {
 /// ```toml
 /// [check]
 /// command = "godot --headless --check-only"   # feeds the Problems pane
+///
+/// [env]                                       # for commands Kognit runs
+/// XDG_DATA_HOME = "${workspace}/.kognit/test-data/${run}"
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 pub struct ProjectConfig {
     #[serde(default)]
     pub check: CheckConfig,
+    /// Environment variables for the commands Kognit's tools run in this
+    /// project (`run_command`, `start_command`, `run_tests`,
+    /// `get_diagnostics`, the Problems pane's Run check): see
+    /// [`project_env`]. A `BTreeMap` keeps them in name order, so the
+    /// approval card always lists them the same way.
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
@@ -75,11 +85,74 @@ pub fn load_project_config(root: &Path) -> ProjectConfig {
                 if layer.check.command.is_some() {
                     cfg.check.command = layer.check.command;
                 }
+                // Key by key: the personal file changes or adds single
+                // variables without repeating the team's.
+                cfg.env.extend(layer.env);
             }
             Err(e) => tracing::warn!("{}: {e}", path.display()),
         }
     }
     cfg
+}
+
+/// Counts the commands given a project environment, for `${run}`.
+static RUN_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The project's `[env]` for one command, ready to set. A project whose
+/// rules ask for a variable on every run (a separate data folder for each
+/// test run, say) puts it in `kognit.toml` once, instead of relying on
+/// whoever runs the command to remember it.
+///
+/// Two placeholders are filled in a value:
+/// - `${workspace}`: the project folder, as a full path.
+/// - `${run}`: a short name that is new for every command, so each run
+///   can have a folder of its own.
+///
+/// Left out, with a line in the log: names that are not plain variable
+/// names, and names that look like secrets (the command environment is
+/// scrubbed of those on purpose, and a committed file is no place for
+/// their values).
+pub fn project_env(root: &Path) -> Vec<(String, String)> {
+    let env = load_project_config(root).env;
+    if env.is_empty() {
+        return Vec::new();
+    }
+    // The time keeps runs of different Kognit sessions apart, the counter
+    // those within one.
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let n = RUN_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let run = format!("{secs}-{n}");
+    expand_env(env, &root.display().to_string(), &run)
+}
+
+/// `project_env` without the clock: check the names, fill the placeholders.
+fn expand_env(
+    env: std::collections::BTreeMap<String, String>,
+    workspace: &str,
+    run: &str,
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (name, value) in env {
+        let plain = !name.is_empty()
+            && !name.starts_with(|c: char| c.is_ascii_digit())
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !plain {
+            tracing::warn!("kognit.toml [env]: `{name}` is not a variable name; skipped");
+            continue;
+        }
+        if crate::shell::is_secret_name(&name) {
+            tracing::warn!("kognit.toml [env]: `{name}` looks like a secret; skipped");
+            continue;
+        }
+        let value = value
+            .replace("${workspace}", workspace)
+            .replace("${run}", run);
+        out.push((name, value));
+    }
+    out
 }
 
 /// Write `text` to `path`, creating parent folders as needed.
@@ -650,6 +723,37 @@ mod tests {
             load_project_config(&dir).check.command.as_deref(),
             Some("make lint")
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_projects_env_is_merged_checked_and_filled_in() {
+        let dir = std::env::temp_dir().join(format!("kognit-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".kognit")).unwrap();
+        // No file, or no [env]: nothing to set.
+        assert!(project_env(&dir).is_empty());
+        std::fs::write(
+            dir.join("kognit.toml"),
+            "[env]\nXDG_DATA_HOME = \"${workspace}/data/${run}\"\nMODE = \"team\"\n\
+             API_TOKEN = \"x\"\n\"BAD NAME\" = \"y\"\n",
+        )
+        .unwrap();
+        // The personal file overrides one variable and keeps the rest.
+        std::fs::write(dir.join(".kognit/kognit.toml"), "[env]\nMODE = \"mine\"\n").unwrap();
+        let cfg = load_project_config(&dir);
+        let env = expand_env(cfg.env, "/proj", "7-0");
+        assert_eq!(
+            env,
+            [
+                ("MODE".to_owned(), "mine".to_owned()),
+                ("XDG_DATA_HOME".to_owned(), "/proj/data/7-0".to_owned()),
+            ],
+            "secret-looking and malformed names are left out"
+        );
+        // Each command gets a run name of its own.
+        let value = |env: Vec<(String, String)>| env[1].1.clone();
+        assert_ne!(value(project_env(&dir)), value(project_env(&dir)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

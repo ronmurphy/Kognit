@@ -9,7 +9,33 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### `/exit` and `/quit` end the chat - commit: pending
+### `git_fetch`, `git_push` and a project `[env]` for commands - commit: pending
+- The rest of the OFR agent's list (`ROADMAP.md`), which is now done.
+- `git_fetch`: a card, `git fetch`, then one sentence on where the
+  branch stands against its upstream (level, ahead, behind, diverged),
+  so "is the remote ahead?" needs no second call.
+- `git_push`: pushes the checked-out branch to its upstream; a branch
+  with none goes to `origin` and gets it as upstream. Never forced. The
+  card lists the commits that will go; "nothing to push" is answered
+  without a card. Git cannot prompt (no terminal), so a remote that
+  wants a password fails with git's message instead of hanging.
+- Both are served to ACP agents and to the built-in assistant, and are
+  refused at once, like the other card tools, when the user is away.
+- `kognit.toml` gains `[env]`: variables set for every command that
+  `run_command`, `start_command`, `run_tests`, `get_diagnostics` and
+  the Run check button run. `${workspace}` is the project folder and
+  `${run}` a new name per command, since OFR's rule is a separate
+  `XDG_DATA_HOME` for *each* run. Shown on the card and the Tasks row.
+  Secret-looking names are not set; git commands do not get it.
+- Tested: unit tests against a local bare repository (first push, level,
+  ahead, behind after someone else's push, a diverged push refused),
+  for `[env]` merging and placeholders, and a `run_command` that sees
+  the variable. Not yet used by a real agent.
+- Files: `doc_tools.rs`, `workspace.rs`, `mcp.rs`, `chat.rs`, `app.rs`,
+  `README.md`, `ARCHITECTURE.md`, `ROADMAP.md`, `docs/AGENT-GUIDE.md`,
+  `docs/HOWTO.md`.
+
+### `/exit` and `/quit` end the chat - commit: df773f4
 - Brad: the OFR agent told him to `/exit`, as one does in a terminal,
   and Kognit passed it to the agent, which refused it. Terminal users
   expect it to work.

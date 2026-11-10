@@ -378,7 +378,8 @@ the same rules:
   - Done the next day: the note names each rejected change, says
     "re-read the file" to an ACP agent, the read-only git tools are
     served, and a test holds descriptions to tools the agent can call.
-    Still open below: `[env]` in `kognit.toml`, `git_push`, `git_fetch`.
+    Then `[env]` in `kognit.toml` (with `${workspace}` and `${run}`),
+    `git_fetch` and `git_push`: everything on this list is done.
   - **The review note should say WHICH change was rejected** (Brad:
     "good idea"). The agent is told "the user accepted 1 and rejected
     1" and has to run `git diff` to learn which. Name each rejected

@@ -331,6 +331,21 @@ command = "godot --headless --check-only"
 
 That command then backs the pane's **Run check** button and the
 assistant's `get_diagnostics`; cargo and tsc are detected without it.
+
+The same file can set environment variables for every command Kognit's
+tools run in the project (`run_command`, `start_command`, `run_tests`,
+the checker), so a rule like "tests never touch my real save files" does
+not depend on anyone remembering it:
+
+```toml
+[env]
+XDG_DATA_HOME = "${workspace}/.kognit/test-data/${run}"
+```
+
+`${workspace}` is the project folder; `${run}` is a new name for each
+command, so every run can have a folder of its own. The approval card
+shows the variables in front of the command. Names that look like
+secrets are not set from here.
 Output is parsed for cargo, tsc, the common `file:line: level:` shape and
 Godot's script errors.
 
@@ -416,7 +431,9 @@ see the disk); `insert_at_cursor` puts text at your cursor as a proposal
 you review when the turn ends; `git_status`, `git_diff`, `git_log`,
 `git_show` and `git_blame` read the repository without asking;
 `git_commit` commits only the files it names, after a card, and refuses
-secrets; `get_selection`, `screenshot`
+secrets; `git_fetch` says how far the branch is ahead of or behind its
+remote, and `git_push` pushes it (never forced) after a card listing the
+commits; `get_selection`, `screenshot`
 and the memory tools (`remember`, `forget`, `recall`) work as they do for
 the built-in assistant. Commands still ask you first on the usual card. Nothing
 to set up: an agent that can connect to MCP servers over HTTP gets them.
@@ -445,8 +462,8 @@ computer, with Kognit open:
   review for when you are back.
 - Claude Code's own permission prompts appear on your phone. Answer them
   there, and the card in Kognit closes by itself.
-- Kognit's own tools that ask on a card (`run_command`, `git_commit` and
-  the checks) can't be answered from the phone. During a phone turn they
+- Kognit's own tools that ask on a card (`run_command`, `git_commit`,
+  `git_fetch`, `git_push` and the checks) can't be answered from the phone. During a phone turn they
   tell Claude to use its own Bash instead.
 - `/remote-control off` disconnects. The computer has to stay awake:
   **Settings ▸ Remote ▸ Keep the computer awake while Kognit runs** stops

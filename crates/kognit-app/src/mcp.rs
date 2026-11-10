@@ -70,6 +70,8 @@ pub const TOOLS: &[&str] = &[
     "git_show",
     "git_blame",
     "git_commit",
+    "git_fetch",
+    "git_push",
     "screenshot",
     "remember",
     "forget",
@@ -108,7 +110,10 @@ changed in Kognit's editor and not saved yet. insert_at_cursor puts text at the 
 user's cursor in the editor (any document, saved or not); the user reviews it \
 when your turn ends. git_status, git_diff, git_log, git_show and git_blame \
 read the repository and ask nothing. git_commit commits only the files named, \
-and refuses ignored and secret-looking files. restart_kognit restarts Kognit to run a new \
+and refuses ignored and secret-looking files. git_fetch asks the remote what is \
+new and says how far the branch is ahead or behind; git_push pushes the branch, \
+never forced, after a card listing the commits. A project's kognit.toml may set \
+environment variables ([env]) for every command these tools run. restart_kognit restarts Kognit to run a new \
 build; call it only when the user asks. Where these descriptions mention \
 edit_document, write_document, open_file or pending edits, that is about \
 Kognit's built-in assistant: your edits are already on disk.";
@@ -349,24 +354,26 @@ struct Shared {
 
 /// The tools that show an approval card before they act. With the user away
 /// they are refused at once (see `AWAY`), rather than left waiting.
-const NEED_APPROVAL: [&str; 5] = [
+const NEED_APPROVAL: [&str; 7] = [
     "run_command",
     "start_command",
     "get_diagnostics",
     "run_tests",
     "git_commit",
+    "git_fetch",
+    "git_push",
 ];
 
 /// What those tools answer while the user is away.
 const AWAY: &str = "Not run: the user is away from the computer, working from their \
 phone through Claude Code's Remote Control, and Kognit's approval card for this tool \
 can only be answered at the computer. Use your own tools instead (your Bash tool for \
-commands, checks, tests and git commits): their permission prompts reach the \
-user's phone.";
+commands, checks, tests, git commits, fetches and pushes): their permission \
+prompts reach the user's phone.";
 
 /// The advice that ends a refusal when Kognit's window cannot show a card.
 const USE_OWN: &str = "Use your own tools instead (your Bash tool for commands, \
-checks, tests and git commits): their permission prompts reach the user's phone \
+checks, tests, git commits, fetches and pushes): their permission prompts reach the user's phone \
 when Remote Control is on. Do not call this tool again until the user is back.";
 
 /// The running server. It lives as long as Kognit: the thread it runs on
@@ -1130,6 +1137,8 @@ mod tests {
         for (tool, args) in [
             ("run_command", json!({ "command": "true" })),
             ("git_commit", json!({ "message": "m", "paths": ["a"] })),
+            ("git_push", json!({})),
+            ("git_fetch", json!({})),
         ] {
             let call = answer(
                 &shared,

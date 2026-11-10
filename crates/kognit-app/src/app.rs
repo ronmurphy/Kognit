@@ -2024,13 +2024,22 @@ impl KognitApp {
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
         self.check_done = Some(done_rx);
         self.rt.spawn(async move {
-            let result = crate::shell::run_shell(
+            // With the project's `[env]` (kognit.toml), like the tools.
+            let env = crate::workspace::project_env(&root);
+            let result = crate::shell::run_shell_with(
                 &root,
                 &command,
                 std::time::Duration::from_secs(600),
+                &env,
+                None,
                 Some(&tasks),
             )
-            .await;
+            .await
+            // Cut in the middle if long, as `run_shell` does.
+            .map(|mut r| {
+                r.output = crate::shell::truncate_middle(&r.output);
+                r
+            });
             match result {
                 Ok(r) => {
                     let _ = output.send(format!(

@@ -142,8 +142,23 @@ the trait in `doc_tools.rs` as `WorkspaceTools`, which exposes these tools:
 | `git_show` / `git_blame` | shell | read-only history; a `rev` starting with `-` or holding odd characters is refused (git would read it as an option) |
 | `web_search` / `fetch_url` | network (`web.rs`) | API backend only (Claude Code has its own); a page as Markdown, public addresses only, each redirect checked; `fetch_url` asks first outside documentation and code hosts, because a URL can carry data out |
 | `git_commit` | shell | `git add` + `git commit --only` of the named paths; ignored and secret-named files refused; **approval required** |
+| `git_fetch` / `git_push` | shell, network | `git fetch`, then the branch's standing against its upstream; `git push` of the checked-out branch (`-u origin <branch>` when it has no upstream), never forced, the card listing the commits. Prompts are off (`GIT_TERMINAL_PROMPT=0`), so a remote that wants a password fails instead of hanging; **approval required** |
 | `rename_file` / `delete_file` | filesystem | **approval required**; reported back as `FsEvent`s |
 | `remember` / `forget` / `recall` | `.kognit/memory.md` | append a note; remove notes; read the notes |
+
+**The project's environment.** `kognit.toml` (`workspace::ProjectConfig`,
+the committed file and the personal `.kognit/kognit.toml` merged key by
+key) may hold an `[env]` table. `workspace::project_env` turns it into the
+variables for one command: `${workspace}` and `${run}` filled in (the
+latter new on every call, from the time and a counter), names that are
+not plain variable names or look like secrets left out. `doc_tools`'
+`command_env` puts it under the call's own variables for `run_command`,
+`start_command`, `run_tests` and `get_diagnostics`, and the Problems
+pane's Run check uses it too; the card and the Tasks row show it in front
+of the command. Git commands do not get it: a project that moves
+`XDG_CONFIG_HOME` would otherwise take git's identity away. The point is
+agent-first safety: a project rule ("each test run has its own data
+folder") becomes the default rather than something to remember.
 
 ### System prompt and caching
 
@@ -713,7 +728,7 @@ one inside Kognit and `acp.rs` puts it in that list. Claude Code then has
   `read_command_output`, `stop_command`, `get_diagnostics`,
   `run_tests`, `get_selection`, `insert_at_cursor`, `git_status`,
   `git_diff`, `git_log`, `git_show`, `git_blame`, `git_commit`,
-  `screenshot`, `remember`, `forget`, `recall`: the same `WorkspaceTools`
+  `git_fetch`, `git_push`, `screenshot`, `remember`, `forget`, `recall`: the same `WorkspaceTools`
   the API backend uses, so approvals are the same cards (on the agent's
   interact channel), commands land in the same Tasks pane and terminal,
   diagnostics in the same Problems tab. Plus one of the server's own,
@@ -838,8 +853,8 @@ bare, and cope with turns it did not start.
   chat closes any card whose `UserRequest::is_withdrawn()`, with a note.
 - **Kognit's own cards** can't be answered from the phone. While a phone
   turn runs (and auto-approve is off), the MCP server's `away` flag makes
-  `run_command`, `get_diagnostics`, `run_tests` and `git_commit` return at
-  once, telling the agent to use its own Bash, whose prompts do reach the
+  `run_command`, `get_diagnostics`, `run_tests`, `git_commit`,
+  `git_fetch` and `git_push` return at once, telling the agent to use its own Bash, whose prompts do reach the
   phone.
 - **Waking the window.** egui redraws on input, or when asked. A phone
   message arrives while Kognit is idle, so the agent's events now pass
