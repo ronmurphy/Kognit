@@ -342,6 +342,16 @@ pub fn list_logs(root: &Path) -> Vec<(String, u64, String)> {
 /// repository makes careful agents stop and look).
 pub fn ensure_kognit_dir(root: &Path) -> Result<bool, String> {
     std::fs::create_dir_all(root.join(KOGNIT_DIR)).map_err(|e| e.to_string())?;
+    // In a Godot project everything under the root is the game's: the
+    // editor scans it and an export can take it along. An empty file
+    // named `.gdignore` tells Godot a folder is none of its business.
+    // (Godot passes over folders whose names start with a dot anyway; this
+    // says so in its own terms, for chats, logs and screenshots that must
+    // never end up in a game.)
+    let gdignore = root.join(KOGNIT_DIR).join(".gdignore");
+    if root.join("project.godot").exists() && !gdignore.exists() {
+        std::fs::write(&gdignore, "").map_err(|e| e.to_string())?;
+    }
     if !root.join(".git").exists() {
         return Ok(false); // not a repository: nothing to ignore
     }
@@ -838,6 +848,11 @@ mod tests {
             std::fs::read_to_string(dir.join(".gitignore")).unwrap(),
             "/.kognit\n"
         );
+        // Only a Godot project gets Godot's "not mine" file in the folder.
+        assert!(!dir.join(KOGNIT_DIR).join(".gdignore").exists());
+        std::fs::write(dir.join("project.godot"), "").unwrap();
+        ensure_kognit_dir(&dir).unwrap();
+        assert!(dir.join(KOGNIT_DIR).join(".gdignore").exists());
         assert!(ignores_kognit("**/.kognit/"));
         assert!(!ignores_kognit(".kognit/chats/"));
         assert!(!ignores_kognit("# .kognit"));

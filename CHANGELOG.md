@@ -9,7 +9,22 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### `run_tests`: what OFR's agent said about its suite's output - commit: pending
+### `.kognit/` in a Godot project says it is not the game's - commit: pending
+- From OFR's agent: everything under a Godot project's root is
+  `res://`, scanned by the editor and open to an export. Kognit keeps
+  chats, logs and screenshots in `.kognit/` there. When a folder with a
+  `project.godot` is opened, Kognit now puts an empty `.gdignore` in
+  `.kognit/`, Godot's own way of saying "not mine".
+- Godot seems to pass over dot-folders already (OFR's `.kognit/` has
+  held screenshots for days and none has an `.import` file beside it),
+  so this is a second lock on the door, not a leak that was found.
+- Also from that exchange, for the record: OFR's block needs no `[env]`.
+  Its suite reads `XDG_DATA_HOME` to find the player's real files, so
+  setting it for the whole run would blind its own "files untouched"
+  check. My suggestion to its agent was wrong, and it caught it.
+- Files: `workspace.rs`, `docs/AGENT-GUIDE.md`.
+
+### `run_tests`: what OFR's agent said about its suite's output - commit: eccaac8
 - Asked over a cross-session message, OFR's agent read `run_suite.py`
   and answered how its final output is really shaped. Three things in
   Kognit's reader followed from it, none of them specific to OFR.

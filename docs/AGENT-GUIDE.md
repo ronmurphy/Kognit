@@ -35,6 +35,8 @@ command environment is scrubbed of them and the commit tool refuses them.
 adds the `.kognit/` line to the workspace `.gitignore` itself when it first
 opens a repository and says so in the chat; that uncommitted change is
 Kognit's, not a stray edit, and the user commits it when convenient.
+In a Godot project (a `project.godot` in the root) Kognit also puts an
+empty `.gdignore` in the folder, so Godot leaves it out of the game.
 Inside the folder:
 
 - `.kognit/memory.md`: notes kept between conversations (conventions,
