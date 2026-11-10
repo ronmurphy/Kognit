@@ -75,6 +75,23 @@ fn window_icon() -> egui::IconData {
     }
 }
 
+/// What `kognit --help` prints.
+const USAGE: &str = "\
+Kognit, an editor with Claude built in.
+
+  kognit [FOLDER or FILE]     open the window (on that folder or file)
+
+Without a window:
+  kognit --code-map FOLDER [unused | name NAME | file PATH]
+                              who uses what in a project's code
+  kognit --run-tests FOLDER [FILTER]
+                              run the project's tests and print a summary
+  kognit --check-theme FILE   check a theme file's contrast
+  kognit --version
+  kognit --help
+
+To open a folder whose name starts with a dash, write it as ./-name.";
+
 fn main() -> eframe::Result {
     // `RUST_LOG=kognit=debug,kognit_ai=trace cargo run` to see logs. (The
     // binary is named `kognit`, so that is the log target, not `kognit_app`.)
@@ -133,6 +150,28 @@ fn main() -> eframe::Result {
             std::path::Path::new(folder),
             args.get(2).map(String::as_str),
         ));
+    }
+
+    // Anything else that starts with a dash is not a folder to open.
+    // Say what Kognit takes and stop here, before any window, port or
+    // agent is started: someone asking for `--help` must not get a second
+    // Kognit instead.
+    if let Some(first) = args.first() {
+        match first.as_str() {
+            "--help" | "-h" => {
+                println!("{USAGE}");
+                return Ok(());
+            }
+            "--version" | "-V" => {
+                println!("kognit {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            option if option.starts_with('-') => {
+                eprintln!("kognit: unknown option `{option}`\n\n{USAGE}");
+                std::process::exit(2);
+            }
+            _ => {}
+        }
     }
 
     let start_path: Option<PathBuf> = args.first().map(PathBuf::from);

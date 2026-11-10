@@ -9,7 +9,16 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### `.kognit/` in a Godot project says it is not the game's - commit: pending
+### `kognit --help` prints help, and an unknown option starts nothing - commit: pending
+- Found by OFR's agent: `kognit --help` started the app (it took
+  `--help` for a folder to open), which is a second Kognit beside the
+  one in use. Now `--help` and `-h` print what Kognit takes,
+  `--version` its version, and any other option Kognit does not know
+  prints the same help and exits with code 2, before a window, a port
+  or an agent is started.
+- Files: `main.rs`.
+
+### `.kognit/` in a Godot project says it is not the game's - commit: 64f143d
 - From OFR's agent: everything under a Godot project's root is
   `res://`, scanned by the editor and open to an export. Kognit keeps
   chats, logs and screenshots in `.kognit/` there. When a folder with a
