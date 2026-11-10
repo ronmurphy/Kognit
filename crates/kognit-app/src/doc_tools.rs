@@ -1036,6 +1036,8 @@ impl WorkspaceTools {
                 .to_owned()
         } else {
             let mut out = format!("Project tools (Tools menu), {}:\n", tools.len());
+            // The tool behind the user's Run button (F5), if one is set.
+            let run = crate::project_tools::run_tool(&root, &tools);
             for t in &tools {
                 // Where a tool is written decides who can remove it.
                 let from = if t.removable {
@@ -1043,7 +1045,12 @@ impl WorkspaceTools {
                 } else {
                     " (from kognit.toml)"
                 };
-                out.push_str(&format!("- {}: `{}`{from}\n", t.name, t.command));
+                let is_run = if run.as_ref() == Some(t) {
+                    " [the Run button, F5]"
+                } else {
+                    ""
+                };
+                out.push_str(&format!("- {}: `{}`{from}{is_run}\n", t.name, t.command));
             }
             out.push_str("Start one with run_project_tool(name).");
             out

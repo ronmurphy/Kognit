@@ -9,7 +9,24 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### Back and forward after a jump - commit: pending
+### A Run button for the project (F5) - commit: pending
+- Second of the Godot ideas: Godot's ▶ at the top right. One of the
+  project's tools can be pinned as its Run button (Tools ▸ Run button):
+  a ▶ beside the menus and **F5** start it; while it runs the button is
+  ■ and **Shift+F5** stops it. That also gives tools the Stop they
+  lacked outside the Tasks pane. Palette: Run the project, Stop the
+  project's run.
+- The choice is `run_tool = "<name>"` in `kognit.toml` (the team's) or
+  in `.kognit/tools.toml` (yours, set from the menu; "None" overrides
+  the team's). `project_tools` marks it for the agent.
+- Tested: unit test for the choice across the files; live in the test
+  copy: ▶ shown, F5 started the tool (Tasks row "you", button turned
+  to ■), Shift+F5 stopped it.
+- Files: `project_tools.rs`, `workspace.rs`, `app.rs`, `palette.rs`,
+  `doc_tools.rs`, `README.md`, `ARCHITECTURE.md`, `docs/HOWTO.md`,
+  `docs/AGENT-GUIDE.md`, `TASKLIST.md`.
+
+### Back and forward after a jump - commit: 751ab57
 - First of the ideas from Brad's Godot screenshot (the list is in
   `TASKLIST.md`). Kognit sends the user around more than most editors
   (chat links, Problems, Changes), with no way back.

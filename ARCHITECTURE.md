@@ -174,7 +174,12 @@ log, so `read_command_output` and `stop_command` work on it whoever
 started it. The rule for cards follows from one fact, that a menu click
 runs with no question: the agent adding a tool always shows the command
 on a card; the agent running one asks like any command; the user's click
-asks nothing. Add a tool… searches the computer's desktop entries and
+asks nothing. One tool can be the Run button (`run_tool`, a plain key in
+the same files; "none" is written as an empty name so a personal choice
+can switch off the team's): ▶ beside the menus and F5 start it through
+the same `start_project_tool`, and since a tool's task carries its slug
+as its name, "is it running" and Stop (■, Shift+F5) are a lookup in the
+Tasks registry, with no state of their own. Add a tool… searches the computer's desktop entries and
 `PATH` (`installed_programs`), read once when the window opens.
 
 ### System prompt and caching

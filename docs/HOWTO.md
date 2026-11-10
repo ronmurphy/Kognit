@@ -145,6 +145,10 @@ then start them with a click.
   button. Tools are also in the command palette as "Tool: …".
 - **Tools ▸ Remove a tool** takes one out. **Edit the tools file**
   opens the list as text.
+- **Tools ▸ Run button (F5)**: pick the tool you start most (the game,
+  the app). A ▶ then sits beside the menus: click it or press **F5** to
+  start that tool. While it runs the button is ■: click it or press
+  **Shift+F5** to stop.
 
 The agent can use the same tools: ask it to "start the game" and it runs
 the project's tool, after asking you on a card (unless you turned

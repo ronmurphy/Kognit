@@ -72,7 +72,10 @@ use it from the phone). In the app it is **Help ▸ How to…**.
   your computer to fill in the command. The agent sees the same list and
   can start a tool by name (after an approval card, unless approvals are
   off) or propose a new one (always a card), so "start the game" means
-  the same command whoever says it. Whatever the project is written in,
+  the same command whoever says it. One tool can be the project's **Run
+  button**: pick it in Tools ▸ Run button, and a ▶ appears beside the
+  menus; **F5** starts it, and while it runs the button is a stop (■,
+  **Shift+F5**). Whatever the project is written in,
   this is how Kognit fits it: nothing here is specific to one toolkit.
 - `/exit` or `/quit` in the chat ends it, as in a terminal: the chat is
   saved, its agent stopped, the folder left open. No new agent starts
@@ -377,6 +380,8 @@ And it can list the project's tools for the Tools menu:
 
 Kognit's own [`kognit.toml`](kognit.toml) is a working example: its
 Tools menu installs a new build and starts and stops the test copy.
+A line `run_tool = "Run game"` above the tables makes that tool the
+Run button (F5) for everyone; Tools ▸ Run button sets your own choice.
 Tools written here are the team's (the file is committed). The ones you
 add from the menu, or the agent adds, go to `.kognit/tools.toml`, which
 has the same table; move a line into `kognit.toml` to share it.

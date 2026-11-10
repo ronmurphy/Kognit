@@ -60,6 +60,8 @@ pub struct KognitApp {
     /// the files are read again after a moment, so an edit shows up.
     project_tools: Vec<crate::project_tools::ProjectTool>,
     project_tools_read: Option<(PathBuf, std::time::Instant)>,
+    /// The tool behind the Run button (F5), read with the list.
+    project_run: Option<crate::project_tools::ProjectTool>,
     /// Tools ▸ Add a tool… is open.
     tool_dialog: Option<ToolDialog>,
     /// The page the Settings window shows (not saved between runs).
@@ -216,6 +218,7 @@ impl KognitApp {
             nav_here: None,
             project_tools: Vec::new(),
             project_tools_read: None,
+            project_run: None,
             tool_dialog: None,
             settings_page: settings_ui::Page::default(),
             pending_close: None,
@@ -1733,6 +1736,23 @@ impl KognitApp {
                     self.tool_dialog = Some(ToolDialog::default());
                     ui.close();
                 }
+                // Which tool the Run button (F5) starts.
+                let pinned = self.project_run.as_ref().map(|t| t.name.clone());
+                ui.add_enabled_ui(!tools.is_empty(), |ui| {
+                    ui.menu_button("Run button (F5)", |ui| {
+                        for tool in &tools {
+                            let is_it = pinned.as_deref() == Some(tool.name.as_str());
+                            if ui.radio(is_it, &tool.name).clicked() {
+                                self.set_run_tool(Some(&tool.name));
+                                ui.close();
+                            }
+                        }
+                        if ui.radio(pinned.is_none(), "None").clicked() {
+                            self.set_run_tool(None);
+                            ui.close();
+                        }
+                    });
+                });
                 // Only the tools Kognit wrote can be taken out from here.
                 let removable: Vec<String> = tools
                     .iter()
@@ -1772,6 +1792,27 @@ impl KognitApp {
                     ui.close();
                 }
             });
+            // The Run button: the project's pinned tool, one click (F5).
+            // While it runs the button is Stop (Shift+F5).
+            self.current_project_tools(); // brings `project_run` up to date
+            if let Some(tool) = self.project_run.clone() {
+                ui.add_space(8.0);
+                if self.project_run_running() {
+                    if ui
+                        .button("■")
+                        .on_hover_text(format!("Stop {} (Shift+F5)", tool.name))
+                        .clicked()
+                    {
+                        self.stop_project_run();
+                    }
+                } else if ui
+                    .button("▶")
+                    .on_hover_text(format!("{}: {} (F5)", tool.name, tool.command))
+                    .clicked()
+                {
+                    self.start_project_tool(&tool);
+                }
+            }
         });
     }
 
@@ -1781,6 +1822,7 @@ impl KognitApp {
         let Some(root) = self.files.root().map(PathBuf::from) else {
             self.project_tools.clear();
             self.project_tools_read = None;
+            self.project_run = None;
             return Vec::new();
         };
         // Fresh if read for this folder less than a second ago.
@@ -1792,6 +1834,7 @@ impl KognitApp {
             });
         if !fresh {
             self.project_tools = crate::project_tools::load(&root);
+            self.project_run = crate::project_tools::run_tool(&root, &self.project_tools);
             self.project_tools_read = Some((root, std::time::Instant::now()));
         }
         self.project_tools.clone()
@@ -1883,6 +1926,59 @@ impl KognitApp {
                 self.show_tasks();
             }
             Err(e) => self.status = e,
+        }
+    }
+
+    /// Tools ▸ Run button: pick the tool F5 starts, or none.
+    fn set_run_tool(&mut self, name: Option<&str>) {
+        let Some(root) = self.files.root().map(PathBuf::from) else {
+            return;
+        };
+        self.status = match crate::project_tools::set_run_tool(&root, name) {
+            Ok(()) => match name {
+                Some(name) => format!("The Run button (F5) starts {name}"),
+                None => "The Run button is off".to_owned(),
+            },
+            Err(e) => e,
+        };
+        self.project_tools_read = None; // read the choice again
+    }
+
+    /// The Tasks row of the Run button's tool, while it is running.
+    fn project_run_task(&self) -> Option<crate::tasks::TaskId> {
+        let tool = self.project_run.as_ref()?;
+        let id = self.tasks.named(&tool.slug())?;
+        // `then_some` gives the id only when the row is still running.
+        matches!(
+            self.tasks.status_of(id),
+            Some((crate::tasks::State::Running, ..))
+        )
+        .then_some(id)
+    }
+
+    fn project_run_running(&self) -> bool {
+        self.project_run_task().is_some()
+    }
+
+    /// F5: start the Run button's tool, unless it is running already.
+    fn run_project(&mut self) {
+        self.current_project_tools();
+        match self.project_run.clone() {
+            Some(_) if self.project_run_running() => {
+                self.status = "Already running (Shift+F5 stops it)".into();
+            }
+            Some(tool) => self.start_project_tool(&tool),
+            None => {
+                self.status = "No tool is set for the Run button: Tools ▸ Run button (F5)".into();
+            }
+        }
+    }
+
+    /// Shift+F5, or the Stop button: end the Run button's tool.
+    fn stop_project_run(&mut self) {
+        if let Some(id) = self.project_run_task() {
+            self.tasks.stop(id);
+            self.status = "Stopped".into();
         }
     }
 
@@ -3412,6 +3508,16 @@ impl KognitApp {
                 self.palette.open_files();
             }
         }
+        // The Run button's keys: F5 starts the project's pinned tool,
+        // Shift+F5 stops it. (Shift first: a plain F5 also matches it.)
+        {
+            use egui::{Key, KeyboardShortcut as Ks, Modifiers as M};
+            if ctx.input_mut(|i| i.consume_shortcut(&Ks::new(M::SHIFT, Key::F5))) {
+                self.stop_project_run();
+            } else if ctx.input_mut(|i| i.consume_shortcut(&Ks::new(M::NONE, Key::F5))) {
+                self.run_project();
+            }
+        }
         // Back and Forward: Alt+Left / Alt+Right, the mouse's side buttons,
         // and the two arrows in the editor's header line.
         {
@@ -3569,6 +3675,8 @@ impl KognitApp {
             C::RefreshFolder => self.files.refresh(),
             C::Settings => self.show_settings = true,
             C::HowTo => self.show_howto(),
+            C::RunProject => self.run_project(),
+            C::StopProject => self.stop_project_run(),
             C::AddTool => {
                 if self.files.root().is_some() {
                     self.tool_dialog = Some(ToolDialog::default());

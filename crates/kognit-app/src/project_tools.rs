@@ -84,19 +84,21 @@ pub fn slug(name: &str) -> String {
     }
 }
 
-/// The `[tools]` table of one file; empty if the file is missing or
-/// malformed (a malformed one is reported in the log).
-fn read_tools(path: &Path) -> BTreeMap<String, String> {
+/// One file's settings; empty if the file is missing or malformed (a
+/// malformed one is reported in the log).
+fn read_file(path: &Path) -> ProjectConfig {
     let Ok(text) = std::fs::read_to_string(path) else {
-        return BTreeMap::new();
+        return ProjectConfig::default();
     };
-    match toml::from_str::<ProjectConfig>(&text) {
-        Ok(cfg) => cfg.tools,
-        Err(e) => {
-            tracing::warn!("{}: {e}", path.display());
-            BTreeMap::new()
-        }
-    }
+    toml::from_str::<ProjectConfig>(&text).unwrap_or_else(|e| {
+        tracing::warn!("{}: {e}", path.display());
+        ProjectConfig::default()
+    })
+}
+
+/// The `[tools]` table of one file.
+fn read_tools(path: &Path) -> BTreeMap<String, String> {
+    read_file(path).tools
 }
 
 /// The project's tools, by name (a `BTreeMap` keeps them in name order).
@@ -160,15 +162,50 @@ pub fn check(name: &str, command: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// What `TOOLS_FILE` holds: just the table.
+/// What `TOOLS_FILE` holds: the Run button's tool, if one was picked
+/// here, and the table. The plain key is first, as TOML needs.
 #[derive(serde::Serialize)]
 struct ToolsFile<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    run_tool: Option<&'a str>,
     tools: &'a BTreeMap<String, String>,
 }
 
-fn write_tools(root: &Path, tools: &BTreeMap<String, String>) -> Result<(), String> {
-    let body = toml::to_string_pretty(&ToolsFile { tools }).map_err(|e| e.to_string())?;
+/// Write the file Kognit owns, whole.
+fn write_own(
+    root: &Path,
+    run_tool: Option<&str>,
+    tools: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    let body = toml::to_string_pretty(&ToolsFile { run_tool, tools }).map_err(|e| e.to_string())?;
     crate::workspace::write_file(&root.join(TOOLS_FILE), &format!("{HEADER}\n{body}"))
+}
+
+/// Write the file's tools, keeping its Run button choice.
+fn write_tools(root: &Path, tools: &BTreeMap<String, String>) -> Result<(), String> {
+    let run_tool = read_file(&root.join(TOOLS_FILE)).run_tool;
+    write_own(root, run_tool.as_deref(), tools)
+}
+
+/// The tool behind the Run button (F5): the name the project's files
+/// give as `run_tool`, the later file winning, if a tool of that name
+/// exists. An empty name means none.
+pub fn run_tool(root: &Path, tools: &[ProjectTool]) -> Option<ProjectTool> {
+    let mut name = None;
+    for rel in [PROJECT_CONFIG, PERSONAL_CONFIG, TOOLS_FILE] {
+        if let Some(n) = read_file(&root.join(rel)).run_tool {
+            name = Some(n);
+        }
+    }
+    find(tools, &name?).cloned()
+}
+
+/// Pick the tool behind the Run button, or none. Saved in the file Kognit
+/// writes; "none" is saved as an empty name, so that it also overrides a
+/// choice made in `kognit.toml`.
+pub fn set_run_tool(root: &Path, name: Option<&str>) -> Result<(), String> {
+    let tools = read_tools(&root.join(TOOLS_FILE));
+    write_own(root, Some(name.unwrap_or("").trim()), &tools)
 }
 
 /// Add a tool to the file Kognit writes, or change the command of one
@@ -388,6 +425,16 @@ mod tests {
         // Removing: Kognit's own entries only. Docs then shows the team's.
         remove(&root, "Docs").unwrap();
         assert_eq!(find(&load(&root), "Docs").unwrap().command, "mdbook serve");
+        // The Run button: none until picked; kept when tools are rewritten;
+        // "none" overrides a choice made in kognit.toml.
+        assert_eq!(run_tool(&root, &load(&root)), None);
+        set_run_tool(&root, Some("run game")).unwrap();
+        add(&root, "Extra", "true").unwrap();
+        let pinned = run_tool(&root, &load(&root)).unwrap();
+        assert_eq!(pinned.name, "Run game");
+        set_run_tool(&root, None).unwrap();
+        assert_eq!(run_tool(&root, &load(&root)), None);
+        remove(&root, "Extra").unwrap();
         let err = remove(&root, "Run game").unwrap_err();
         assert!(err.contains("kognit.toml"), "{err}");
         assert!(remove(&root, "nope").is_err());

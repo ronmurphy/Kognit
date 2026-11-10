@@ -15,7 +15,7 @@
 ## From the Godot screenshot (2026-11-10)
 
 - [x] back and forward after a jump: buttons (and keys) that return to where the cursor was before a `path:line` link, a Problems or Changes row, or the palette moved it
-- [ ] a Run button: pin one project tool as the project's "Run", with play and stop in the title bar
+- [x] a Run button: pin one project tool as the project's "Run", with play and stop in the title bar
 - [ ] docs for the word under the cursor: a key that sends it to the Web pane (docs.rs for Rust, a web search otherwise)
 - [ ] a problem count for the open file in the editor's header line, clicking through to the Problems tab
 - [ ] severity toggles with counts (errors, warnings, notes) in the Problems tab

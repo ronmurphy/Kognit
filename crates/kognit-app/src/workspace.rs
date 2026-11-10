@@ -52,6 +52,8 @@ pub fn load_memory(root: &Path) -> Option<String> {
 /// [tools]                                     # the Tools menu
 /// "Run game" = "godot --path ."
 /// ```
+///
+/// and, above the tables, `run_tool = "Run game"` for the Run button.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 pub struct ProjectConfig {
     #[serde(default)]
@@ -67,6 +69,11 @@ pub struct ProjectConfig {
     /// (see `project_tools.rs`, which also reads `.kognit/tools.toml`).
     #[serde(default)]
     pub tools: std::collections::BTreeMap<String, String>,
+    /// The name of the tool behind the Run button (F5). A plain key, so
+    /// in the file it goes above the tables. Empty means "none", which
+    /// lets a personal file switch off the team's choice.
+    #[serde(default)]
+    pub run_tool: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
@@ -96,6 +103,9 @@ pub fn load_project_config(root: &Path) -> ProjectConfig {
                 // variables without repeating the team's.
                 cfg.env.extend(layer.env);
                 cfg.tools.extend(layer.tools);
+                if layer.run_tool.is_some() {
+                    cfg.run_tool = layer.run_tool;
+                }
             }
             Err(e) => tracing::warn!("{}: {e}", path.display()),
         }

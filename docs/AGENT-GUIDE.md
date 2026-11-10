@@ -172,7 +172,9 @@ The project's tools (the user's Tools menu):
   starts it: its game, an editor, a server. They are kept in the `[tools]`
   table of `kognit.toml` (the team's) and in `.kognit/tools.toml` (the one
   Kognit writes). The user starts them from the Tools menu with a click.
-- `project_tools(find?)`: the list, with each command. Check it before
+- `project_tools(find?)`: the list, with each command; the tool marked
+  "[the Run button, F5]" is the one the user starts with one key, so it
+  is what "run it" most likely means. Check it before
   starting a program the project may have a tool for, and use the tool:
   it is how this project says the program is to be started. With `find`,
   also lists installed programs whose name matches, to choose a command
