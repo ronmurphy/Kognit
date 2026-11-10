@@ -173,6 +173,13 @@ better with server-side decorations, and a frameless window has no shadow
 or rounded corners on KDE Wayland. Default is the custom bar, as in the
 mock-up.
 
+### Outline pane (done: `outline.rs`)
+
+A tab beside Files and Git: the open document's functions and types, or
+its headings, indented as they nest; a filter box; the cursor's row
+marked; click to jump. Movable like any pane (under the Open list is
+Godot's arrangement).
+
 ### Help menu (done)
 
 **Help ▸ How to…** opens `docs/HOWTO.md` (compiled in, written beside the

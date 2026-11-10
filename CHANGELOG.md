@@ -9,7 +9,23 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### The Open list is a pane of its own, with a filter - commit: pending
+### An Outline pane: functions, types and headings - commit: pending
+- Seventh of the Godot ideas (the method list under its script list).
+  A new **Outline** tab beside Files and Git lists the open document's
+  definitions (Rust, Python, GDScript, JavaScript, TypeScript, Go,
+  shell), Markdown headings and TOML tables, nested by indentation,
+  with a filter box. A click jumps there (Back returns); the row the
+  cursor is in is marked.
+- Found by how each line starts, with no parser: instant, fine on
+  unsaved or broken code, and it can miss unusually written code.
+- Older saved layouts get the tab beside Files.
+- Tested: unit tests per language; live in the test copy on the how-to
+  guide (21 headings, nested; a click went to the heading's line).
+- Files: `outline.rs` (new), `layout.rs`, `app.rs`, `palette.rs`,
+  `main.rs`, `README.md`, `ARCHITECTURE.md`, `docs/UI-DESIGN.md`,
+  `docs/HOWTO.md`, `TASKLIST.md`.
+
+### The Open list is a pane of its own, with a filter - commit: da4d936
 - Brad, looking at Godot, where the open scripts are listed beside the
   editor: should Kognit's list be there too? The list was a section of
   the Files pane, so it vanished when the sidebar showed Git or was

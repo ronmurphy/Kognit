@@ -53,6 +53,12 @@ pub struct KognitApp {
     show_about: bool,
     /// What is typed in the Open pane's filter box.
     open_filter: String,
+    /// The Outline pane: the rows for the document in the editor, the
+    /// text they were made from (as a hash, to know when to make them
+    /// again), and its filter box.
+    outline: Vec<crate::outline::Item>,
+    outline_of: Option<(Option<PathBuf>, u64)>,
+    outline_filter: String,
     /// Where the cursor has been, for Back and Forward (`nav.rs`).
     nav: crate::nav::NavHistory,
     /// Where the cursor was when the last frame began: the place a jump
@@ -217,6 +223,9 @@ impl KognitApp {
             show_settings: false,
             show_about: false,
             open_filter: String::new(),
+            outline: Vec::new(),
+            outline_of: None,
+            outline_filter: String::new(),
             nav: crate::nav::NavHistory::default(),
             nav_here: None,
             project_tools: Vec::new(),
@@ -2297,6 +2306,10 @@ impl KognitApp {
                         }
                     }
                     Pane::Open => self.open_pane(ui, p),
+                    Pane::Outline => {
+                        let ctx = ui.ctx().clone();
+                        self.outline_pane(ui, p, &ctx);
+                    }
                     Pane::Editor => {
                         if let Some((_, review, applied)) = &mut self.review {
                             // While an agent turn runs, the review takes no
@@ -3734,6 +3747,10 @@ impl KognitApp {
             C::ToggleFiles => self.toggle_setting(|s| &mut s.show_files),
             C::ToggleChat => self.toggle_setting(|s| &mut s.show_chat),
             C::ToggleOpen => self.toggle_setting(|s| &mut s.show_open),
+            C::ShowOutline => {
+                self.settings.show_files = true;
+                crate::layout::activate(&mut self.layout, crate::layout::Pane::Outline);
+            }
             C::ShowTasks => self.show_tasks(),
             C::ShowGit => self.show_git(),
             C::ShowWeb => self.show_web(),
@@ -3797,6 +3814,88 @@ impl KognitApp {
             .id_salt("open_rows")
             .auto_shrink([false, false])
             .show(ui, |ui| self.open_list(ui, p));
+    }
+
+    /// The Outline pane: the open document's functions and types, or its
+    /// headings (`outline.rs`). A click goes to the line; the row the
+    /// cursor is in is marked.
+    fn outline_pane(&mut self, ui: &mut egui::Ui, p: &crate::theme::Palette, ctx: &egui::Context) {
+        use std::hash::{Hash, Hasher};
+        let path = self.editor.doc.path().map(PathBuf::from);
+        if !crate::outline::supported(path.as_deref()) {
+            ui.label(
+                egui::RichText::new(
+                    "No outline for this kind of file. Code (Rust, Python, GDScript, \
+                     JavaScript, TypeScript, Go, shell), Markdown and TOML have one.",
+                )
+                .small()
+                .color(p.muted),
+            );
+            return;
+        }
+        // Made again only when the text (or the document) has changed. A
+        // hash of the text is the cheap way to notice: reading every line
+        // on every frame would not be.
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.editor.doc.text().hash(&mut hasher);
+        let key = (path.clone(), hasher.finish());
+        if self.outline_of.as_ref() != Some(&key) {
+            self.outline = crate::outline::outline(path.as_deref(), self.editor.doc.text());
+            self.outline_of = Some(key);
+        }
+        if self.outline.is_empty() {
+            ui.label(
+                egui::RichText::new("Nothing to list yet: no functions, types or headings.")
+                    .small()
+                    .color(p.muted),
+            );
+            return;
+        }
+        ui.add(
+            egui::TextEdit::singleline(&mut self.outline_filter)
+                .hint_text(format!("Filter {} items", self.outline.len()))
+                .desired_width(f32::INFINITY),
+        );
+        ui.add_space(2.0);
+        let filter = self.outline_filter.trim().to_lowercase();
+        let cursor_line = self.editor.line_of(self.editor.caret.cursor);
+        let here = crate::outline::current(&self.outline, cursor_line);
+        let mut go: Option<usize> = None;
+        egui::ScrollArea::vertical()
+            .id_salt("outline_rows")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for (i, item) in self.outline.iter().enumerate() {
+                    if !filter.is_empty() && !item.label.to_lowercase().contains(&filter) {
+                        continue;
+                    }
+                    let is_here = here == Some(i);
+                    ui.horizontal(|ui| {
+                        // Indented by depth, unless filtering (then the
+                        // matches are a flat list).
+                        let depth = if filter.is_empty() { item.depth } else { 0 };
+                        ui.add_space(depth as f32 * 12.0);
+                        let text = egui::RichText::new(&item.label).color(if is_here {
+                            p.text
+                        } else {
+                            p.muted
+                        });
+                        if ui
+                            .selectable_label(is_here, text)
+                            .on_hover_text(format!("Line {}", item.line))
+                            .clicked()
+                        {
+                            go = Some(item.line);
+                        }
+                    });
+                }
+            });
+        if let Some(line) = go {
+            // A jump like any other: Back returns from it.
+            self.note_jump();
+            self.editor.mode = crate::editor::ViewMode::Edit;
+            self.editor.goto_line(ctx, line);
+        }
     }
 
     /// One row per tab. Preview tabs are italic; double-click pins one;
@@ -4138,6 +4237,7 @@ impl eframe::App for KognitApp {
         use crate::layout::{self as layout, Pane};
         layout::set_visible(&mut self.layout, Pane::Files, self.settings.show_files);
         layout::set_visible(&mut self.layout, Pane::Git, self.settings.show_files);
+        layout::set_visible(&mut self.layout, Pane::Outline, self.settings.show_files);
         layout::set_visible(&mut self.layout, Pane::Open, self.settings.show_open);
         // The Git pane's state stays fresh while hidden: the file tree's
         // marks come from it.

@@ -32,6 +32,9 @@ pub enum Pane {
     /// own so it can sit above the folder tree or beside the editor, and
     /// stays in view when the sidebar shows Git.
     Open,
+    /// The open document's functions and types, or its headings: a click
+    /// goes there (`outline.rs`). A tab beside Files and Git.
+    Outline,
     Editor,
     /// A tab beside the Editor: pages read as text (`web_pane.rs`).
     Web,
@@ -48,10 +51,11 @@ pub enum Pane {
 }
 
 impl Pane {
-    pub const ALL: [Pane; 15] = [
+    pub const ALL: [Pane; 16] = [
         Pane::Files,
         Pane::Git,
         Pane::Open,
+        Pane::Outline,
         Pane::Editor,
         Pane::Web,
         Pane::Chat,
@@ -86,6 +90,7 @@ impl Pane {
             Pane::Files => "Files",
             Pane::Git => "Git",
             Pane::Open => "Open",
+            Pane::Outline => "Outline",
             Pane::Editor => "Editor",
             Pane::Web => "Web",
             Pane::Chat => "Chat",
@@ -137,7 +142,8 @@ pub fn preset(which: Preset) -> Tree<Pane> {
         let open = tiles.insert_pane(Pane::Open);
         let files = tiles.insert_pane(Pane::Files);
         let git = tiles.insert_pane(Pane::Git);
-        let group = tiles.insert_tab_tile(vec![files, git]);
+        let outline = tiles.insert_pane(Pane::Outline);
+        let group = tiles.insert_tab_tile(vec![files, git, outline]);
         tiles.insert_new(Tile::Container(Container::Linear(Linear::new_binary(
             LinearDir::Vertical,
             [open, group],
@@ -218,7 +224,7 @@ fn add_missing_panes(tree: &mut Tree<Pane>) {
         // pane is in a tab group (every pane is, once the tree has been
         // shown).
         let sibling = match pane {
-            Pane::Git => Some(Pane::Files),
+            Pane::Git | Pane::Outline => Some(Pane::Files),
             Pane::Web => Some(Pane::Editor),
             _ => None,
         };
@@ -557,8 +563,11 @@ mod tests {
         };
         assert_eq!(row.children[0], split);
         assert_eq!(row.shares[split], 0.5);
-        // Files and Git are still tabs of one group.
+        // Files and Git are still tabs of one group, which the Outline
+        // (also new to this layout) joined.
         assert_eq!(back.tiles.parent_of(files), back.tiles.parent_of(git));
+        let outline = back.tiles.find_pane(&Pane::Outline).expect("Outline added");
+        assert_eq!(back.tiles.parent_of(outline), back.tiles.parent_of(files));
     }
 
     #[test]

@@ -190,6 +190,12 @@ appears above the list. The pane can be moved like any other: drag its
 "Open" tab beside the editor, for instance, and save the arrangement in
 **View ▸ Layout**. **View ▸ Open files** hides or shows it.
 
+### Find a function or a heading in a file
+
+Click the **Outline** tab beside Files and Git. It lists the functions
+and types of the file in the editor (or the headings of a Markdown
+file). Click one to go to it; type in the filter box to narrow the list.
+
 ### Get back to where you were
 
 When a link in the chat, a problem or a change takes you to another

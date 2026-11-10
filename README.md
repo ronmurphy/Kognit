@@ -282,6 +282,16 @@ first, or press Ctrl+Shift+P, to run a command by name instead: Save All,
 Close Saved Files, Toggle Terminal, New Chat, Settings, Theme, and the
 rest. Clicking the window title in the title bar opens it too.
 
+### Outline
+
+The **Outline** tab, beside Files and Git, lists what is in the open
+document: functions and types for code (Rust, Python, GDScript,
+JavaScript, TypeScript, Go, shell), headings for Markdown, tables for
+TOML, indented as they nest. Click a row to go there; the row the cursor
+is in is marked, and a filter box narrows the list. It reads the text
+line by line (no compiler), so it is instant and works on unsaved text,
+and may miss a definition written in an unusual way.
+
 ### Back and forward
 
 A `path:line` link in the chat, a row in Problems or Changes, the palette

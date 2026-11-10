@@ -26,6 +26,7 @@ mod mcp;
 mod mcp_pane;
 mod memory;
 mod nav;
+mod outline;
 mod palette;
 mod phone;
 mod project_tools;

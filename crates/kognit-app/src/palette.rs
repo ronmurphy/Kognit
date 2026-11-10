@@ -39,6 +39,7 @@ pub enum CommandId {
     ToggleFiles,
     ToggleChat,
     ToggleOpen,
+    ShowOutline,
     ShowTasks,
     ShowGit,
     ShowWeb,
@@ -94,6 +95,11 @@ pub const COMMANDS: &[(CommandId, &str, &str)] = &[
     ),
     (CommandId::ToggleFiles, "Toggle Files Sidebar", "Ctrl+B"),
     (CommandId::ToggleChat, "Toggle Chat", "Ctrl+Shift+B"),
+    (
+        CommandId::ShowOutline,
+        "Show Outline (functions, types, headings)",
+        "",
+    ),
     (
         CommandId::ToggleOpen,
         "Toggle Open Files (the list of open documents)",

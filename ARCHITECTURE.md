@@ -1024,6 +1024,14 @@ the chat's file id so the same file is written over; anything else is
 and hands Kognit's tools the editor's state there too, so a Kognit started
 while the screen is locked has its agent, its session and its tools.
 
+**Outline** (`outline.rs`, `Pane::Outline`). A list of the open
+document's definitions or headings, found by looking at how each line
+starts (`fn name`, `class Name`, `## Heading`) and how far it is
+indented: no parser per language, so a new language is a few keywords,
+and it works on text that does not compile yet. The app makes the list
+again only when a hash of the text changes, and only while the pane is
+drawn. A click is a jump like any other, so Back returns from it.
+
 **Back and forward** (`nav.rs`). `NavHistory` is two stacks of places
 (file and line). The app remembers a place when a jump leaves it:
 `track_place`, at the start of each frame, compares the active file with
