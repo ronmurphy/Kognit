@@ -52,9 +52,13 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
   File ▸ Restart (no question), and after it "file 1 of 2" with the
   rejection still marked; Finish reverted it and brought the second
   file. Stopping a command's whole process group is a unit test.
-  **Not yet seen for real**: the question before a restart with a
-  command running, and that the command is gone afterwards (the test
-  copy runs inside gamescope, which ends its children itself).
+    Then for real, with Brad (the test copy runs inside gamescope, which
+  ends its children itself, so it could not show this): a quiet job
+  (`sleep 614 & wait`) was started, File ▸ Restart asked "Commands still
+  running: 1 background command is running: `quiet-probe`. Restarting
+  stops them; they are not started again.", and after Restart anyway no
+  `sleep 614` was left; the job's log ends "killed by signal". The same
+  kind of job had outlived the restart before this change.
 - Files: `session.rs`, `app.rs`, `shell.rs`, `tasks.rs`, `restart.rs`,
   `doc_tools.rs`, `mcp.rs`, docs.
 
