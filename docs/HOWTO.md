@@ -224,6 +224,30 @@ The command is given the text and must print it formatted; `{file}`
 stands for the file's name. An empty command (`md = ""`) means "do not
 format these".
 
+### Let the agent look code up exactly (a language server)
+
+The agent can ask "where is this defined?" and "where is this used?" of
+a language server, the program other editors use for the same thing. It
+is exact where the Code map goes by names. Install the server for your
+language, then name it in `kognit.toml` in the project folder:
+
+```toml
+[language_servers.rust]
+command = "rust-analyzer"
+extensions = ["rs"]
+```
+
+For JavaScript and TypeScript: `command = "typescript-language-server"`,
+`args = ["--stdio"]`, `extensions = ["js", "ts", "jsx", "tsx"]`. Python
+(`pyright-langserver --stdio`), Go (`gopls`) and C (`clangd`) are named
+the same way.
+
+The first time the agent asks, a card asks you whether the server may
+start; the first answer takes a while (the server reads the project).
+After that it keeps running and answers at once. It has a row in the
+**Tasks** tab, with **Stop**; it also stops by itself when you close
+Kognit, open another folder, or fifteen minutes pass without a question.
+
 ### Give a project's commands their own settings
 
 A project can ask for the same environment variables on every command

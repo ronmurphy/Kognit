@@ -64,6 +64,15 @@ pub fn load_memory(root: &Path) -> Option<String> {
 /// ```
 ///
 /// and, above the tables, `run_tool = "Run game"` for the Run button.
+///
+/// Language servers are opt-in because starting one runs project-configured
+/// code. Each entry names its LSP language id and file extensions:
+///
+/// ```toml
+/// [language_servers.rust]
+/// command = "rust-analyzer"
+/// extensions = ["rs"]
+/// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 pub struct ProjectConfig {
     #[serde(default)]
@@ -83,6 +92,10 @@ pub struct ProjectConfig {
     /// (see `project_tools.rs`, which also reads `.kognit/tools.toml`).
     #[serde(default)]
     pub tools: std::collections::BTreeMap<String, String>,
+    /// Opt-in LSP subprocesses used by semantic query tools. Keys are LSP
+    /// language ids; project config and personal config merge by key.
+    #[serde(default)]
+    pub language_servers: std::collections::BTreeMap<String, crate::lsp::LanguageServerConfig>,
     /// The name of the tool behind the Run button (F5). A plain key, so
     /// in the file it goes above the tables. Empty means "none", which
     /// lets a personal file switch off the team's choice.
@@ -181,6 +194,7 @@ pub fn load_project_config(root: &Path) -> ProjectConfig {
                 // variables without repeating the team's.
                 cfg.env.extend(layer.env);
                 cfg.tools.extend(layer.tools);
+                cfg.language_servers.extend(layer.language_servers);
                 if layer.run_tool.is_some() {
                     cfg.run_tool = layer.run_tool;
                 }

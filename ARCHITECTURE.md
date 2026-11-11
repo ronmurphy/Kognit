@@ -144,6 +144,7 @@ the trait in `doc_tools.rs` as `WorkspaceTools`, which exposes these tools:
 | `git_commit` | shell | `git add` + `git commit --only` of the named paths; ignored and secret-named files refused; **approval required** |
 | `git_fetch` / `git_push` | shell, network | `git fetch`, then the branch's standing against its upstream; `git push` of the checked-out branch (`-u origin <branch>` when it has no upstream), never forced, the card listing the commits. Prompts are off (`GIT_TERMINAL_PROMPT=0`), so a remote that wants a password fails instead of hanging; **approval required** |
 | `code_map` | filesystem (`codemap.rs`) | read-only; definitions, their users and the "possibly unused" list, by matching names |
+| `go_to_definition`, `find_references` | language server (`lsp.rs`) | the project's own server from `[language_servers]` in `kognit.toml`, started after one card and kept running; exact where `code_map` is by name |
 | `project_tools` / `add_project_tool` / `remove_project_tool` / `run_project_tool` | `kognit.toml`, `.kognit/tools.toml`, shell | the project's Tools menu (`project_tools.rs`): list (and search installed programs), add (**approval required**), remove, and start one by name, which is `start_command` with the tool's command (**approval required**) |
 | `rename_file` / `delete_file` | filesystem | **approval required**; reported back as `FsEvent`s |
 | `remember` / `forget` / `recall` | `.kognit/memory.md` | append a note; remove notes; read the notes |
@@ -239,6 +240,70 @@ is dropped. So typing fast never shows a stale list. The files are the
 code map's list (`codemap::project_files`, git's view of the project),
 and plain text is searched as an escaped regular expression, so the
 three switches are one code path.
+
+**Language servers** (`lsp.rs`). The code map matches names; a
+language server knows. `go_to_definition` and `find_references` ask the
+server a project names in `kognit.toml` (`[language_servers.<name>]`:
+`command`, `args`, `extensions`), over the Language Server Protocol on
+the program's standard input and output. The first version (Copilot's)
+started a server for each question and stopped it. Tried against real
+servers, that gave wrong answers and not only slow ones: rust-analyzer
+asked the moment it started said "no references" for a function with
+sixteen, and the TypeScript server answered from its quick
+syntax-only helper, which gives a file's own `import` line as the
+definition. A server has to load the project first, and it does not
+refuse questions while it does. So the design is:
+
+- **One server per project and language, kept running.** A registry
+  (`SERVERS`) holds a handle to each; `query` finds or starts one.
+  Each server is an actor: one tokio task owns the process's input and
+  all the state, a second reads its output, and questions arrive on a
+  channel, so nothing is locked while waiting. It is started directly
+  (no shell), in its own process group, with the environment cleaned
+  of secret-looking names, and is on the list `shell::stop_everything`
+  kills when Kognit closes. It has a row in the Tasks pane, whose Stop
+  button ends it; it also ends when another folder is opened
+  (`stop_for_other_folders`) and after fifteen minutes with no
+  question.
+- **Ask when it is ready** (`Readiness`). Servers report their loading
+  as `$/progress` notifications; rust-analyzer also sends
+  `experimental/serverStatus` with `quiescent`. A question waits until
+  no progress is running and none has started or ended for half a
+  second (and at least a second and a half after the start, since a
+  server announces nothing in its first moments), or until the server
+  says it is quiescent. The wait is capped (two minutes for the whole
+  question), after which the tool says the server is still loading,
+  which is different from "no results".
+- **Documents.** The server is told the file asked about with
+  `didOpen`, and `didChange` when its text differs next time; the text
+  is the editor's when the file is open there with unsaved changes.
+  After sending either, the question goes to the back of the queue so
+  readiness is checked again.
+- **Habits** (`Habits::of`). What one server needs that the protocol
+  does not say. For typescript-language-server: `useSyntaxServer:
+  never`, so no answer comes from the syntax-only helper; and, when the
+  folder has no `tsconfig.json` or `jsconfig.json`, every code file is
+  opened first (up to 500 files or 8 MB), because without a project
+  file it only knows the files it was shown (2 of 25 references found
+  otherwise). A project can set both itself (`initialization_options`,
+  `open_files`).
+- **One card.** `lsp::needs_start` says whether a question would start
+  a server; only then is there an approval card (the MCP server works
+  this out per call, since `NEED_APPROVAL` is a fixed list). A running
+  server answers without asking.
+- **Answers** are `path:line:column: the line of code`, paths from the
+  project folder, with a count first for references and a per-file
+  tally when there are more than a hundred. A location outside the
+  project (a dependency) is given by its full path and marked.
+
+Measured through this code: rust-analyzer on Kognit, 16.6 s for the
+first question and 0.76 s for the second, all sixteen references;
+typescript-language-server on a 15-file JavaScript project with no
+`jsconfig.json`, 25 of 25 in 2.2 s; on zustand, 192 references in ten
+files. Not there yet: a server reached over a network port (Godot's,
+for GDScript, is built into the editor and listens on one), rename,
+and the user's own "go to definition" in the editor, which would use
+the same servers.
 
 **The Code map pane** (`codemap_pane.rs`) follows the Git pane's
 pattern: the app calls `poll` every frame; the map is read on a thread
@@ -881,7 +946,8 @@ one inside Kognit and `acp.rs` puts it in that list. Claude Code then has
   `read_command_output`, `stop_command`, `get_diagnostics`,
   `run_tests`, `get_selection`, `insert_at_cursor`, `git_status`,
   `git_diff`, `git_log`, `git_show`, `git_blame`, `git_commit`,
-  `git_fetch`, `git_push`, `code_map`, the four project-tool tools,
+  `git_fetch`, `git_push`, `code_map`, `go_to_definition`,
+  `find_references`, the four project-tool tools,
   `screenshot`, `remember`, `forget`, `recall`: the same `WorkspaceTools`
   the API backend uses, so approvals are the same cards (on the agent's
   interact channel), commands land in the same Tasks pane and terminal,

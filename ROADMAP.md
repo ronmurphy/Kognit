@@ -80,32 +80,27 @@ the same rules:
   cursor) could follow.
 - `list_symbols` - functions, types, headings in a file. Tree-sitter can do
   this cheaply; a language server does it better later.
-- **Language-server queries** (find references, go to definition, rename)
-  via rust-analyzer / tsserver. Asked for by both test models for multi-file
-  refactors; the biggest single item on their lists.
-  - A first version exists and is **not merged**: Copilot's branch
-    `feature/language-server-tools` (worktree
-    `../Kognit-feature-language-server`, reviewed 2026-11-10). It adds
-    `go_to_definition` and `find_references` over servers a project
-    names in `kognit.toml` (`[language_servers.rust]`, `command`,
-    `extensions`). The protocol code is careful (framing, size limits,
-    server requests answered, results kept inside the workspace). What
-    holds it back:
-    - It has never talked to a real language server. None is installed
-      on the machine it was written and reviewed on (`rust-analyzer`
-      there is rustup's stand-in for a component that is not
-      installed), so its tests use a made-up pipe.
-    - It starts a server for one question and stops it. A server needs
-      time to load a project (rust-analyzer: the crates, the build
-      scripts, an index), every question pays that again, and the limit
-      is 30 seconds. Worse, a server that answers while still loading
-      can say "no definition" for something that has one, and the tool
-      passes that on as fact.
-    - It asks on an approval card for every single question.
-  - What it needs before it is merged: a server kept running for the
-    project (started on the first question, approved once), waiting
-    until the server says it is ready before asking, and a trial on
-    Kognit itself with rust-analyzer and on a TypeScript project.
+- ~~**Language-server queries**~~ `go_to_definition` and
+  `find_references` are done (2026-11-10), over the server a project
+  names in `kognit.toml` (`[language_servers.rust]`): started once after
+  a card, kept running, asked only when it has loaded the project. Begun
+  by Copilot (the settings, the message framing, the checks on what a
+  server sends back), finished after a trial with rust-analyzer and
+  typescript-language-server showed that a server asked too early gives
+  wrong answers. What is left:
+  - **GDScript.** Godot's language server is part of the editor and
+    listens on a network port (6005) instead of being a program to
+    start, so `lsp.rs` needs a second way to connect. It matters: OFR
+    is GDScript.
+  - **Other servers untried**: pyright, gopls, clangd. They should fit
+    (nothing in the client is specific to a language except the
+    TypeScript server's two habits), and "should" is all that is known.
+  - **Rename**, the reason both test models asked for this: the server
+    returns the edits for every file, which would go through Kognit's
+    review like any other change.
+  - **For the user too**: F12 on a name in the editor going to its
+    definition, hover text, and the server's errors in Problems as you
+    type. The same running server would do all three.
 - `read_image` - look at a PNG/JPEG/SVG in the workspace (the model is
   multimodal), useful for mockups and screenshots in docs.
 - ~~`get_diagnostics`~~ done (cargo, tsc). More checkers (eslint, clippy,

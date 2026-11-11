@@ -233,6 +233,40 @@ The code map:
   For Rust, the compiler's own dead-code warnings (`get_diagnostics`)
   are exact; trust those over this.
 
+The language server (exact answers, when the project names one):
+
+- `go_to_definition(path, line, name? | column?)`: where the thing
+  written on that line is defined, as `path:line:column` with the line
+  of code. Give the file and line where you see it used and its `name`
+  as written there (Kognit finds the column: the first place on the
+  line where that whole word stands; give `column` when you mean a
+  later one). A definition outside the project (a
+  dependency, the standard library) comes back as its full path.
+- `find_references(path, line, name? | column?)`: every place it is
+  used, the definition included, starting with "N reference(s) in M
+  file(s)". Up to 100 locations are listed; over that, the count per
+  file is given too.
+- Both ask the language server the project names in `kognit.toml`
+  (`[language_servers.rust]` with `command = "rust-analyzer"` and
+  `extensions = ["rs"]`; typescript-language-server, pyright, gopls and
+  clangd fit the same way). With none named for the file's ending, the
+  tool says so: offer to add it, and use `code_map` meanwhile.
+- The first question starts the server, after the user's card, and
+  waits until it has read the project: about 15 seconds for a Rust
+  project of Kognit's size, a couple for a JavaScript one, more for a
+  large one (two minutes at most). It then keeps running, with a row in
+  the Tasks pane, and later questions take under a second with no card.
+  It stops when Kognit closes, another folder is opened, the user stops
+  it, or 15 minutes pass with no question; the next question starts it
+  again.
+- It sees the file you ask about as it is in the editor, unsaved
+  changes included, and other files as they are on disk.
+- When to use which: `code_map` first for the lie of the land (what a
+  file depends on, what looks unused, a quick "who uses this"), and
+  wherever no server is named. These two when the answer has to be
+  exact: before a rename or a removal, when several things share a
+  name, or when a use may go through a trait, an interface or an alias.
+
 The project's tools (the user's Tools menu):
 
 - A project names the programs its work needs, each with the command that
@@ -419,6 +453,13 @@ is the client. What it does around you:
     to check, never proof (for Rust, the compiler's dead-code warnings
     are exact). Between JavaScript modules it follows `import` and
     `export`, so there a use is one the file really imported.
+  - `go_to_definition(path, line, name)` and `find_references(path,
+    line, name)`: the exact answer from the project's language server,
+    when `kognit.toml` names one (`[language_servers.rust]`, ...): where
+    the thing written on that line is defined, and every place it is
+    used. The first question starts the server after a card and waits
+    while it reads the project; later ones are quick and ask nothing.
+    Use them when `code_map`'s by-name answer is not enough to act on.
   - `project_tools`, `run_project_tool(name)`, `add_project_tool(name,
     command)`, `remove_project_tool(name)`: the programs this project
     names for its work (the user's Tools menu; the "This session" block

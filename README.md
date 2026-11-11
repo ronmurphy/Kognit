@@ -91,6 +91,15 @@ use it from the phone). In the app it is **Help ▸ How to…**.
   any of them, and it is approximate: same-named things are counted together and "unused" is
   something to check, not a verdict. From a terminal:
   `kognit --code-map <folder> [unused | name <name> | file <path>]`.
+- Exact answers from a language server, when the project names one.
+  `go_to_definition` and `find_references` ask the same kind of program
+  other editors use for this (rust-analyzer, typescript-language-server,
+  pyright, gopls, clangd: any that speaks the Language Server Protocol),
+  so the agent gets every use of *this* function, told apart from others
+  with its name, and found through a trait or an alias. Kognit starts
+  the server on the first question, after a card, waits until it has
+  read the project, and keeps it running, so later questions take under
+  a second. See `[language_servers]` below.
 - `/exit` or `/quit` in the chat ends it, as in a terminal: the chat is
   saved, its agent stopped, the folder left open. No new agent starts
   until you type again, even with Remote Control on.
@@ -549,6 +558,38 @@ And it can list the project's tools for the Tools menu:
 
 Kognit's own [`kognit.toml`](kognit.toml) is a working example: its
 Tools menu installs a new build and starts and stops the test copy.
+
+And it can name a language server per language, for the assistant's
+`go_to_definition` and `find_references`:
+
+```toml
+[language_servers.rust]
+command = "rust-analyzer"
+extensions = ["rs"]
+
+[language_servers.typescript]
+command = "typescript-language-server"
+args = ["--stdio"]
+extensions = ["js", "jsx", "mjs", "ts", "tsx"]
+```
+
+The name after the dot is yours to choose; `extensions` says which files
+the server is asked about. Any server that speaks the Language Server
+Protocol over its standard input and output fits (`pyright-langserver
+--stdio`, `gopls`, `clangd`); it has to be installed, Kognit does not
+fetch it. Kognit starts the program itself, with no shell, in the
+project folder, the first time the assistant asks about one of its
+files, and asks you first on a card: a language server reads the whole
+project and may run its build scripts. It then stays, with a row in the
+Tasks pane and a Stop button, until Kognit closes, another folder is
+opened, or fifteen minutes pass without a question. Two more keys are
+there for a server that needs them: `initialization_options` (a table
+passed to the server as it starts) and `open_files = true` (show the
+server every code file in the project, for one that otherwise only
+knows the files it was shown; Kognit already does both as needed for
+typescript-language-server). To try a project's settings from a
+terminal: `kognit --references <folder> <file> <line> <name>` and
+`kognit --definition ...`.
 A line `run_tool = "Run game"` above the tables makes that tool the
 Run button (F5) for everyone; Tools ▸ Run button sets your own choice.
 Tools written here are the team's (the file is committed). The ones you
@@ -645,6 +686,8 @@ remote, and `git_push` pushes it (never forced) after a card listing the
 commits; `project_tools`, `run_project_tool`, `add_project_tool` and
 `remove_project_tool` list, start and change the project's Tools menu;
 `code_map` says who uses what across the project's code;
+`go_to_definition` and `find_references` ask the project's language
+server for the exact answer;
 `get_selection`, `screenshot`
 and the memory tools (`remember`, `forget`, `recall`) work as they do for
 the built-in assistant. Commands still ask you first on the usual card. Nothing

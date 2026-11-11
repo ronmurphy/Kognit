@@ -267,10 +267,10 @@ static RUNNING: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 /// listed; dropping it (the command ended, or the task waiting for it was
 /// cancelled) takes it off. That is the whole point of making it a value
 /// with a `Drop`: no way out of the function can forget to tidy up.
-struct Running(Option<u32>);
+pub(crate) struct Running(Option<u32>);
 
 impl Running {
-    fn note(pid: Option<u32>) -> Running {
+    pub(crate) fn note(pid: Option<u32>) -> Running {
         if let Some(pid) = pid {
             RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push(pid);
         }
@@ -308,7 +308,7 @@ pub fn stop_everything() -> usize {
 
 /// End the process group led by `pid`: a command and everything it
 /// started.
-fn kill_group(pid: u32) {
+pub(crate) fn kill_group(pid: u32) {
     // SAFETY: a plain syscall taking two integers; no memory is shared.
     // The negative pid means "the whole process group", which each
     // command was given for itself when it was started.

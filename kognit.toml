@@ -12,3 +12,10 @@
 # on the desktop), inspector on port 5720, a fake agent. See the script.
 "Test copy: start" = "tools/test-copy/run.sh"
 "Test copy: stop" = "tools/test-copy/run.sh stop"
+
+# The language server for Kognit's own code: what the agent's
+# go_to_definition and find_references ask. Needs
+# `rustup component add rust-analyzer`.
+[language_servers.rust]
+command = "rust-analyzer"
+extensions = ["rs"]

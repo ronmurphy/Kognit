@@ -926,6 +926,11 @@ impl KognitApp {
         self.remember_open_chat();
         self.save_session();
         self.sync_saved_reviews();
+        // A language server knows one project: the old folder's is done.
+        crate::lsp::stop_for_other_folders(match &change {
+            FolderChange::Open(path) => Some(path.as_path()),
+            FolderChange::Close => None,
+        });
         // 2. Take what belongs to the old folder off the screen: a review
         //    (saved just now, and back when the folder is opened again)
         //    and the notes kept for the turn's review.

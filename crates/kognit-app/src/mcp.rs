@@ -77,6 +77,8 @@ pub const TOOLS: &[&str] = &[
     "forget",
     "recall",
     "code_map",
+    "go_to_definition",
+    "find_references",
     "project_tools",
     "add_project_tool",
     "remove_project_tool",
@@ -119,7 +121,12 @@ read the repository and ask nothing. git_commit commits only the files named, \
 and refuses ignored and secret-looking files. git_fetch asks the remote what is \
 new and says how far the branch is ahead or behind; git_push pushes the branch, \
 never forced, after a card listing the commits. A project's kognit.toml may set \
-environment variables ([env]) for every command these tools run. project_tools \
+environment variables ([env]) for every command these tools run. go_to_definition \
+and find_references ask the project's language server, if kognit.toml names one \
+([language_servers.rust] and the like), where a thing is defined and every place \
+it is used: exact answers, where code_map's are by name. The first question \
+starts the server after a card and waits while it loads the project; it then \
+keeps running. project_tools \
 lists the programs the project names for its work (the user's Tools menu: its \
 game, an editor, a server); run_project_tool starts one by name, in the \
 background like start_command, and add_project_tool adds one after a card. \
@@ -754,7 +761,17 @@ async fn call_tool(shared: &Shared, name: &str, args: &Value) -> Value {
     let id = shared.activity.call_started(name, args);
     // Wake the GUI so the MCP pane shows the call now, and again when it ends.
     context.egui.request_repaint();
-    let needs_card = NEED_APPROVAL.contains(&name);
+    // The language-server tools ask only when a server has to be started.
+    let needs_card = match name {
+        "go_to_definition" | "find_references" => {
+            let path = args.get("path").and_then(Value::as_str).unwrap_or("");
+            context
+                .root
+                .as_deref()
+                .is_some_and(|root| crate::lsp::needs_start(root, path))
+        }
+        _ => NEED_APPROVAL.contains(&name),
+    };
     let away = needs_card && shared.away.load(Ordering::Relaxed);
     // A card can only be shown, or auto-approved, by a window that draws.
     // While the screen is locked the GUI is paused and the call would hang

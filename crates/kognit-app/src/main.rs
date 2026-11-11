@@ -26,6 +26,7 @@ mod gitwatch;
 mod imports;
 mod keep_awake;
 mod layout;
+mod lsp;
 mod mcp;
 mod mcp_pane;
 mod memory;
@@ -88,8 +89,12 @@ Kognit, an editor with Claude built in.
 Without a window:
   kognit --code-map FOLDER [unused | name NAME | file PATH]
                               who uses what in a project's code
-  kognit --run-tests FOLDER [FILTER]
+    kognit --run-tests FOLDER [FILTER]
                               run the project's tests and print a summary
+  kognit --definition FOLDER FILE LINE NAME
+  kognit --references FOLDER FILE LINE NAME
+                              ask the project's language server where NAME
+                              (as written on that line) is defined or used
   kognit --check-theme FILE   check a theme file's contrast
   kognit --version
   kognit --help
@@ -153,6 +158,34 @@ fn main() -> eframe::Result {
         std::process::exit(run_tests_once(
             std::path::Path::new(folder),
             args.get(2).map(String::as_str),
+        ));
+    }
+
+    // `kognit --definition <folder> <file> <line> <name>` and
+    // `kognit --references …`: ask the project's language server what
+    // the agent's `go_to_definition` and `find_references` tools ask, and
+    // print the answer; no window, and no card, since you typed it. For
+    // trying a project's `[language_servers]` settings from a terminal.
+    if let Some(kind) = match args.first().map(String::as_str) {
+        Some("--definition") => Some(lsp::QueryKind::Definition),
+        Some("--references") => Some(lsp::QueryKind::References),
+        _ => None,
+    } {
+        let (Some(folder), Some(file), Some(line), Some(name)) = (
+            args.get(1),
+            args.get(2),
+            args.get(3).and_then(|l| l.parse::<usize>().ok()),
+            args.get(4),
+        ) else {
+            eprintln!("usage: kognit {} <folder> <file> <line> <name>", args[0]);
+            std::process::exit(2);
+        };
+        std::process::exit(ask_language_server(
+            std::path::Path::new(folder),
+            file,
+            line,
+            name,
+            kind,
         ));
     }
 
@@ -293,5 +326,78 @@ fn run_tests_once(root: &std::path::Path, filter: Option<&str>) -> i32 {
         0
     } else {
         1
+    }
+}
+
+/// `kognit --definition` and `--references`: one question for the
+/// project's language server, answered on the terminal. Returns the
+/// process's exit code.
+fn ask_language_server(
+    root: &std::path::Path,
+    rel: &str,
+    line: usize,
+    name: &str,
+    kind: lsp::QueryKind,
+) -> i32 {
+    let root = match std::fs::canonicalize(root) {
+        Ok(root) => root,
+        Err(e) => {
+            eprintln!("{}: {e}", root.display());
+            return 2;
+        }
+    };
+    let file = root.join(rel);
+    let config = workspace::load_project_config(&root);
+    let (language_id, server) = match lsp::server_for_file(&config.language_servers, &file) {
+        Ok(found) => found,
+        Err(why) => {
+            eprintln!("{why}");
+            return 2;
+        }
+    };
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(e) => {
+            eprintln!("{}: {e}", file.display());
+            return 2;
+        }
+    };
+    let column = match lsp::column_of(&text, line, name) {
+        Ok(column) => column,
+        Err(why) => {
+            eprintln!("{why}");
+            return 2;
+        }
+    };
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            eprintln!("could not start: {e}");
+            return 2;
+        }
+    };
+    eprintln!(
+        "Asking `{}` (it loads the project first: a few seconds to a minute)...",
+        server.command
+    );
+    let question = lsp::Question {
+        file: &file,
+        text: &text,
+        position: lsp::SourcePosition { line, column },
+        kind,
+    };
+    let asked = lsp::query(&root, language_id, server, question, None);
+    let answer = runtime.block_on(asked);
+    // The server was started for this one question: end it with it.
+    shell::stop_everything();
+    match answer {
+        Ok(answer) => {
+            println!("{answer}");
+            0
+        }
+        Err(why) => {
+            eprintln!("{why}");
+            1
+        }
     }
 }

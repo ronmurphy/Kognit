@@ -1073,6 +1073,149 @@ impl WorkspaceTools {
         }
     }
 
+    /// `go_to_definition` and `find_references`: ask the project's language
+    /// server (`lsp.rs`). The server is the project's choice of program
+    /// (`kognit.toml`), so starting it asks the user; once it is running,
+    /// questions go straight to it.
+    async fn language_query(&self, input: &Value, kind: crate::lsp::QueryKind) -> ToolOutcome {
+        let rel = match require_str(input, "path") {
+            Ok(path) => path,
+            Err(error) => return ToolOutcome::Err(error),
+        };
+        let line = match input.get("line").and_then(Value::as_u64) {
+            Some(line) => match usize::try_from(line) {
+                Ok(line) if line > 0 => line,
+                _ => return ToolOutcome::Err("`line` must be a positive 1-based integer".into()),
+            },
+            None => return ToolOutcome::Err("missing required positive integer `line`".into()),
+        };
+        // Where on the line: the name the agent means (the usual case, it
+        // read the line and knows the name) or an exact column.
+        let name = input
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|n| !n.is_empty());
+        let column = match input.get("column").and_then(Value::as_u64) {
+            Some(column) => match usize::try_from(column) {
+                Ok(column) if column > 0 => Some(column),
+                _ => return ToolOutcome::Err("`column` must be a positive 1-based integer".into()),
+            },
+            None => None,
+        };
+        if name.is_none() && column.is_none() {
+            return ToolOutcome::Err(
+                "say which thing on the line is meant: `name` (the function or type as \
+                 written there) or `column`"
+                    .into(),
+            );
+        }
+        let root = match self.root() {
+            Ok(root) => match root.canonicalize() {
+                Ok(root) => root,
+                Err(error) => {
+                    return ToolOutcome::Err(format!("cannot resolve workspace folder: {error}"))
+                }
+            },
+            Err(error) => return ToolOutcome::Err(error),
+        };
+        let path = match resolve_path(&root, rel) {
+            Ok(path) => path,
+            Err(error) => return ToolOutcome::Err(error),
+        };
+        let path = match path.canonicalize() {
+            Ok(path) if path.starts_with(&root) && path.is_file() => path,
+            Ok(_) => {
+                return ToolOutcome::Err(
+                    "language-server queries are limited to files inside the workspace".into(),
+                )
+            }
+            Err(error) => return ToolOutcome::Err(format!("cannot resolve `{rel}`: {error}")),
+        };
+        let config = crate::workspace::load_project_config(&root);
+        let (language_id, server) =
+            match crate::lsp::server_for_file(&config.language_servers, &path) {
+                Ok(server) => server,
+                Err(error) => return ToolOutcome::Err(error),
+            };
+        if let Err(error) = server.validate_for_tool(language_id) {
+            return ToolOutcome::Err(error);
+        }
+
+        let text = self.docs.iter().find_map(|(key, doc)| {
+            let snapshot_path = key.as_ref()?;
+            (snapshot_path.canonicalize().ok().as_deref() == Some(path.as_path()))
+                .then(|| doc.doc.text().to_owned())
+        });
+        let text = match text {
+            Some(text) => text,
+            None => {
+                let file = match std::fs::File::open(&path) {
+                    Ok(file) => file,
+                    Err(error) => return ToolOutcome::Err(format!("cannot read `{rel}`: {error}")),
+                };
+                let mut text = String::new();
+                use std::io::Read as _;
+                let size = match file.take(1024 * 1024 + 1).read_to_string(&mut text) {
+                    Ok(size) => size,
+                    Err(error) => {
+                        return ToolOutcome::Err(format!("cannot read `{rel}` as UTF-8: {error}"))
+                    }
+                };
+                if size > 1024 * 1024 {
+                    return ToolOutcome::Err(
+                        "the document is too large for a language-server query (1 MiB maximum)"
+                            .into(),
+                    );
+                }
+                text
+            }
+        };
+        let column = match (column, name) {
+            (Some(column), _) => column,
+            (None, Some(name)) => match crate::lsp::column_of(&text, line, name) {
+                Ok(column) => column,
+                Err(error) => return ToolOutcome::Err(error),
+            },
+            (None, None) => unreachable!("checked above: one of them is given"),
+        };
+        // A card only when the server has to be started. The text of the
+        // card is the same for every question (no line or column in it),
+        // so "always allow this exact command" covers a later start too.
+        if crate::lsp::needs_start(&root, rel) {
+            let mut executable = server.command.clone();
+            for argument in &server.args {
+                executable.push_str(&format!(" {argument:?}"));
+            }
+            let detail = format!(
+                "{executable}\n\nThe language server this project names for .{} files \
+                 (kognit.toml), started in {}. It reads the project to answer where \
+                 things are defined and used, and keeps running, with a row in the \
+                 Tasks pane, until Kognit closes, another folder is opened, you stop \
+                 it there, or 15 minutes pass with no question.",
+                path.extension().and_then(|e| e.to_str()).unwrap_or(""),
+                root.display(),
+            );
+            if !self.approved("Start language server", &detail).await {
+                return ToolOutcome::Err(
+                    "The user did not allow starting the language server. code_map \
+                     answers the same questions by matching names, with nothing to start."
+                        .into(),
+                );
+            }
+        }
+        let question = crate::lsp::Question {
+            file: &path,
+            text: &text,
+            position: crate::lsp::SourcePosition { line, column },
+            kind,
+        };
+        match crate::lsp::query(&root, language_id, server, question, self.tasks.as_ref()).await {
+            Ok(answer) => ToolOutcome::Ok(answer),
+            Err(error) => ToolOutcome::Err(error),
+        }
+    }
+
     /// `project_tools`: the project's Tools menu as a list; with `find`,
     /// the programs installed on this computer that match, for adding one.
     fn project_tools(&self, input: &Value) -> ToolOutcome {
@@ -2893,6 +3036,54 @@ impl ToolExecutor for WorkspaceTools {
                 }),
             ),
             ToolSpec::new(
+                "go_to_definition",
+                "Where a function, type or variable is defined, from the project's \
+                 language server: the exact answer, where code_map's is by name. Give \
+                 the file and line where you see the thing used, and its `name` as \
+                 written on that line (or an exact `column`). Returns path:line:column \
+                 with the line of code; a definition outside the project (a dependency, \
+                 the standard library) is given by its path. Needs a server named in \
+                 kognit.toml: `[language_servers.rust]` with `command = \"rust-analyzer\"` \
+                 and `extensions = [\"rs\"]` (typescript-language-server with `args = \
+                 [\"--stdio\"]` for JavaScript and TypeScript, pyright-langserver, gopls, \
+                 clangd likewise). The first question starts the server, after the \
+                 user's approval, and waits while it loads the project (seconds to a \
+                 minute); it then keeps running and later questions are answered at \
+                 once. Uses the unsaved text of the file asked about.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "The file, by its path from the project folder." },
+                        "line": { "type": "integer", "minimum": 1, "description": "1-based line where the thing is written." },
+                        "name": { "type": "string", "description": "The thing's name as written on that line, e.g. \"shell_quote\"." },
+                        "column": { "type": "integer", "minimum": 1, "description": "In place of name: the exact 1-based column (UTF-16 units)." }
+                    },
+                    "required": ["path", "line"],
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
+                "find_references",
+                "Every place a function, type or variable is used, from the project's \
+                 language server: exact, where code_map counts by name (so two things \
+                 with one name are told apart, and a use through a trait or an alias is \
+                 found). Give a file and line where the thing is written (its definition \
+                 or any use) and its `name` on that line. Returns up to 100 locations as \
+                 path:line:column with the line of code, the definition included. The \
+                 server and its starting are as for go_to_definition.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "The file, by its path from the project folder." },
+                        "line": { "type": "integer", "minimum": 1, "description": "1-based line where the thing is written." },
+                        "name": { "type": "string", "description": "The thing's name as written on that line." },
+                        "column": { "type": "integer", "minimum": 1, "description": "In place of name: the exact 1-based column (UTF-16 units)." }
+                    },
+                    "required": ["path", "line"],
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
                 "project_tools",
                 "List this project's tools: the programs its work needs, by name, with \
                  the command each runs (the user's Tools menu; kept in kognit.toml's \
@@ -3007,6 +3198,14 @@ impl ToolExecutor for WorkspaceTools {
             "forget" => self.forget(input),
             "recall" => self.recall(),
             "code_map" => self.code_map(input).await,
+            "go_to_definition" => {
+                self.language_query(input, crate::lsp::QueryKind::Definition)
+                    .await
+            }
+            "find_references" => {
+                self.language_query(input, crate::lsp::QueryKind::References)
+                    .await
+            }
             "project_tools" => self.project_tools(input),
             "add_project_tool" => self.add_project_tool(input).await,
             "remove_project_tool" => self.remove_project_tool(input),
@@ -3391,6 +3590,16 @@ fn output_report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn semantic_language_tools_are_available_to_both_agents() {
+        let tools = WorkspaceTools::new(None, None, "", CaretInfo::default());
+        let names: Vec<_> = tools.specs().into_iter().map(|spec| spec.name).collect();
+        for name in ["go_to_definition", "find_references"] {
+            assert!(names.iter().any(|candidate| candidate == name));
+            assert!(crate::mcp::TOOLS.contains(&name));
+        }
+    }
 
     fn temp_ws() -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

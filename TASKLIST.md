@@ -7,7 +7,7 @@ Finished items are taken off this list; `CHANGELOG.md` keeps what was done and w
 
 ## Later
 
-- [ ] language-server tools (`go_to_definition`, `find_references`): Copilot's first version is on the branch `feature/language-server-tools`, reviewed and not merged; ROADMAP.md says what it needs (a server kept running, waiting until it is ready, a trial with a real server: none is installed here)
+- [ ] language servers, what is left: GDScript (Godot's server is inside the editor and listens on a network port, so `lsp.rs` needs a second way to connect beside starting a program); a try with pyright, gopls and clangd, none of which is installed here; rename; the user's own go-to-definition in the editor (F12) from the same servers
 - [ ] `code_map`: more ties read from the text, as JavaScript's `import` now is: Python's `from x import y`, CommonJS `require`, the imports inside `.vue` and `.svelte` files; and a list of module files that nothing imports (entry points, or dead files)
 - [ ] a node graph of the files: a node per file, a line where one uses another's code, thicker for more uses
 - [ ] a MRU item, a blank Untitled Kognit tab shows basic instructions, this could be used to show recently opened files or folders. (File ▸ Open Recent now lists recent folders, from `recent_folders` in the settings; the start tab could show the same list.)

@@ -9,6 +9,76 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
+### The agent can ask a language server: go_to_definition and find_references - commit: pending
+- The last of Copilot's four branches (`feature/language-server-tools`),
+  held back two commits ago because it had never met a real language
+  server. Brad installed two (rust-analyzer, typescript-language-server)
+  so it could be tried, and the trial changed the design.
+- **What it is for.** `code_map` answers "who uses this?" by matching
+  names, which is quick and works everywhere, and cannot tell two
+  things with one name apart or see a use through a trait. A language
+  server is the program that knows: the one other editors run for the
+  same questions. The agent now has two tools that ask it, and a
+  project says which server in `kognit.toml`:
+  `[language_servers.rust]` with `command = "rust-analyzer"` and
+  `extensions = ["rs"]`. Any language with such a server fits (that was
+  Brad's question: "kognit is used for more than just rust").
+- **What the trial found**, with Copilot's client as written (start the
+  server, ask, stop it):
+  - rust-analyzer, asked for the references to a Kognit function the
+    moment it had started: "no references", in 0.0 seconds. The same
+    question ten seconds later: all 16. A server answers while it is
+    still loading, and the answer is wrong, not late.
+  - typescript-language-server, asked early, answered from its quick
+    syntax-only helper: the "definition" of an imported function was
+    the `import` line of the file asking.
+  - On a JavaScript project with no `jsconfig.json` (Brad's CPL, a
+    copy), it knew only the files it had been shown: 2 references of
+    25.
+  - Every question had its own approval card.
+- **So the server is kept** (`lsp.rs`, mostly new; Copilot's settings,
+  message framing and its checks on what a server sends are kept).
+  The first question starts it, after one card that says what a
+  language server does (reads the whole project, keeps running). It is
+  asked only when it reports its loading finished. Then it stays, with
+  a row in the Tasks pane and a Stop button, until Kognit closes,
+  another folder is opened, or fifteen minutes pass with no question;
+  later questions ask nothing and take under a second.
+- **What a server needs that the protocol does not say** is in one
+  place (`Habits`): for the TypeScript server, never to answer from the
+  syntax helper, and to be shown every code file when the project has
+  no `tsconfig.json` or `jsconfig.json`. A project can set the same
+  two things for another server (`initialization_options`,
+  `open_files`).
+- **Easier to ask.** Copilot's tools wanted a line and an exact column,
+  counted in UTF-16 units. They now take the line and the `name` as
+  written on it; `column` is still there. The answer gives each place
+  as `path:line:column` with the line of code, a count first, and says
+  when a place is outside the project.
+- **Measured** through Kognit's own code (`kognit --references <folder>
+  <file> <line> <name>`, new, and `--definition`):
+  - rust-analyzer on Kognit: first question 16.6 s (it loads the
+    workspace), second 0.76 s, all 16 references.
+  - typescript-language-server on the CPL copy: 25 of 25 references in
+    2.2 s, and the definition in `store.js` where it is.
+  - on zustand (TypeScript, with a `tsconfig.json`): 192 references in
+    10 files.
+- **Seen in the test copy**, driven through the fake agent: the card on
+  the first question and the 25 references in the chat as links; a
+  second question answered with no card; the row in Tasks; Stop ending
+  the server (no process left); the next question asking again, and
+  Deny answered with a pointer to `code_map`.
+- **Not tried**: pyright, gopls, clangd (not installed here). The
+  built-in API assistant calling the tools for real (they are the same
+  code the MCP server runs; no API credit was spent to watch it). A
+  project too big for the two-minute limit on the first question (the
+  tool then says to ask again, since the server keeps loading).
+- **Not done**: GDScript. Godot's server is inside the editor and
+  listens on a network port, so it needs a second way to connect; it is
+  on the list, with rename and the user's own go-to-definition.
+- Kognit's own `kognit.toml` now names rust-analyzer (`rustup component
+  add rust-analyzer`).
+
 ### A review survives a restart; commands do not outlive Kognit - commit: d6a8b42
 - The third of Copilot's branches (`feature/durable-agent-state`), and
   the two items that were next on the list. It needed the most change.
