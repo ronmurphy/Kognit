@@ -494,8 +494,11 @@ fn tool_list() -> Value {
          about to happen before calling it and keep the rest of your reply \
          short. The new Kognit reopens the same folder and this conversation \
          (Claude Code loads it with its full history), and turns Remote \
-         Control back on if that setting is on. Refused while documents in \
-         Kognit's editor have unsaved changes. Works with the screen locked.",
+         Control back on if that setting is on. An open review comes back \
+         too. Refused while documents in Kognit's editor have unsaved \
+         changes, and while a background command is running (a restart \
+         stops them all: stop yours with stop_command first). Works with \
+         the screen locked.",
         json!({ "type": "object", "properties": {}, "additionalProperties": false }),
     ));
     let tools: Vec<Value> = TOOLS
