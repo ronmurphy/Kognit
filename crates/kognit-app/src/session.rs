@@ -37,6 +37,71 @@ pub struct FolderSession {
     /// load sessions, like Claude Code, picks up with its full memory.
     #[serde(default)]
     pub acp_session: Option<String>,
+    /// The current review and files waiting behind it. The app checks each
+    /// file against disk before restoring it, so an old review never
+    /// overwrites work made after the session was saved.
+    #[serde(default)]
+    pub pending_reviews: PendingReviews,
+}
+
+/// A review that can be put back after the app closes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingReviews {
+    #[serde(default)]
+    pub current: Option<PendingReview>,
+    #[serde(default)]
+    pub queued: Vec<PendingReview>,
+    #[serde(default)]
+    pub taken: usize,
+}
+
+/// File-backed data needed to reconstruct a review. `decisions` is present
+/// only for the review that was on screen; queued files have not been marked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingReview {
+    pub path: PathBuf,
+    pub before: String,
+    pub after: String,
+    pub applied: bool,
+    #[serde(default)]
+    pub decisions: Option<Vec<ReviewDecision>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReviewDecision {
+    Pending,
+    Accepted,
+    Rejected,
+}
+
+impl PendingReview {
+    /// A review is safe to restore only while its expected on-disk version
+    /// still exists at a path inside the folder it belongs to.
+    pub fn matches_disk(&self, root: &Path) -> bool {
+        if !self.path.is_absolute() {
+            return false;
+        }
+        let Ok(root) = std::fs::canonicalize(root) else {
+            return false;
+        };
+        let Ok(path) = std::fs::canonicalize(&self.path) else {
+            return false;
+        };
+        if !path.starts_with(root) {
+            return false;
+        }
+        let expected = if self.applied {
+            &self.after
+        } else {
+            &self.before
+        };
+        std::fs::read_to_string(path)
+            .is_ok_and(|text| normalize_line_endings(&text) == normalize_line_endings(expected))
+    }
+}
+
+fn normalize_line_endings(text: &str) -> String {
+    text.replace("\r\n", "\n")
 }
 
 impl FolderSession {
@@ -120,6 +185,7 @@ mod tests {
             active_file: Some(root.join("b.rs")),
             chat_id: Some("20261110-1".into()),
             acp_session: Some("abc".into()),
+            pending_reviews: PendingReviews::default(),
         };
         session.save(&root).unwrap();
         assert!(root.join(".kognit/session.toml").is_file());
@@ -170,5 +236,53 @@ mod tests {
             FolderSession::load(&new, &settings),
             FolderSession::default()
         );
+    }
+
+    #[test]
+    fn pending_reviews_round_trip_and_are_rejected_when_disk_is_stale() {
+        let root = temp_root("reviews");
+        let path = root.join("src/a.rs");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "before\r\n").unwrap();
+        let review = PendingReview {
+            path: path.clone(),
+            before: "before\n".into(),
+            after: "after\n".into(),
+            applied: false,
+            decisions: Some(vec![ReviewDecision::Accepted]),
+        };
+        assert!(review.matches_disk(&root), "CRLF is equivalent to LF");
+        let session = FolderSession {
+            pending_reviews: PendingReviews {
+                current: Some(review.clone()),
+                queued: Vec::new(),
+                taken: 0,
+            },
+            ..FolderSession::default()
+        };
+        session.save(&root).unwrap();
+        assert_eq!(FolderSession::load(&root, &Settings::default()), session);
+
+        std::fs::write(&path, "newer\n").unwrap();
+        assert!(
+            !review.matches_disk(&root),
+            "newer disk edits invalidate it"
+        );
+    }
+
+    #[test]
+    fn pending_review_cannot_restore_a_path_outside_its_folder() {
+        let root = temp_root("review-root");
+        let other = temp_root("review-other");
+        let path = other.join("a.rs");
+        std::fs::write(&path, "before\n").unwrap();
+        let review = PendingReview {
+            path,
+            before: "before\n".into(),
+            after: "after\n".into(),
+            applied: false,
+            decisions: None,
+        };
+        assert!(!review.matches_disk(&root));
     }
 }

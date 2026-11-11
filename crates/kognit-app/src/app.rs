@@ -78,9 +78,8 @@ pub struct KognitApp {
     pending_close: Option<usize>,
     /// The window was asked to close while tabs had unsaved changes.
     pending_quit: bool,
-    /// The restart was asked for by the agent's `restart_kognit` tool,
-    /// whose answer already said that an open review is lost: don't also
-    /// ask about the review at the computer, where nobody may be.
+    /// The restart was asked for by the agent's `restart_kognit` tool:
+    /// don't also ask about a review at the computer, where nobody may be.
     review_warning_waived: bool,
     /// The user chose to quit anyway; let the next close request through.
     quit_confirmed: bool,
@@ -190,6 +189,9 @@ pub struct KognitApp {
     review_set_active: bool,
     /// "Reject all files" was clicked once and waits for its second click.
     reject_all_armed: bool,
+    /// `review_key` of the review as it was last written to the session
+    /// file: a different key now means there is something to write.
+    review_key_saved: u64,
     /// Development aid: a prompt from `KOGNIT_DEV_PROMPT` to send on the
     /// first frame, so the chat pipeline can be exercised without typing
     /// (pair it with `tools/fake-claude.py`). Consumed once.
@@ -296,6 +298,7 @@ impl KognitApp {
             review_taken: 0,
             review_set_active: false,
             reject_all_armed: false,
+            review_key_saved: 0,
             dev_prompt: std::env::var("KOGNIT_DEV_PROMPT")
                 .ok()
                 .filter(|p| !p.is_empty()),
@@ -352,7 +355,9 @@ impl KognitApp {
         };
         self.session = crate::session::FolderSession::load(&root, &self.settings);
         self.restore_tabs();
-        if !self.reopen_last_chat(ctx) && self.settings.remote_control {
+        let stale_reviews = self.restore_pending_reviews(&root);
+        let reopened = self.reopen_last_chat(ctx);
+        if !reopened && self.settings.remote_control {
             // Nothing to reopen, but the user wants to be reachable from
             // the phone: start the agent now, and it turns Remote Control
             // on.
@@ -360,6 +365,24 @@ impl KognitApp {
             let agent = self.agent_context();
             self.chat.start_agent(ctx, &agent);
         }
+        let restored = self.review_waiting();
+        if restored > 0 {
+            self.chat.info(format!(
+                "The review that was open in this folder is back: {restored} changed \
+                 file(s) waiting, with the changes marked as you left them."
+            ));
+            self.status = format!("Review restored: {restored} file(s) waiting");
+        }
+        if stale_reviews > 0 {
+            self.chat.info(format!(
+                "{stale_reviews} file(s) of the saved review were left out: the file has \
+                 changed since. It is as it is on disk now; `git diff` shows what is in it."
+            ));
+        }
+        // The session file now says what is really waiting (what was left
+        // out is gone from it).
+        self.review_key_saved = 0;
+        self.sync_saved_reviews();
     }
 
     /// Reopen the files that were open in this folder last time (missing
@@ -528,6 +551,202 @@ impl KognitApp {
         }
     }
 
+    /// A number that changes whenever the review to be saved does: which
+    /// files wait, and how each change of the one on screen is marked.
+    /// The texts are not hashed, only their lengths: comparing megabytes
+    /// on every frame is what this number is there to avoid.
+    fn review_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        if let Some((path, review, applied)) = &self.review {
+            (path, applied, review.before().len(), review.after().len()).hash(&mut hasher);
+            for hunk in &review.hunks {
+                // An enum has no `Hash` of its own here; its number does.
+                (hunk.decision as u8).hash(&mut hasher);
+            }
+        }
+        for change in &self.review_queue {
+            (
+                &change.path,
+                change.applied,
+                change.before.len(),
+                change.after.len(),
+            )
+                .hash(&mut hasher);
+        }
+        (self.review_queue.len(), self.review_taken).hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Write the review to the folder's session file if it has changed
+    /// since it was last written (a change marked, a file finished, a new
+    /// one queued). Called every frame; it costs a hash unless there is
+    /// something to write.
+    fn sync_saved_reviews(&mut self) {
+        let key = self.review_key();
+        if key != self.review_key_saved {
+            self.session.pending_reviews = self.pending_reviews_snapshot();
+            self.write_session();
+            self.review_key_saved = key;
+        }
+    }
+
+    /// How many of the files waiting for review would not come back after
+    /// a restart: a document with no file, or one too large to keep in
+    /// the session file. Those are what a question before closing is for.
+    fn reviews_not_saved(&self) -> usize {
+        let saved = self.pending_reviews_snapshot();
+        let kept = usize::from(saved.current.is_some()) + saved.queued.len();
+        self.review_waiting().saturating_sub(kept)
+    }
+
+    /// The review as it is saved: the file on screen with its marks, and
+    /// the files waiting behind it.
+    fn pending_reviews_snapshot(&self) -> crate::session::PendingReviews {
+        use crate::session::{PendingReview, PendingReviews, ReviewDecision as SavedDecision};
+
+        // Both texts of a file go into the session file: past this size
+        // it is not kept, and that review is lost with a restart as all
+        // of them used to be.
+        const MAX_BYTES: usize = 2 * 1024 * 1024;
+        let fits = |before: &str, after: &str| before.len() + after.len() <= MAX_BYTES;
+        let current = self.review.as_ref().and_then(|(path, review, applied)| {
+            if !fits(review.before(), review.after()) {
+                return None;
+            }
+            Some(PendingReview {
+                path: path.clone()?,
+                before: review.before().to_owned(),
+                after: review.after().to_owned(),
+                applied: *applied,
+                decisions: Some(
+                    review
+                        .hunks
+                        .iter()
+                        .map(|hunk| match hunk.decision {
+                            Decision::Pending => SavedDecision::Pending,
+                            Decision::Accepted => SavedDecision::Accepted,
+                            Decision::Rejected => SavedDecision::Rejected,
+                        })
+                        .collect(),
+                ),
+            })
+        });
+        let queued = self
+            .review_queue
+            .iter()
+            .filter(|change| fits(&change.before, &change.after))
+            .filter_map(|change| {
+                Some(PendingReview {
+                    path: change.path.clone()?,
+                    before: change.before.clone(),
+                    after: change.after.clone(),
+                    applied: change.applied,
+                    decisions: None,
+                })
+            })
+            .collect();
+        PendingReviews {
+            taken: if current.is_some() {
+                self.review_taken
+            } else {
+                0
+            },
+            current,
+            queued,
+        }
+    }
+
+    /// Restore only file-backed entries whose expected version is still on
+    /// disk. A changed file is left alone and omitted from the queue.
+    fn restore_pending_reviews(&mut self, root: &Path) -> usize {
+        use crate::session::ReviewDecision as SavedDecision;
+
+        let saved = self.session.pending_reviews.clone();
+        let had_current = saved.current.is_some();
+        let taken = saved.taken;
+        let mut stale = 0;
+        let mut valid = VecDeque::new();
+        for item in saved.current.into_iter().chain(saved.queued) {
+            if !item.matches_disk(root) {
+                stale += 1;
+                continue;
+            }
+            let mut review = DiffReview::new(item.before.clone(), item.after.clone());
+            if review.is_empty() {
+                stale += 1;
+                continue;
+            }
+            if let Some(decisions) = &item.decisions {
+                if decisions.len() != review.hunks.len() {
+                    stale += 1;
+                    continue;
+                }
+                for (hunk, decision) in review.hunks.iter_mut().zip(decisions) {
+                    hunk.decision = match decision {
+                        SavedDecision::Pending => Decision::Pending,
+                        SavedDecision::Accepted => Decision::Accepted,
+                        SavedDecision::Rejected => Decision::Rejected,
+                    };
+                }
+            }
+            valid.push_back((item, review));
+        }
+
+        self.review_queue.clear();
+        self.review = None;
+        self.review_taken = 0;
+        while let Some((item, mut review)) = valid.pop_front() {
+            let change = FileChange {
+                path: Some(item.path.clone()),
+                before: item.before,
+                after: item.after,
+                applied: item.applied,
+            };
+            if self.editor.open(&item.path).is_err() {
+                stale += 1;
+                continue;
+            }
+            let Some(index) = self.editor.find(&item.path) else {
+                stale += 1;
+                continue;
+            };
+            self.editor.set_active(index);
+            let expected = if item.applied {
+                &change.after
+            } else {
+                &change.before
+            };
+            if self.editor.doc.text() != *expected {
+                stale += 1;
+                continue;
+            }
+            // A file whose marks were not saved (it was waiting, not on
+            // screen) starts as any review does: an agent's own edits
+            // accepted until rejected, a proposal undecided. Starting an
+            // agent's edits as undecided would have Finish revert them.
+            if item.decisions.is_none() && item.applied {
+                review.set_all(Decision::Accepted);
+            }
+            self.review = Some((change.path.clone(), review, change.applied));
+            self.review_taken = if had_current { taken.max(1) } else { 1 };
+            self.review_queue
+                .extend(valid.into_iter().map(|(queued, _)| FileChange {
+                    path: Some(queued.path),
+                    before: queued.before,
+                    after: queued.after,
+                    applied: queued.applied,
+                }));
+            let mut restored_changes = vec![change];
+            restored_changes.extend(self.review_queue.iter().cloned());
+            self.changes
+                .record_run("Restored review", &restored_changes);
+            crate::layout::activate(&mut self.layout, crate::layout::Pane::Editor);
+            return stale;
+        }
+        stale
+    }
+
     /// Close tab `i`, asking first if it has unsaved changes.
     fn request_close_tab(&mut self, i: usize) {
         match self.editor.pane_mut(i) {
@@ -662,8 +881,8 @@ impl KognitApp {
 
     /// The user asked for another folder, or for none (the File menu, the
     /// palette). A chat belongs to its folder, so the one on screen ends
-    /// with it; if that would cut off a running turn or drop a review, ask
-    /// first (`folder_dialog`).
+    /// with it; if that would cut off a running turn, leave pending reviews,
+    /// or carry running background jobs into another folder, ask first.
     fn request_folder(&mut self, change: FolderChange, ctx: &egui::Context) {
         // Canonical paths make "is this the open folder?" a plain comparison.
         let change = match change {
@@ -676,10 +895,22 @@ impl KognitApp {
                 self.files.refresh();
             }
             FolderChange::Close if self.files.root().is_none() => {}
-            _ if self.chat.is_busy() || self.review_waiting() > 0 => {
+            // A running turn is cut off, and a review that cannot be
+            // saved is lost: ask first.
+            _ if self.chat.is_busy() || self.reviews_not_saved() > 0 => {
                 self.pending_folder = Some(change);
             }
-            _ => self.change_folder(change, ctx),
+            _ => {
+                // Background commands lose nothing: they run on, listed
+                // in Tasks. Worth a line, not a question.
+                let running = self.tasks.running_backgrounds().len();
+                self.change_folder(change, ctx);
+                if running > 0 {
+                    self.status = format!(
+                        "{running} background command(s) from the other folder keep running (Tasks pane)"
+                    );
+                }
+            }
         }
     }
 
@@ -694,8 +925,10 @@ impl KognitApp {
         self.chat.save_now();
         self.remember_open_chat();
         self.save_session();
-        // 2. Drop what belongs to the old folder's agent: a review (its
-        //    changes stay on disk) and the notes kept for the turn's review.
+        self.sync_saved_reviews();
+        // 2. Take what belongs to the old folder off the screen: a review
+        //    (saved just now, and back when the folder is opened again)
+        //    and the notes kept for the turn's review.
         self.review = None;
         self.review_queue.clear();
         self.review_taken = 0;
@@ -728,8 +961,8 @@ impl KognitApp {
         }
     }
 
-    /// The question `request_folder` leaves when leaving the folder would
-    /// stop a running turn or drop a review.
+    /// The question `request_folder` leaves before stopping a turn, leaving
+    /// pending reviews, or carrying background jobs into another folder.
     fn folder_dialog(&mut self, ctx: &egui::Context) {
         let Some(change) = self.pending_folder.clone() else {
             return;
@@ -738,6 +971,7 @@ impl KognitApp {
             FolderChange::Open(_) => ("Open another folder?", "Open it anyway"),
             FolderChange::Close => ("Close this folder?", "Close it anyway"),
         };
+        let jobs = self.tasks.running_backgrounds();
         let mut decision: Option<bool> = None; // Some(true)=go on, Some(false)=stay
         egui::Window::new(title)
             .collapsible(false)
@@ -750,9 +984,15 @@ impl KognitApp {
                         self.chat.speaker()
                     ));
                 }
-                let waiting = self.review_waiting();
-                if waiting > 0 {
-                    ui.label(review_warning(waiting, "Leaving this folder"));
+                let lost = self.reviews_not_saved();
+                if lost > 0 {
+                    ui.label(review_warning(lost, "Leaving this folder"));
+                }
+                if !jobs.is_empty() {
+                    ui.label(background_jobs_warning(
+                        &jobs,
+                        "They keep running, and stay in the Tasks pane.",
+                    ));
                 }
                 ui.horizontal(|ui| {
                     if ui.button(go).clicked() {
@@ -3040,18 +3280,23 @@ impl KognitApp {
             let mut decision: Option<bool> = None; // Some(true)=quit, Some(false)=stay
                                                    // The same question serves Quit and Restart; only the words differ.
             let verb = if self.restarting { "restart" } else { "quit" };
-            // Changes still in the review: closing keeps them on disk but
-            // drops the review, so they would go unreviewed.
+            // A review is saved with the folder and comes back; only the
+            // files of it that cannot be saved are worth a question.
             let waiting = if self.review_warning_waived {
                 0
             } else {
-                self.review_waiting()
+                self.reviews_not_saved()
             };
             let title = if names.is_empty() {
-                "Review still open"
+                if waiting > 0 {
+                    "Review still open"
+                } else {
+                    "Commands still running"
+                }
             } else {
                 "Unsaved changes"
             };
+            let jobs = self.tasks.running_backgrounds();
             egui::Window::new(title)
                 .collapsible(false)
                 .resizable(false)
@@ -3068,9 +3313,16 @@ impl KognitApp {
                         };
                         ui.label(review_warning(waiting, verb));
                     }
+                    if !jobs.is_empty() {
+                        let effect = if self.restarting {
+                            "Restarting stops them; they are not started again."
+                        } else {
+                            "Quitting stops them."
+                        };
+                        ui.label(background_jobs_warning(&jobs, effect));
+                    }
                     ui.horizontal(|ui| {
                         if names.is_empty() {
-                            // Only the review is at stake: nothing to save.
                             let anyway = if self.restarting {
                                 "Restart anyway"
                             } else {
@@ -3079,7 +3331,12 @@ impl KognitApp {
                             if ui.button(anyway).clicked() {
                                 decision = Some(true);
                             }
-                            if ui.button("Back to the review").clicked() {
+                            let back = if waiting > 0 {
+                                "Back to the review"
+                            } else {
+                                "Keep working"
+                            };
+                            if ui.button(back).clicked() {
                                 decision = Some(false);
                             }
                             return;
@@ -4373,6 +4630,12 @@ impl eframe::App for KognitApp {
         // That save may have given the chat its file just now.
         self.remember_open_chat();
         self.save_session();
+        self.sync_saved_reviews();
+        // Nothing Kognit started is left running behind it.
+        let stopped = crate::shell::stop_everything();
+        if stopped > 0 {
+            tracing::info!("stopped {stopped} running command(s) on the way out");
+        }
         self.settings.layout_json = crate::layout::save(&self.layout);
         if let Err(e) = self.settings.save() {
             tracing::warn!("could not save settings: {e}");
@@ -4575,12 +4838,15 @@ impl eframe::App for KognitApp {
             }
         });
 
-        // A close request with unsaved tabs, or with changes still waiting
-        // for review (closing drops the review), is turned into a question.
-        let review_at_stake = self.review_waiting() > 0 && !self.review_warning_waived;
-        if ctx.input(|i| i.viewport().close_requested())
+        // A close request is turned into a question when closing would
+        // lose something: unsaved tabs, a review that cannot be saved, or
+        // background commands, which are stopped.
+        let close_asked = ctx.input(|i| i.viewport().close_requested());
+        if close_asked
             && !self.quit_confirmed
-            && (!self.editor.dirty().is_empty() || review_at_stake)
+            && (!self.editor.dirty().is_empty()
+                || (self.reviews_not_saved() > 0 && !self.review_warning_waived)
+                || !self.tasks.running_backgrounds().is_empty())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pending_quit = true;
@@ -4679,6 +4945,16 @@ impl eframe::App for KognitApp {
         self.tool_window(ctx);
         self.folder_dialog(ctx);
         self.phone_window(ctx);
+        // A change marked or a file finished changes the review with no
+        // other event to save it on: look every frame (a hash, usually).
+        self.sync_saved_reviews();
+        crate::restart::set_running_jobs(
+            self.tasks
+                .running_backgrounds()
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect(),
+        );
         // The palette offers whichever Remote Control switch applies.
         self.palette
             .set_hidden(vec![if self.chat.remote_control_link().is_some() {
@@ -4760,7 +5036,24 @@ fn review_warning(files: usize, verb: &str) -> String {
         format!("{files} changed files are")
     };
     format!(
-        "{what} still waiting for your review. {verb} now keeps the changes on \
-         disk but drops the review; you can still check them with git diff."
+        "{what} waiting for your review and cannot be kept for next time (a document \
+         with no file, or a very large one). {verb} now keeps the changes as they are \
+         but drops that review."
     )
+}
+
+/// The line about running background commands in those questions: how
+/// many, their names, and what the step about to be taken does to them.
+fn background_jobs_warning(jobs: &[(String, String)], effect: &str) -> String {
+    let names = jobs
+        .iter()
+        .map(|(name, _)| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let what = if jobs.len() == 1 {
+        "1 background command is running".to_owned()
+    } else {
+        format!("{} background commands are running", jobs.len())
+    };
+    format!("{what}: {names}. {effect}")
 }

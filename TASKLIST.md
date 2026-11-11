@@ -4,8 +4,6 @@ Finished items are taken off this list; `CHANGELOG.md` keeps what was done and w
 
 ## Next (agreed 2026-11-10)
 
-- [ ] check what happens to a job the agent started in the background when Kognit restarts or changes folder, and warn before either when one is known to be running
-- [ ] keep an open review across a restart (today the changes stay on disk but the review is lost)
 
 ## Later
 

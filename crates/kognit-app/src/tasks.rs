@@ -338,6 +338,25 @@ impl Tasks {
         self.lock().named.iter().map(|n| n.name.clone()).collect()
     }
 
+    /// The background commands that are still running, as name and
+    /// command: the agent's (`start_command`, `run_project_tool`) and the
+    /// user's own from the Tools menu alike. Closing Kognit stops them
+    /// all, so all of them are what a warning has to name.
+    pub fn running_backgrounds(&self) -> Vec<(String, String)> {
+        let inner = self.lock();
+        inner
+            .named
+            .iter()
+            .filter_map(|named| {
+                let task = inner
+                    .list
+                    .iter()
+                    .find(|task| task.id == named.id && task.is_running())?;
+                Some((named.name.clone(), task.command.clone()))
+            })
+            .collect()
+    }
+
     /// How many log lines of the named command have been read.
     pub fn read_mark(&self, name: &str) -> usize {
         self.lock()
@@ -786,5 +805,28 @@ mod tests {
         assert_eq!(format_elapsed(Duration::from_millis(3210)), "3.2s");
         assert_eq!(format_elapsed(Duration::from_secs(65)), "1m 05s");
         assert_eq!(format_elapsed(Duration::from_secs(3720)), "1h 02m");
+    }
+
+    #[test]
+    fn running_backgrounds_are_the_named_commands_still_running() {
+        let tasks = Tasks::default();
+        let agent = tasks.start("cargo run", Source::Api);
+        tasks.set_name(agent, "server");
+        let user = tasks.start("godot --path .", Source::User);
+        tasks.set_name(user, "run-game");
+        let finished = tasks.start("echo done", Source::Api);
+        tasks.set_name(finished, "done");
+        tasks.finish(finished, State::Exited(Some(0)));
+        // A command the agent is waiting for (`run_command`) has no name:
+        // it is not a background one.
+        tasks.start("cargo build", Source::Api);
+
+        assert_eq!(
+            tasks.running_backgrounds(),
+            vec![
+                ("server".into(), "cargo run".into()),
+                ("run-game".into(), "godot --path .".into())
+            ]
+        );
     }
 }

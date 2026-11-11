@@ -3213,7 +3213,9 @@ pub fn start_background(
     // call finds it.
     let id = tasks.start(&shown_command(command, &env), source);
     tasks.set_name(id, name);
+    publish_running_jobs(tasks);
     let task = (tasks.clone(), id);
+    let snapshot_tasks = tasks.clone();
     // Owned copies to move into the task: it outlives this call.
     let (root, command) = (root.to_path_buf(), command.to_owned());
     // `spawn` runs the command on its own; the caller carries on.
@@ -3227,8 +3229,22 @@ pub fn start_background(
             Some(task),
         )
         .await;
+        publish_running_jobs(&snapshot_tasks);
     });
     Ok(id)
+}
+
+/// Tell `restart.rs` which background commands are running now. Done here
+/// as each one starts and ends, and not only by the window each frame: a
+/// window that is not drawing (a locked screen) would leave the list old.
+fn publish_running_jobs(tasks: &crate::tasks::Tasks) {
+    crate::restart::set_running_jobs(
+        tasks
+            .running_backgrounds()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect(),
+    );
 }
 
 /// How long a tool started from the Tools menu may run, in seconds: the

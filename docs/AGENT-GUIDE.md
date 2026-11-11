@@ -375,8 +375,11 @@ is the client. What it does around you:
     long. It asks the user on an approval card first.
   - `start_command(command, name)`: the same for what keeps running (a dev
     server, a watcher): it returns after a few seconds and goes on in the
-    background, in the Tasks pane. `read_command_output(name)` shows what
-    it printed since the last read; `stop_command(name)` ends it.
+        background, in the Tasks pane. `read_command_output(name)` shows what
+    it printed since the last read; `stop_command(name)` ends it. It does
+    not outlive Kognit: when Kognit quits or restarts, every command it
+    was running is stopped, and the new Kognit knows nothing of it. Start
+    it again after a restart if you still need it.
   - These command tools set the project's `[env]` variables
     (`kognit.toml`) for what they run, shown on the card; commands in
     your own shell do not get them. A project whose rules ask for a
@@ -433,9 +436,12 @@ is the client. What it does around you:
     Kognit reopens this conversation and, if the setting is on, turns
     Remote Control back on in a new session of the same name. Refused
     while the editor has unsaved changes. Works with the screen locked.
-    A review the user has not finished is lost with the restart (the
-    changes stay on disk); the tool's answer says so when one is open:
-    pass that on, so the user checks `git diff`.
+        A review the user has not finished is saved and comes back after the
+    restart, less any file that changed on disk meanwhile. Refused while
+    a background command is running (yours from `start_command` or
+    `run_project_tool`, or one the user started from the Tools menu): a
+    restart stops them all, so stop yours first (`stop_command`) and tell
+    the user about theirs.
   - `read_log`, `get_selection` (what the user has highlighted),
     `screenshot` (the Kognit window as it is now), `remember`,
     `forget`, `recall` for `.kognit/memory.md`, and `todo_add`,

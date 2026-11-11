@@ -52,8 +52,27 @@ static UNSAVED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// How many changed files wait in the review (the one on screen and those
 /// queued behind it), as the window last drew. Kept here like `UNSAVED`,
-/// so `restart_kognit` can warn the agent: a restart drops the review.
+/// so `restart_kognit` can tell the agent which reviews will be restored.
 static REVIEW_WAITING: AtomicUsize = AtomicUsize::new(0);
+
+/// The names of the background commands that are running (the agent's
+/// and the user's own), so `restart_kognit` can refuse while a restart
+/// would stop them. Written when one starts or ends, and by the app each
+/// frame.
+static RUNNING_JOBS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The background commands that are running now, by name.
+pub fn set_running_jobs(jobs: Vec<String>) {
+    *RUNNING_JOBS.lock().unwrap_or_else(|e| e.into_inner()) = jobs;
+}
+
+/// The names last given to `set_running_jobs`.
+pub fn running_jobs() -> Vec<String> {
+    RUNNING_JOBS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
 
 /// The app, each frame: how many files wait for review.
 pub fn set_review_waiting(files: usize) {
@@ -130,6 +149,9 @@ pub fn from_tool(window: egui::Context) {
             return; // it closed after all; `main` restarts it
         }
         tracing::info!("restart: the window is not drawing, so restarting from here");
+        // This way out skips the window's own goodbye (`on_exit`), so
+        // what that would stop is stopped here.
+        crate::shell::stop_everything();
         start_again();
         std::process::exit(0);
     });
@@ -269,5 +291,12 @@ mod tests {
         assert_eq!(process_state("42 (kognit) S 1 42"), Some('S'));
         assert_eq!(process_state("42 (odd) name)) Z 1"), Some('Z'));
         assert_eq!(process_state("garbage"), None);
+    }
+
+    #[test]
+    fn agent_job_snapshot_can_be_read_by_restart_check() {
+        set_running_jobs(vec!["server".into()]);
+        assert_eq!(running_jobs(), ["server"]);
+        set_running_jobs(Vec::new());
     }
 }

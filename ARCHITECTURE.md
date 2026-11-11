@@ -1180,16 +1180,27 @@ was started in, so a chat cannot follow the user to another folder; and
 a second Kognit, on another folder, must not undo what the first noted.
 So what was open in a folder is kept in the folder: `.kognit/session.toml`
 holds its tabs (`open_files`, `active_file`) and its chat (`chat_id`,
-`acp_session`). The app holds the open folder's `FolderSession`, brings
-it up to date (`save_session` for tabs, `remember_open_chat` each frame)
-and writes it when it differs. `enter_folder` opens a folder, loads its
-session, restores the tabs and calls `reopen_last_chat`; start-up
+`acp_session`), and the review that is open: for the file on screen and
+each file waiting, its path, both texts, whether the agent had already
+written it, and for the one on screen how each change is marked. The app
+holds the open folder's `FolderSession`, brings it up to date
+(`save_session` for tabs, `remember_open_chat` and `sync_saved_reviews`
+each frame) and writes it when it differs. The review is checked by a
+hash of what identifies it (paths, lengths, marks), so a frame with
+nothing new costs no copying of texts. `enter_folder` opens a folder,
+loads its session, restores the tabs and the review and calls
+`reopen_last_chat`. A file of the review is restored only if it is
+inside the folder and its text on disk is still the one the review
+expects (the agent's version for an edit already written, the old one
+for a proposal); otherwise it is left out and the user is told. Start-up
 (`kognit`, which opens `last_workspace`, or `kognit <folder>`) and File ▸
 Open Folder both go through it. `request_folder` asks first when a turn
-is running or a review is open (`folder_dialog`), then `change_folder`
-brings the session file up to date, drops the review and the turn's
-notes, clears the chat (which ends the agent), closes the saved tabs and
-enters the new folder. Opening the folder that is already open only
+is running or part of a review cannot be saved (`folder_dialog`), then
+`change_folder` brings the session file up to date, takes the review off
+the screen (it is in the session file, and returns with the folder) and
+drops the turn's notes, clears the chat (which ends the agent), closes
+the saved tabs and enters the new folder. Background commands are not
+touched by a change of folder: they run on, listed in Tasks. Opening the folder that is already open only
 re-reads it.
 
 The settings file used to hold this (`open_files`, `active_file`,
@@ -1215,8 +1226,21 @@ each frame (then it is File ▸ Restart). If the window does not draw within
 two more seconds (`window_drawing`), the app will not see the flag until
 the screen is unlocked, so the tools' thread calls `start_again` and
 `process::exit` itself. Nothing is lost by skipping `on_exit`: the folder,
-tabs and open chat are saved as they change, and the agent keeps its own
-transcript. The agent process ends with Kognit (its stdin closes).
+tabs, open review and open chat are saved as they change, and the agent
+keeps its own transcript. The agent process ends with Kognit (its stdin
+closes).
+
+**What Kognit started ends with Kognit** (`shell::stop_everything`). A
+command runs as a child of `sh`, in a process group of its own. When
+Kognit went, nothing ended that group: a job that prints died soon after,
+writing to a pipe with no reader, but a quiet one (a server, a game)
+ran on as an orphan that no Kognit knew of (seen on 2026-11-10 with a
+`sleep` and File ▸ Restart). So every running command's group leader is
+on a list (`Running`, a guard that takes itself off the list when
+dropped), and on the way out (`on_exit`, and the tool's own exit when
+the window is not drawing) each group is killed. Because closing now
+really stops them, closing asks first when a background command is
+running, and `restart_kognit` refuses.
 
 **Remote Control at start** (`acp::turn_on_remote_control`). With the
 setting on, `acp::start` gets the session name. After session/new or

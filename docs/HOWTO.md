@@ -22,8 +22,10 @@ Open the other folder the same way. Kognit then:
 2. closes the saved tabs (tabs with unsaved changes stay open),
 3. brings up the other folder's own tabs and chat.
 
-If the agent is still working, or changed files still wait for your
-review, Kognit asks before it switches.
+If the agent is still working, Kognit asks before it switches. A review
+that is open is kept with the folder and comes back when you open the
+folder again. Background commands keep running and stay listed in
+**Tasks**.
 
 To come back, use **File ▸ Open Recent**. Your chat resumes by itself.
 
@@ -99,8 +101,10 @@ to click a second time, since it undoes a whole run of work.
 Rejected changes are put back as they were, and the agent is told which
 ones.
 
-A review is not kept across a restart: Kognit warns you first, and the
-changes stay on disk, so `git diff` still shows them.
+A review is kept across a restart: the files still waiting come back,
+with each change marked as you left it. A file that has changed on disk
+in the meantime is left out (Kognit says so), since the review no longer
+describes it.
 
 ## Away from the computer
 
@@ -132,7 +136,8 @@ unlock.
 
 After installing a new build, choose **File ▸ Restart Kognit**. It comes
 back with the same folder, tabs and chat. Kognit asks first about
-unsaved files and about a review that is still open.
+unsaved files, and about background commands that are still running:
+closing Kognit stops them.
 
 ### Save a window layout
 

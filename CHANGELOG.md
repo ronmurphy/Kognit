@@ -9,7 +9,56 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### Accept all files, Reject all files - commit: pending
+### A review survives a restart; commands do not outlive Kognit - commit: pending
+- The third of Copilot's branches (`feature/durable-agent-state`), and
+  the two items that were next on the list. It needed the most change.
+- **What a restart really did to a background job**, tried first with
+  Brad: a job that prints (a loop with `echo`) died within seconds of
+  Kognit closing; a quiet one (`sleep 613`, started with
+  `start_command`) was still running after File ▸ Restart, an orphan
+  that the new Kognit knew nothing about. Nothing warned before, and
+  nothing was said after.
+- So the fix is not only a warning. **Kognit now stops what it
+  started**: when it quits or restarts, every command it is running is
+  killed with everything it started (`shell::stop_everything`).
+  Copilot's branch warned that "restarting stops these jobs", which the
+  test above showed was not true; now it is.
+- **The warning**: quitting or restarting with a background command
+  running asks first, naming them ("1 background command is running:
+  `server`. Restarting stops them; they are not started again."). It
+  covers the agent's commands and the ones started from the Tools menu
+  (Copilot's covered the agent's only; a game started with F5 is
+  stopped just the same). `restart_kognit` refuses while one runs.
+  Changing folder stops nothing, so it does not ask about them: the
+  status line says they keep running.
+- **The review comes back.** The folder's session file holds the file
+  on screen with how each change is marked, and the files waiting.
+  After a restart, or when the folder is opened again, it is all there;
+  a file whose text on disk is no longer the one reviewed is left out,
+  and the chat says so.
+- Changed in review of that part:
+  - Copilot's version copied every waiting file's two texts on every
+    frame to see whether anything had changed. A hash of what
+    identifies the review (paths, lengths, marks) is compared instead,
+    and the texts are copied only when it differs.
+  - A file restored from the waiting list started with every change
+    undecided, also for an agent's own edits, where Finish reverts
+    what is undecided. It now starts as any such review does: accepted
+    until rejected.
+  - Since the review comes back, quitting and restarting no longer ask
+    about it. They ask only if part of it cannot be saved (a document
+    with no file, or texts over 2 MB together).
+- Tried in the test copy: a two-file review with one change rejected,
+  File ▸ Restart (no question), and after it "file 1 of 2" with the
+  rejection still marked; Finish reverted it and brought the second
+  file. Stopping a command's whole process group is a unit test.
+  **Not yet seen for real**: the question before a restart with a
+  command running, and that the command is gone afterwards (the test
+  copy runs inside gamescope, which ends its children itself).
+- Files: `session.rs`, `app.rs`, `shell.rs`, `tasks.rs`, `restart.rs`,
+  `doc_tools.rs`, `mcp.rs`, docs.
+
+### Accept all files, Reject all files - commit: 868b5ee
 - The second of Copilot's branches (`feature/unified-change-review`).
   When an agent changed several files they are reviewed one by one;
   two buttons now finish the file on screen and every file still

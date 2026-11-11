@@ -838,6 +838,15 @@ fn restart_check(workspace: Option<&std::path::Path>) -> Result<String, String> 
             unsaved.join(", ")
         ));
     }
+    let jobs = crate::restart::running_jobs();
+    if !jobs.is_empty() {
+        return Err(format!(
+            "Not restarted: background command(s) are still running ({}). A restart \
+             stops them. Stop the ones you started (stop_command), tell the user about \
+             any they started themselves from the Tools menu, then ask again.",
+            jobs.join(", ")
+        ));
+    }
     let program = crate::restart::program()?;
     let settings = crate::config::Settings::load();
     let phone = if settings.remote_control {
@@ -851,15 +860,14 @@ fn restart_check(workspace: Option<&std::path::Path>) -> Result<String, String> 
          by itself."
             .to_owned()
     };
-    // An open review does not stop the restart (from the phone it could
-    // never be finished first), but it is lost with it: say so, so the
-    // agent tells the user what to check.
+    // The review is saved with the folder session. Disk matching on startup
+    // prevents restoring an entry after an intervening edit.
     let review = match crate::restart::review_waiting() {
         0 => String::new(),
         n => format!(
             " Note: {n} changed file(s) were still waiting for the user's review. \
-             The restart drops that review; the changes stay on disk. Tell the \
-             user to check them with `git diff` (or the Git pane)."
+             The review is saved and restored on restart only if each file still \
+             matches the reviewed version."
         ),
     };
     Ok(format!(
@@ -1356,12 +1364,22 @@ mod tests {
         let ok = restart_check(None).unwrap();
         assert!(ok.starts_with("Kognit restarts in a few seconds"), "{ok}");
         assert!(!ok.contains("waiting for the user's review"), "{ok}");
-        // An open review does not refuse the restart, but the answer says
-        // that it is lost.
+        // An open review does not refuse the restart; the answer says it is
+        // saved and restored only while the file remains unchanged.
         crate::restart::set_review_waiting(2);
         let ok = restart_check(None).unwrap();
         assert!(ok.contains("2 changed file(s) were still waiting"), "{ok}");
+        assert!(ok.contains("review is saved"), "{ok}");
         crate::restart::set_review_waiting(0);
+
+        crate::restart::set_running_jobs(vec!["server".into()]);
+        let refused = restart_check(None).unwrap_err();
+        assert!(
+            refused.contains("background command(s) are still running"),
+            "{refused}"
+        );
+        assert!(refused.contains("server"), "{refused}");
+        crate::restart::set_running_jobs(Vec::new());
     }
 
     #[tokio::test]

@@ -181,6 +181,9 @@ pub async fn run_registered(
             return Err(msg);
         }
     };
+    // On the list of what is running until this function returns, however
+    // it returns (see `Running`).
+    let _running = Running::note(child.id());
 
     // Read the output as it arrives into a shared buffer, instead of asking
     // for it all at once when the command ends. That way a command that is
@@ -254,6 +257,67 @@ pub async fn run_registered(
         t.finish(*id, state);
     }
     Ok(result)
+}
+
+/// The process groups of the commands running now, by their leader's
+/// process id: what `stop_everything` ends when Kognit closes.
+static RUNNING: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+/// A command's place on the `RUNNING` list. Holding one keeps the command
+/// listed; dropping it (the command ended, or the task waiting for it was
+/// cancelled) takes it off. That is the whole point of making it a value
+/// with a `Drop`: no way out of the function can forget to tidy up.
+struct Running(Option<u32>);
+
+impl Running {
+    fn note(pid: Option<u32>) -> Running {
+        if let Some(pid) = pid {
+            RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push(pid);
+        }
+        Running(pid)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            RUNNING
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|running| *running != pid);
+        }
+    }
+}
+
+/// Stop every command Kognit is running, with everything each started.
+/// Called when Kognit closes (to quit, or to restart).
+///
+/// Without it they would be orphans: a command is a child of `sh`, and
+/// when Kognit goes only `sh` is killed, if anything is. A job that
+/// prints dies soon after, writing to a pipe nobody reads; a quiet one (a
+/// server, a game, `sleep`) runs on with nobody knowing it is there.
+/// Tried on 2026-11-10: a `sleep` started with `start_command` outlived a
+/// File ▸ Restart.
+pub fn stop_everything() -> usize {
+    let running = std::mem::take(&mut *RUNNING.lock().unwrap_or_else(|e| e.into_inner()));
+    for pid in &running {
+        kill_group(*pid);
+    }
+    running.len()
+}
+
+/// End the process group led by `pid`: a command and everything it
+/// started.
+fn kill_group(pid: u32) {
+    // SAFETY: a plain syscall taking two integers; no memory is shared.
+    // The negative pid means "the whole process group", which each
+    // command was given for itself when it was started.
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(-(pid as i32), libc::SIGKILL);
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
 }
 
 /// Kill the command and everything it started. `sh -c` runs the command
@@ -858,6 +922,53 @@ fn panic_details(body: &[&str]) -> (Option<String>, String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A quiet job, the kind that used to outlive Kognit: `sh` with a
+    /// child that prints nothing. Ending its process group ends both.
+    /// (`kill_group` is tried here on a command of the test's own, not
+    /// `stop_everything`: that would end the commands other tests are
+    /// running at the same moment.)
+    #[cfg(unix)]
+    #[test]
+    fn a_commands_process_group_is_ended_whole() {
+        use std::os::unix::process::CommandExt;
+        // A number of its own, so another test's `sleep` is not taken
+        // for this one.
+        let seconds = 86_400 + std::process::id() % 1000;
+        let alive = || {
+            let listed = std::process::Command::new("pgrep")
+                .args(["-f", &format!("^sleep {seconds}$")])
+                .output()
+                .expect("pgrep runs");
+            listed.status.success()
+        };
+        let mut child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("sleep {seconds} & wait"))
+            // Its own group, as `run_shell_with` gives every command.
+            .process_group(0)
+            .spawn()
+            .expect("sh starts");
+        // On the list while it runs, and off it once `listed` is dropped.
+        let listed = Running::note(Some(child.id()));
+        let on_list = |pid: u32| RUNNING.lock().unwrap().contains(&pid);
+        assert!(on_list(child.id()));
+        // Give `sh` a moment to start its child.
+        for _ in 0..100 {
+            if alive() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(alive(), "the command started");
+        kill_group(child.id());
+        let status = child.wait().expect("sh is reaped");
+        assert!(!status.success());
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!alive(), "the child of `sh` is gone too");
+        drop(listed);
+        assert!(!on_list(child.id()));
+    }
 
     #[test]
     fn quoting() {
