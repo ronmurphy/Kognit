@@ -9,7 +9,7 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### A review survives a restart; commands do not outlive Kognit - commit: pending
+### A review survives a restart; commands do not outlive Kognit - commit: d6a8b42
 - The third of Copilot's branches (`feature/durable-agent-state`), and
   the two items that were next on the list. It needed the most change.
 - **What a restart really did to a background job**, tried first with
