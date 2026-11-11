@@ -4566,6 +4566,7 @@ impl eframe::App for KognitApp {
             ctx,
             self.settings.notify,
             self.chat.has_card(),
+            &self.chat.speaker(),
             folder.as_deref(),
         );
         layout::set_visible(&mut self.layout, Pane::Chat, self.settings.show_chat);

@@ -9,7 +9,13 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### A desktop notification when the agent finishes or waits - commit: pending
+### The notification names the agent that is running - commit: pending
+- Brad asked: it said "Claude" whichever agent was in the chat. It now
+  uses the name the chat shows above the agent's replies ("Copilot has
+  finished"), and "The agent" for one that gave no name.
+- Files: `notify.rs`, `app.rs`.
+
+### A desktop notification when the agent finishes or waits - commit: ac3aa62
 - When the agent's turn ends, or an approval card or a question waits,
   and Kognit is not the window in front, the desktop shows "Claude has
   finished" or "Claude is waiting for you" with the folder's name. A

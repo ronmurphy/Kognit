@@ -36,8 +36,9 @@ static CARD: AtomicBool = AtomicBool::new(false);
 static ENABLED: AtomicBool = AtomicBool::new(true);
 /// The egui context, to ask for a frame and to bring the window forward.
 static CONTEXT: OnceLock<egui::Context> = OnceLock::new();
-/// The open folder's name, for the notification's text.
-static FOLDER: Mutex<String> = Mutex::new(String::new());
+/// The agent's name as the chat shows it ("Claude", "Copilot") and the
+/// open folder's name, for the notification's text.
+static NAMES: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
 /// When the last notification was sent.
 static LAST: Mutex<Option<Instant>> = Mutex::new(None);
 
@@ -50,7 +51,7 @@ enum Event {
 
 /// Called by the app on every frame it draws: this is all the checks know
 /// about the window.
-pub fn frame(ctx: &egui::Context, enabled: bool, card: bool, folder: Option<&str>) {
+pub fn frame(ctx: &egui::Context, enabled: bool, card: bool, agent: &str, folder: Option<&str>) {
     // `get_or_init` stores the context the first time and is a cheap
     // look after that.
     CONTEXT.get_or_init(|| ctx.clone());
@@ -58,9 +59,11 @@ pub fn frame(ctx: &egui::Context, enabled: bool, card: bool, folder: Option<&str
     CARD.store(card, Ordering::Relaxed);
     ENABLED.store(enabled, Ordering::Relaxed);
     FRAMES.fetch_add(1, Ordering::Relaxed);
-    let mut name = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
-    if name.as_str() != folder.unwrap_or("") {
-        *name = folder.unwrap_or("").to_owned();
+    // Written only when one of them has changed: this runs every frame.
+    let folder = folder.unwrap_or("");
+    let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    if names.0 != agent || names.1 != folder {
+        *names = (agent.to_owned(), folder.to_owned());
     }
 }
 
@@ -143,8 +146,8 @@ fn send(event: Event) {
         }
         *last = Some(Instant::now());
     }
-    let folder = FOLDER.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    match show(event, &folder) {
+    let (agent, folder) = NAMES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    match show(event, &agent, &folder) {
         // This thread is the check's own, with nothing left to do: it can
         // wait for the click (or for the notification to go away).
         Ok(handle) => handle.wait_for_action(|action| {
@@ -161,8 +164,12 @@ fn send(event: Event) {
 }
 
 /// Hand the notification to the desktop.
-fn show(event: Event, folder: &str) -> notify_rust::error::Result<notify_rust::NotificationHandle> {
-    let (summary, body) = text_for(event, folder);
+fn show(
+    event: Event,
+    agent: &str,
+    folder: &str,
+) -> notify_rust::error::Result<notify_rust::NotificationHandle> {
+    let (summary, body) = text_for(event, agent, folder);
     notify_rust::Notification::new()
         .appname("Kognit")
         .summary(&summary)
@@ -177,10 +184,12 @@ fn show(event: Event, folder: &str) -> notify_rust::error::Result<notify_rust::N
 }
 
 /// The notification's two lines.
-fn text_for(event: Event, folder: &str) -> (String, String) {
+fn text_for(event: Event, agent: &str, folder: &str) -> (String, String) {
+    // Whoever answers the chat: Claude, or another agent by its name.
+    let agent = if agent.is_empty() { "The agent" } else { agent };
     let summary = match event {
-        Event::TurnEnded => "Claude has finished",
-        Event::Waiting => "Claude is waiting for you",
+        Event::TurnEnded => format!("{agent} has finished"),
+        Event::Waiting => format!("{agent} is waiting for you"),
     };
     let what = match event {
         Event::TurnEnded => "The turn has ended",
@@ -191,7 +200,7 @@ fn text_for(event: Event, folder: &str) -> (String, String) {
     } else {
         format!("{what} in {folder}.")
     };
-    (summary.to_owned(), body)
+    (summary, body)
 }
 
 #[cfg(test)]
@@ -225,7 +234,12 @@ mod tests {
     #[test]
     #[ignore]
     fn a_real_notification_reaches_the_desktop() {
-        show(Event::TurnEnded, "a test of Kognit's notifications").expect("shown");
+        show(
+            Event::TurnEnded,
+            "Claude",
+            "a test of Kognit's notifications",
+        )
+        .expect("shown");
     }
 
     #[test]
@@ -238,17 +252,25 @@ mod tests {
     }
 
     #[test]
-    fn the_text_names_the_folder() {
+    fn the_text_names_the_agent_and_the_folder() {
         assert_eq!(
-            text_for(Event::TurnEnded, "ofr"),
+            text_for(Event::TurnEnded, "Claude", "ofr"),
             (
                 "Claude has finished".to_owned(),
                 "The turn has ended in ofr.".to_owned()
             )
         );
+        // Another agent goes by its own name; one with none is "the agent".
         assert_eq!(
-            text_for(Event::Waiting, "").1,
-            "An approval or a question is waiting."
+            text_for(Event::Waiting, "Copilot", ""),
+            (
+                "Copilot is waiting for you".to_owned(),
+                "An approval or a question is waiting.".to_owned()
+            )
+        );
+        assert_eq!(
+            text_for(Event::TurnEnded, "", "x").0,
+            "The agent has finished"
         );
     }
 }
