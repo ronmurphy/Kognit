@@ -9,10 +9,15 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### The notification names the agent that is running - commit: pending
+### The notification names the agent that is running - commit: e8dd5cc
 - Brad asked: it said "Claude" whichever agent was in the chat. It now
   uses the name the chat shows above the agent's replies ("Copilot has
   finished"), and "The agent" for one that gave no name.
+- Seen for real afterwards, on KDE: Brad switched to another window
+  during a turn and got "Claude has finished / The turn has ended in
+  Kognit." with Kognit's icon and name. With Kognit in front, a turn's
+  end showed nothing, as meant. What a click on it does is not yet
+  reported.
 - Files: `notify.rs`, `app.rs`.
 
 ### A desktop notification when the agent finishes or waits - commit: ac3aa62
