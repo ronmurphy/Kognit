@@ -387,6 +387,68 @@ const NEED_APPROVAL: [&str; 9] = [
     "run_project_tool",
 ];
 
+/// The two that ask the project's language server. They show a card only
+/// when a server has to be started (`lsp::needs_start`), so they are not
+/// in `NEED_APPROVAL`, which is for the tools that always ask.
+const LANGUAGE_SERVER: [&str; 2] = ["go_to_definition", "find_references"];
+
+/// Tools that neither show a card nor need one: they only read, or what
+/// they change is in front of the user and easily undone (an insert goes
+/// through the review; a memory note and a to-do item show in their
+/// panes).
+const QUIET: [&str; 17] = [
+    "read_log",
+    "read_command_output",
+    "get_selection",
+    "unsaved_files",
+    "insert_at_cursor",
+    "git_status",
+    "git_diff",
+    "git_log",
+    "git_show",
+    "git_blame",
+    "screenshot",
+    "remember",
+    "recall",
+    "code_map",
+    "project_tools",
+    "todo_add",
+    "todo_done",
+];
+
+/// Tools that change something and show no card of Kognit's own: ending a
+/// running command, deleting a memory note, removing a tool from the
+/// menu, restarting Kognit. If the agent asks its user before calling
+/// one of these, that question is the only one there is, so it is shown.
+///
+/// (`#[cfg(test)]`: only the test below reads this list, to check that
+/// every tool is in one of the four. The program itself needs only the
+/// other three.)
+#[cfg(test)]
+const AGENT_ASKS: [&str; 4] = [
+    "stop_command",
+    "forget",
+    "remove_project_tool",
+    "restart_kognit",
+];
+
+/// Whether Kognit may answer the agent's own "may I call this tool?" for
+/// one of Kognit's tools, without showing it to the user.
+///
+/// An agent in an ask-first mode asks before every tool that is not its
+/// own, Kognit's included. For most of Kognit's tools that question is
+/// noise: it names the tool and nothing else, and the tool then asks
+/// properly itself (a card with the command, the commits, the server) or
+/// has nothing to ask about. So Kognit says yes to it, and the user gets
+/// the one card that tells them something.
+///
+/// A name Kognit does not know gets `false`: the question is shown. A new
+/// tool therefore asks twice until it is put in one of the lists above,
+/// which the test `every_tool_says_who_asks_for_it` insists on.
+pub fn spares_agent_prompt(tool: &str) -> bool {
+    NEED_APPROVAL.contains(&tool) || LANGUAGE_SERVER.contains(&tool) || QUIET.contains(&tool)
+}
+
 /// What those tools answer while the user is away.
 const AWAY: &str = "Not run: the user is away from the computer, working from their \
 phone through Claude Code's Remote Control, and Kognit's approval card for this tool \
@@ -1003,6 +1065,30 @@ fn error_reply(id: Value, code: i64, message: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each tool is in exactly one of the four lists that say who asks
+    /// the user about it, so adding a tool means deciding.
+    #[test]
+    fn every_tool_says_who_asks_for_it() {
+        for tool in TOOLS {
+            let lists = [
+                NEED_APPROVAL.contains(tool),
+                LANGUAGE_SERVER.contains(tool),
+                QUIET.contains(tool),
+                AGENT_ASKS.contains(tool),
+            ];
+            let found = lists.iter().filter(|&&in_list| in_list).count();
+            assert_eq!(found, 1, "`{tool}` is in {found} of the lists");
+        }
+        // And nothing is listed that is not a tool.
+        let listed = NEED_APPROVAL.len() + LANGUAGE_SERVER.len() + QUIET.len() + AGENT_ASKS.len();
+        assert_eq!(listed, TOOLS.len());
+
+        assert!(spares_agent_prompt("run_command"), "it has its own card");
+        assert!(spares_agent_prompt("code_map"), "it only reads");
+        assert!(!spares_agent_prompt("restart_kognit"));
+        assert!(!spares_agent_prompt("not_a_tool_of_ours"));
+    }
 
     /// A server state with no GUI behind it: approvals have nobody to ask
     /// (the receiving end is dropped), so anything needing one is denied.

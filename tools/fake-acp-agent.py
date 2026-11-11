@@ -18,6 +18,11 @@ if any) instead calls that tool on the MCP server Kognit offered in
 session/new, the way Claude Code calls Kognit's tools, and replies with
 the result:  mcp recall   or   mcp run_command {"command": "ls"}
 
+A prompt of the form `ask <tool> [json input] [x<lines>]` asks permission
+for a tool the way Claude Code's adapter does, and replies with Kognit's
+answer:  ask Bash {"command": "make", "description": "Build it"}   or
+ask mcp__kognit__code_map {}   (see handle_ask_prompt).
+
 Right after session/new and session/load it lists its slash commands
 (available_commands_update), remote-control among them, as Claude Code's
 adapter does when signed in with a claude.ai account; --no-commands leaves
@@ -240,6 +245,54 @@ def handle_remote_control(req_id, sid, command):
         "cost": {"amount": 0.05, "currency": "USD"}}})
 
 
+def handle_ask_prompt(req_id, sid, command):
+    """`ask <tool> [json input] [x<lines>]`: ask permission as Claude Code does.
+
+    The request is shaped like the adapter's: the tool's name in
+    `_meta.claudeCode.toolName`, its arguments in `rawInput`, and for Bash
+    a terminal as the only content. The reply says what Kognit answered.
+    `x40` repeats the command's text on 40 lines, for a card that has to
+    scroll:  ask Bash {"command": "echo hi", "description": "Say hi"} x40
+    """
+    parts = command.split(" ", 2)
+    tool = parts[1] if len(parts) > 1 else "Bash"
+    rest = parts[2] if len(parts) > 2 else "{}"
+    lines = 1
+    if " x" in rest and rest.rsplit(" x", 1)[1].isdigit():
+        rest, count = rest.rsplit(" x", 1)
+        lines = int(count)
+    raw_input = json.loads(rest)
+    if lines > 1 and "command" in raw_input:
+        raw_input["command"] = "\n".join(
+            f"{raw_input['command']}  # line {n}" for n in range(1, lines + 1))
+    is_shell = tool == "Bash"
+    tool_call = {
+        "toolCallId": f"call_ask_{int(time.time() * 1000)}",
+        "title": raw_input.get("command", tool) if is_shell else tool,
+        "kind": "execute" if is_shell else "other",
+        "status": "pending",
+        "rawInput": raw_input,
+        "_meta": {"claudeCode": {"toolName": tool}},
+    }
+    if is_shell:
+        tool_call["content"] = [{"type": "terminal", "terminalId": "term_ask"}]
+    notify("session/update", {"sessionId": sid, "update": dict(tool_call, sessionUpdate="tool_call")})
+    started = time.time()
+    outcome = request("session/request_permission", {
+        "sessionId": sid, "toolCall": tool_call,
+        "options": [
+            {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+            {"optionId": "allow_always", "name": "Always allow", "kind": "allow_always"},
+            {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+        ]})["outcome"]
+    notify("session/update", {"sessionId": sid, "update": {
+        "sessionUpdate": "tool_call_update", "toolCallId": tool_call["toolCallId"],
+        "status": "completed"}})
+    answer = outcome.get("optionId", outcome.get("outcome"))
+    chunk(sid, f"Permission for {tool}: {answer}, after {time.time() - started:.1f}s.")
+    respond(req_id, {"stopReason": "end_turn"})
+
+
 def chunk(session_id, text, kind="agent_message_chunk"):
     notify("session/update", {
         "sessionId": session_id,
@@ -267,6 +320,9 @@ def handle_prompt(req_id, params):
         return
     if command.startswith("/remote-control"):
         handle_remote_control(req_id, sid, command)
+        return
+    if command.startswith("ask "):
+        handle_ask_prompt(req_id, sid, command)
         return
     if user_text.startswith("[Note from Kognit") and not command:
         # Kognit's guide by itself (a loaded session that lacks it).

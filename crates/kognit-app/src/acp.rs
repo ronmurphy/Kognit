@@ -839,6 +839,95 @@ fn tool_content_text(items: &[ToolCallContent]) -> String {
         .join("\n")
 }
 
+/// The agent's own name for the tool a permission request is about.
+/// Claude Code's adapter puts it in the request's `_meta`
+/// (`claudeCode.toolName`: "Bash", "mcp__kognit__run_tests"); for an agent
+/// that does not, an MCP tool's title is its name.
+fn asked_tool_name(
+    meta: Option<&serde_json::Map<String, serde_json::Value>>,
+    title: &str,
+) -> Option<String> {
+    let from_meta = meta
+        .and_then(|meta| meta.get("claudeCode"))
+        .and_then(|claude| claude.get("toolName"))
+        .and_then(serde_json::Value::as_str);
+    match from_meta {
+        Some(name) => Some(name.to_owned()),
+        None if title.starts_with("mcp__") => Some(title.to_owned()),
+        None => None,
+    }
+}
+
+/// Whether a permission request is one Kognit answers itself: it is for
+/// one of Kognit's own tools (`mcp__kognit__...`) that either asks the
+/// user on a card of its own or has nothing to ask about
+/// (`mcp::spares_agent_prompt`). `offered` is whether this session was
+/// given Kognit's tools at all; without that, a tool of that name is
+/// somebody else's.
+fn kognit_answers(offered: bool, tool: Option<&str>) -> bool {
+    let prefix = format!("mcp__{}__", crate::mcp::SERVER_NAME);
+    offered
+        && tool
+            .and_then(|tool| tool.strip_prefix(&prefix))
+            .is_some_and(crate::mcp::spares_agent_prompt)
+}
+
+/// The most of a tool's arguments a card shows, in characters.
+const MAX_CARD_ARGUMENTS: usize = 2000;
+
+/// What the card for an agent's permission request says: the heading
+/// (after "Approval needed: ") and the body, which is drawn in a
+/// fixed-width font, wrapped, and scrolls when it is long.
+///
+/// `title` is the agent's title for the tool call, `input` the arguments
+/// it gave the tool, `content` what the request shows of the call (a
+/// summary of an edit, say), already as text.
+fn permission_card(
+    title: &str,
+    input: Option<&serde_json::Value>,
+    content: &str,
+) -> (String, String) {
+    // A shell command: the body is the command, whole, as it will be run.
+    // (The title is the command too, but the agent may have tidied it,
+    // and a heading is no place for a script.) What the agent says the
+    // command is for goes in the heading.
+    let text_of = |key: &str| {
+        input
+            .and_then(|input| input.get(key))
+            .and_then(serde_json::Value::as_str)
+    };
+    if let Some(command) = text_of("command") {
+        let purpose = text_of("description")
+            .map(str::trim)
+            .filter(|purpose| !purpose.is_empty());
+        let heading = match purpose {
+            Some(purpose) => format!("the agent wants to run a command ({purpose})"),
+            None => "the agent wants to run a command".to_owned(),
+        };
+        return (heading, command.to_owned());
+    }
+    let heading = format!("the agent wants to {title}");
+    if !content.is_empty() {
+        return (heading, content.to_owned());
+    }
+    // Nothing to show but the tool's name: add what it is called with.
+    let arguments = input
+        .and_then(serde_json::Value::as_object)
+        .filter(|arguments| !arguments.is_empty())
+        .and_then(|arguments| serde_json::to_string_pretty(arguments).ok());
+    let body = match arguments {
+        Some(arguments) if arguments.chars().count() > MAX_CARD_ARGUMENTS => {
+            // `chars().take(n)`, not a byte slice: a cut inside a
+            // multi-byte character would panic.
+            let shown: String = arguments.chars().take(MAX_CARD_ARGUMENTS).collect();
+            format!("{title}\n{shown}\n... (cut short)")
+        }
+        Some(arguments) => format!("{title}\n{arguments}"),
+        None => title.to_owned(),
+    };
+    (heading, body)
+}
+
 /// Apply an ACP read window: `line` is 1-based, `limit` is a line count.
 /// Both optional; out-of-range requests return an empty string.
 pub fn slice_lines(text: &str, line: Option<u32>, limit: Option<u32>) -> String {
@@ -917,6 +1006,9 @@ async fn run(
         guide_in_session,
         options: saved_options,
     } = setup;
+    // Whether this session is given Kognit's own tools: the permission
+    // handler below answers for those itself.
+    let kognit_tools_offered = tools.is_some();
     let agent = AcpAgent::from_str(&command)?;
     // Each handler closure owns its own sender (closures are `move`).
     let ev_notify = events.clone();
@@ -1070,20 +1162,46 @@ async fn run(
                     .title
                     .clone()
                     .unwrap_or_else(|| "Tool call".into());
-                let detail = req
+                // One of Kognit's own tools, which asks on a card of its
+                // own when there is something to ask: say yes here, so the
+                // user is asked once, by the card that says what for.
+                let tool = asked_tool_name(req.tool_call.meta.as_ref(), &title);
+                if kognit_answers(kognit_tools_offered, tool.as_deref()) {
+                    // "Allow once", never "always": the agent asks again
+                    // next time and gets the same answer from here.
+                    let once = req
+                        .options
+                        .iter()
+                        .find(|o| o.kind == PermissionOptionKind::AllowOnce);
+                    if let Some(once) = once {
+                        return responder.respond(RequestPermissionResponse::new(
+                            RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+                                once.option_id.clone(),
+                            )),
+                        ));
+                    }
+                    // No such option on offer: go on to the card.
+                }
+                // What the request shows of the call, as text. A terminal
+                // is left out: it has nothing in it before the command
+                // has run.
+                let shown: Vec<ToolCallContent> = req
                     .tool_call
                     .fields
                     .content
-                    .as_deref()
-                    .map(tool_content_text)
-                    .unwrap_or_default();
+                    .iter()
+                    .flatten()
+                    .filter(|item| !matches!(item, ToolCallContent::Terminal(_)))
+                    .cloned()
+                    .collect();
+                let (action, detail) = permission_card(
+                    &title,
+                    req.tool_call.fields.raw_input.as_ref(),
+                    &tool_content_text(&shown),
+                );
                 let (request, rx) = UserRequest::new(UserPrompt::Approve {
-                    action: format!("the agent wants to {title}"),
-                    detail: if detail.is_empty() {
-                        title.clone()
-                    } else {
-                        detail
-                    },
+                    action,
+                    detail,
                     remember_key: format!("acp:{title}"),
                 });
                 let _ = ev_perm.send(AcpEvent::Interact(request));
@@ -1568,6 +1686,81 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    /// Kognit answers the agent's question about Kognit's own tools, and
+    /// only those, and only the ones that ask for themselves or only read.
+    #[test]
+    fn kognit_answers_for_its_own_tools_that_need_no_second_card() {
+        let meta = json!({ "claudeCode": { "toolName": "mcp__kognit__run_tests" } });
+        let named = asked_tool_name(meta.as_object(), "Run the tests");
+        assert_eq!(named.as_deref(), Some("mcp__kognit__run_tests"));
+        // Without the adapter's note, an MCP tool's title is its name.
+        let titled = asked_tool_name(None, "mcp__kognit__code_map");
+        assert_eq!(titled.as_deref(), Some("mcp__kognit__code_map"));
+        assert_eq!(asked_tool_name(None, "cargo build"), None);
+
+        assert!(kognit_answers(true, Some("mcp__kognit__run_tests")));
+        assert!(kognit_answers(true, Some("mcp__kognit__code_map")));
+        // It changes something and has no card of Kognit's: the agent's
+        // question is the only one, so it is shown.
+        assert!(!kognit_answers(true, Some("mcp__kognit__restart_kognit")));
+        // Other servers' tools, the agent's own, and a tool Kognit does
+        // not have.
+        assert!(!kognit_answers(true, Some("mcp__other__run_tests")));
+        assert!(!kognit_answers(true, Some("Bash")));
+        assert!(!kognit_answers(true, Some("mcp__kognit__format_disk")));
+        assert!(!kognit_answers(true, None));
+        // A session that was not given Kognit's tools: not ours.
+        assert!(!kognit_answers(false, Some("mcp__kognit__run_tests")));
+    }
+
+    /// A command's card shows the whole command; a tool with nothing to
+    /// show gets its arguments; a summary the agent sent is kept.
+    #[test]
+    fn a_permission_card_says_what_is_asked() {
+        let input = json!({
+            "command": "cd /tmp && ls -la | head",
+            "description": "List the folder"
+        });
+        let (heading, body) = permission_card("ls -la | head", Some(&input), "");
+        assert_eq!(
+            heading,
+            "the agent wants to run a command (List the folder)"
+        );
+        assert_eq!(body, "cd /tmp && ls -la | head");
+
+        let input = json!({ "command": "make" });
+        let (heading, body) = permission_card("make", Some(&input), "");
+        assert_eq!(heading, "the agent wants to run a command");
+        assert_eq!(body, "make");
+
+        let input = json!({ "name": "old-tool" });
+        let (heading, body) = permission_card("mcp__kognit__remove_project_tool", Some(&input), "");
+        assert_eq!(
+            heading,
+            "the agent wants to mcp__kognit__remove_project_tool"
+        );
+        assert!(
+            body.starts_with("mcp__kognit__remove_project_tool\n"),
+            "{body}"
+        );
+        assert!(body.contains("\"name\": \"old-tool\""), "{body}");
+
+        // What the agent sent to show is kept as it is.
+        let input = json!({ "file_path": "a.rs" });
+        let (_, body) = permission_card("Edit a.rs", Some(&input), "edit a.rs (10 -> 12 chars)");
+        assert_eq!(body, "edit a.rs (10 -> 12 chars)");
+
+        let (_, body) = permission_card("Fetch a page", None, "");
+        assert_eq!(body, "Fetch a page");
+
+        // Long arguments are cut, on a character boundary.
+        let input = json!({ "text": "é".repeat(5000) });
+        let (_, body) = permission_card("mcp__x__y", Some(&input), "");
+        assert!(body.ends_with("... (cut short)"));
+        assert!(body.chars().count() < MAX_CARD_ARGUMENTS + 100);
+    }
 
     /// A saved option is sent only when the agent offers that value and
     /// the option is not on it already.

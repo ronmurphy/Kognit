@@ -392,7 +392,13 @@ is the client. What it does around you:
   becomes a link that opens the editor there, so point at code that way.
 - Your permission requests become approval cards. Which actions ask is set
   by your session mode, which the user switches from a Mode dropdown in the
-  chat header (ask first, accept edits, plan, and so on).
+  chat header (ask first, accept edits, plan, and so on). The card for a
+  shell command shows the whole command, with your description of it in
+  the heading, so describe what a command is for. Kognit answers your
+  permission request for its own tools itself, since they ask the user
+  on their own cards when there is something to ask; only
+  `stop_command`, `forget`, `remove_project_tool` and `restart_kognit`
+  are put to the user from your request.
 - Output of commands you run is mirrored into Kognit's terminal panel, so
   the user sees it as it happens, and each `execute` tool call is a row in
   the Tasks pane under its title, timed from start to completion: give

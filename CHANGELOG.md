@@ -7,9 +7,44 @@ Because a commit's hash is only known after it is made, the newest entry says
 
 To find the commit for a feature by words instead: `git log --oneline --grep="search_files"`.
 
+## 2026-11-11
+
+### The agent's permission cards: one card not two, the whole command, and a height limit - commit: pending
+- Found while Brad tried the language-server tools with the mode on "ask
+  first" and auto-approve off, which is not how he usually runs. Three
+  faults in the card Kognit shows for an agent's own permission request.
+- **Two cards for one action.** Claude Code asks before every tool that
+  is not its own, Kognit's included: a card saying only
+  `mcp__kognit__find_references`, then Kognit's own "Start language
+  server" card. Kognit now answers the agent's question itself for its
+  own tools, so there is one card, the one that says what for. Not for
+  all of them: `stop_command`, `forget`, `remove_project_tool` and
+  `restart_kognit` change something and have no card of Kognit's, so
+  for those the agent's question is still shown. Every tool is in one
+  of four lists in `mcp.rs` that say who asks about it, and a test
+  fails when a new tool is in none.
+- **A command's card said `[terminal output]`** where the command should
+  be, with the command in the heading. Now the heading is "the agent
+  wants to run a command (what it says it is for)" and the body is the
+  whole command as it will run. A tool with nothing else to show gets
+  its arguments.
+- **A long command hid the card's own buttons.** I sent a 250-line
+  script; the card showed all of it, grew taller than the chat panel,
+  and pushed Allow, Deny and the input box out of view. To Brad it
+  looked like a freeze ("the chat box vanished"). The body is now at
+  most about twelve lines tall and scrolls. The "Allowed: ..." note the
+  chat keeps afterwards is the first six lines and a count of the rest.
+- Seen in the test copy, with a new `ask <tool> <json>` command for the
+  fake agent that asks permission the way Claude Code's adapter does:
+  `code_map` allowed in 0.0 s with no card; `restart_kognit` and
+  `forget` on a card, the latter with its arguments; a 180-line command
+  on a card that scrolls to its last line with the buttons in place.
+- Not seen yet in Brad's own Kognit with the real Claude Code: that
+  needs a restart on this build.
+
 ## 2026-11-10
 
-### The agent can ask a language server: go_to_definition and find_references - commit: pending
+### The agent can ask a language server: go_to_definition and find_references - commit: 015afd5
 - The last of Copilot's four branches (`feature/language-server-tools`),
   held back two commits ago because it had never met a real language
   server. Brad installed two (rust-analyzer, typescript-language-server)

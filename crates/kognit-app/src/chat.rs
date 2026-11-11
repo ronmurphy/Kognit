@@ -1473,9 +1473,10 @@ impl ChatPanel {
                 }
                 if self.auto_approve {
                     // The user opted in via Settings. Still leave a trace.
+                    // One line of it: the body may be a whole script.
                     self.entries.push(Entry::Info(format!(
                         "auto-approved {}",
-                        pretty_tool_name(detail)
+                        pretty_tool_name(&card_note(detail, 1))
                     )));
                     req.reply(UserReply::Approved(true));
                     continue;
@@ -1489,6 +1490,7 @@ impl ChatPanel {
     }
 
     /// The card shown above the input box while a tool waits on the user.
+    /// Its body is at most `CARD_BODY_HEIGHT` tall and scrolls past that.
     fn request_card(&mut self, ui: &mut egui::Ui) {
         let Some(req) = &self.pending_request else {
             return;
@@ -1510,7 +1512,22 @@ impl ChatPanel {
                         // `action` names the actor: "Run command" (Claude via
                         // the API) or "Agent: Edit notes.md" (an ACP agent).
                         ui.strong(format!("Approval needed: {action}"));
-                        ui.add(egui::Label::new(egui::RichText::new(detail).monospace()).wrap());
+                        // The body can be a whole script. Left to its own
+                        // height, a long one pushes the buttons below it
+                        // and the input box out of the panel; so it gets
+                        // a limit and scrolls past that.
+                        egui::ScrollArea::vertical()
+                            .id_salt("approval card body")
+                            .max_height(CARD_BODY_HEIGHT)
+                            // Shrink to a short body's height, but keep
+                            // the card's full width for the text.
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(detail).monospace())
+                                        .wrap(),
+                                );
+                            });
                         ui.checkbox(
                             &mut self.remember_choice,
                             "Always allow this exact command this session",
@@ -1562,9 +1579,11 @@ impl ChatPanel {
             }
             let note = match (&req.prompt, &reply) {
                 (UserPrompt::Approve { detail, .. }, UserReply::Approved(true)) => {
-                    format!("Allowed: {detail}")
+                    format!("Allowed: {}", card_note(detail, NOTE_LINES))
                 }
-                (UserPrompt::Approve { detail, .. }, _) => format!("Denied: {detail}"),
+                (UserPrompt::Approve { detail, .. }, _) => {
+                    format!("Denied: {}", card_note(detail, NOTE_LINES))
+                }
                 (UserPrompt::Ask { .. }, UserReply::Answer(a)) => format!("You answered: {a}"),
                 _ => String::new(),
             };
@@ -3793,6 +3812,38 @@ fn summarize_tool_input(name: &str, input: &serde_json::Value) -> String {
     }
 }
 
+/// The most height, in points, the body of an approval card takes (about
+/// twelve lines); a longer one scrolls. The heading, the checkbox and the
+/// buttons are outside it, so they are always in view.
+const CARD_BODY_HEIGHT: f32 = 200.0;
+
+/// How many lines of a card's body the chat keeps in its "Allowed: ..."
+/// note once the card is answered.
+const NOTE_LINES: usize = 6;
+
+/// A card's body as the chat notes it afterwards: its first `lines` lines,
+/// none longer than 300 characters, and how many lines were left out. A
+/// card can hold a whole script; the note is a reminder of what was
+/// decided, and the script is in the tool call's own row.
+fn card_note(detail: &str, lines: usize) -> String {
+    let all: Vec<&str> = detail.lines().collect();
+    let kept: Vec<String> = all
+        .iter()
+        .take(lines)
+        .map(|line| truncate(line, 300))
+        .collect();
+    let mut note = kept.join("\n");
+    // `saturating_sub`: a subtraction that stops at zero, so a short body
+    // leaves 0 here and not an overflow.
+    let left_out = all.len().saturating_sub(lines);
+    if left_out > 0 && lines > 1 {
+        note.push_str(&format!("\n… ({left_out} more lines)"));
+    } else if left_out > 0 {
+        note.push_str(" …");
+    }
+    note
+}
+
 /// MCP tools reach the agent as `mcp__<server>__<tool>`; the row reads
 /// better as `server: tool`. Anything else is left as it is.
 fn pretty_tool_name(title: &str) -> String {
@@ -4341,6 +4392,28 @@ mod tests {
         );
         assert_eq!(pretty_tool_name("Read notes.md"), "Read notes.md");
         assert_eq!(pretty_tool_name("mcp__odd"), "odd");
+    }
+
+    /// The note left in the chat for an answered card is its first lines,
+    /// with the rest counted, so a long script is not copied into the chat.
+    #[test]
+    fn a_long_cards_note_is_its_first_lines() {
+        assert_eq!(card_note("cargo build", NOTE_LINES), "cargo build");
+        let script = (1..=40)
+            .map(|n| format!("line {n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let note = card_note(&script, 3);
+        assert_eq!(note, "line 1\nline 2\nline 3\n… (37 more lines)");
+        // One line, for the "auto-approved ..." trace.
+        assert_eq!(card_note(&script, 1), "line 1 …");
+        assert_eq!(
+            pretty_tool_name(&card_note("mcp__kognit__forget\n{\n  \"id\": 3\n}", 1)),
+            "kognit: forget …"
+        );
+        // A very long line is cut too.
+        let long = "x".repeat(1000);
+        assert!(card_note(&long, NOTE_LINES).chars().count() < 310);
     }
 
     #[test]

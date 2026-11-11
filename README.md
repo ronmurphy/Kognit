@@ -667,6 +667,8 @@ decided by Claude Code's permission mode, which you can now switch from the
 on; it takes effect between turns), and by Kognit's
 auto-approve switch below the chat box: with auto-approve on, Kognit answers
 every request itself and logs an "Auto-approved:" line instead of a card.
+The card for a command shows the whole command (it scrolls when long) and,
+in its heading, what the agent says the command is for.
 
 Kognit also hands the agent its own tools, as an MCP server that lives
 inside Kognit (localhost only, with a secret token only that agent gets).

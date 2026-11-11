@@ -853,6 +853,29 @@ What crosses that channel:
   API tools use, so the approval card, "always allow", and auto-approve all
   behave identically. The agent's `allow_once` / `reject_once` option is
   selected from the answer.
+  - **What the card says** (`permission_card`). For a shell command the
+    body is the command, whole, from the request's `rawInput`, and the
+    heading carries what the agent says it is for; a tool with nothing to
+    show gets its arguments under its name. (The request's own content
+    for a command is an empty terminal, which used to be all the card
+    showed: `[terminal output]`.) The body is at most 200 points tall and
+    scrolls, because a script of a few hundred lines otherwise pushes the
+    card's buttons and the chat's input box out of the panel.
+  - **Kognit's own tools are answered here, not shown**
+    (`kognit_answers`). An agent in an ask-first mode asks before every
+    MCP tool, Kognit's included: a card with the tool's name and nothing
+    else, followed by Kognit's own card for the same action. So when the
+    request is for `mcp__kognit__<tool>` (the adapter names the tool in
+    `_meta.claudeCode.toolName`) and the session was given Kognit's
+    server, Kognit selects "allow once" itself. Not for every tool:
+    `mcp.rs` sorts them into those with a card of their own, the two
+    language-server tools (a card when a server starts), those that only
+    read or whose change is in front of the user, and four that change
+    something with no card of Kognit's (`stop_command`, `forget`,
+    `remove_project_tool`, `restart_kognit`), for which the agent's
+    question is the only one and is shown. A test requires every tool to
+    be in exactly one list, and a name in none is shown, so a new tool
+    cannot become unasked by being forgotten.
 
 Writes are applied immediately rather than queued, because agents like Claude
 Code run their own shell commands against the disk and would otherwise see
