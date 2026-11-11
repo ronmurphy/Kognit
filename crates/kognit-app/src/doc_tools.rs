@@ -279,7 +279,12 @@ impl WorkspaceTools {
 
     async fn approved(&self, action: &str, detail: &str) -> bool {
         match &self.interact {
-            Some(tx) => interact::approve(tx, action, detail, detail).await,
+            Some(tx) => {
+                // A card is about to wait for the user (unless they have
+                // said "always allow"): tell them, if they are elsewhere.
+                crate::notify::waiting();
+                interact::approve(tx, action, detail, detail).await
+            }
             None => false,
         }
     }
@@ -2339,6 +2344,7 @@ impl WorkspaceTools {
         let Some(tx) = &self.interact else {
             return ToolOutcome::Err("no user available to answer".into());
         };
+        crate::notify::waiting();
         match interact::request(tx, UserPrompt::Ask { question, options }).await {
             Some(UserReply::Answer(a)) => ToolOutcome::Ok(format!("The user answered: {a}")),
             _ => ToolOutcome::Err("The user did not answer.".into()),

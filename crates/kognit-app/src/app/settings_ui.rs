@@ -342,6 +342,24 @@ impl KognitApp {
         }
         ui.end_row();
 
+        ui.label("Notifications");
+        if ui
+            .checkbox(
+                &mut self.settings.notify,
+                "Tell me when the agent finishes or needs an answer",
+            )
+            .on_hover_text(
+                "A desktop notification when the agent's turn ends, or an approval card \
+                 or a question is waiting, while Kognit is not the window in front. \
+                 Clicking it brings Kognit forward. Nothing is shown while you are \
+                 looking at Kognit.",
+            )
+            .changed()
+        {
+            *persist = true;
+        }
+        ui.end_row();
+
         ui.label("Sleep");
         ui.vertical(|ui| {
             if ui

@@ -105,6 +105,14 @@ Tick **Turn on Claude Code's Remote Control in each chat** in **Settings
 the Claude phone app. What the agent changes while you are away waits in
 the review until you are back.
 
+### Know when the agent is done without watching it
+
+While the agent works you can switch to another window. When its turn
+ends, or it needs an approval or an answer from you, a desktop
+notification says so; click it to bring Kognit back. Nothing is shown
+while Kognit is the window you are using. To turn this off, untick
+**Settings ▸ Notifications**.
+
 ### Keep it running while the screen is locked
 
 Tick **Keep the computer awake while Kognit runs** in **Settings ▸

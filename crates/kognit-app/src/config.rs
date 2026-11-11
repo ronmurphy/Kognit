@@ -118,6 +118,10 @@ pub struct Settings {
     /// locks), so an agent and Remote Control keep working. Off by default.
     #[serde(default)]
     pub keep_awake: bool,
+    /// A desktop notification when the agent finishes or waits for an
+    /// answer while Kognit is not the window in front (`notify.rs`).
+    #[serde(default = "default_true")]
+    pub notify: bool,
     /// The agent options the user picked in the chat header (model,
     /// effort, toggles), as `(option id, value id)`. A new session starts
     /// on the agent's own defaults, so Kognit sets these again each time
@@ -232,6 +236,7 @@ impl Default for Settings {
             remote_control: false,
             remote_control_name: String::new(),
             keep_awake: false,
+            notify: true,
             agent_options: Vec::new(),
             saved_layouts: Vec::new(),
             folder_chats: Vec::new(),

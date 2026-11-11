@@ -1605,6 +1605,11 @@ impl ChatPanel {
         self.busy
     }
 
+    /// Whether an approval card or a question is waiting for an answer.
+    pub fn has_card(&self) -> bool {
+        self.pending_request.is_some()
+    }
+
     pub fn last_usage(&self) -> Option<(u64, u64)> {
         self.last_usage
     }
@@ -2587,6 +2592,8 @@ impl ChatPanel {
             });
             // Wake the UI so it redraws even if the mouse is still.
             ctx.request_repaint();
+            // And tell the user, if they are looking elsewhere.
+            crate::notify::turn_ended();
         });
     }
 

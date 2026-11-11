@@ -373,6 +373,17 @@ never stops a save: the file is saved as it is and the status line says
 why. Nothing is formatted while the agent's turn runs or a review is
 open, and the agent's own edits are never reformatted by this.
 
+### Notifications
+
+When the agent's turn ends, or an approval card or a question is
+waiting, and Kognit is not the window in front, the desktop shows a
+notification ("Claude has finished", "Claude is waiting for you", with
+the folder's name). A click on it brings Kognit forward, as far as the
+desktop allows a program to do that. Nothing is shown while you are
+using Kognit, for a request that "always allow" or auto-approve answers
+by itself, or for a turn you started from your phone. Settings ▸
+Notifications turns it off.
+
 ### Find in files (Ctrl+Shift+F)
 
 The **Search** tab, in the bottom panel, finds text in every file of

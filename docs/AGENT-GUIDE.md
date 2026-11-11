@@ -44,6 +44,11 @@ filter per file ending, `py = "black -q -"`), by Kognit's built-in
 formatter (JavaScript, TypeScript, JSON, Markdown) or by the language's
 usual one if installed. Your own edits are not reformatted by it, so
 format what you write as the project does.
+
+When your turn ends, or a card of yours waits, while the user is in
+another window, Kognit shows them a desktop notification (unless they
+turned it off). So a long task need not end with "tell me when you are
+back": they are told.
 Inside the folder:
 
 - `.kognit/memory.md`: notes kept between conversations (conventions,

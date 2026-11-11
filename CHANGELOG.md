@@ -9,6 +9,29 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
+### A desktop notification when the agent finishes or waits - commit: pending
+- When the agent's turn ends, or an approval card or a question waits,
+  and Kognit is not the window in front, the desktop shows "Claude has
+  finished" or "Claude is waiting for you" with the folder's name. A
+  click brings Kognit forward (as far as the desktop lets a program do
+  that). On by default; Settings ▸ Notifications turns it off.
+- Nothing while you are using Kognit, for a request answered without a
+  card (always allow, auto-approve), or for a turn started from the
+  phone. Two notifications are never closer than three seconds.
+- It also works when the window is not being drawn at all (another
+  desktop, minimised, a locked screen), which is where the obvious way
+  of doing it would have stayed silent: the events are reported from
+  the agent's threads, and "has the window drawn a frame since?" is
+  part of the test (`notify.rs`).
+- Checked: the rules by unit tests, and one real notification handed
+  to the desktop's service by an ignored test (accepted; whether it
+  looked right is for Brad to say). The whole path from a real turn's
+  end has not been watched yet: the test copy's window is always in
+  front, so it never notifies.
+- Cost: `notify-rust`, 8 more crates.
+- Files: `notify.rs` (new), `chat.rs`, `acp.rs`, `doc_tools.rs`,
+  `app.rs`, `app/settings_ui.rs`, `config.rs`, `Cargo.toml`, docs.
+
 ### Format Document, and Format on Save - commit: cf2cafd
 - **Edit ▸ Format Document** (Ctrl+Shift+I, the palette) tidies the
   file in the editor in one step that Undo takes back, the cursor kept

@@ -63,6 +63,9 @@ egui_tiles = "0.18"
 dprint-plugin-typescript = "0.99"
 dprint-plugin-json = "0.26"
 dprint-plugin-markdown = "0.29"
+# Desktop notifications (over D-Bus on Linux, with the zbus the file
+# dialogs already bring in).
+notify-rust = "4"
 # Fetching the ACP Registry index (the list in Connect an assistant); the
 # same build kognit-ai uses for the Claude API.
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "charset", "http2"] }

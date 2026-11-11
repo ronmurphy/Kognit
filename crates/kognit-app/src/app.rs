@@ -4555,6 +4555,19 @@ impl eframe::App for KognitApp {
         // its pane is on screen.
         self.code_map.poll(ctx, self.files.root());
         self.search.poll(ctx, self.files.root());
+        // What the notifications need to know of the window: that it drew
+        // this frame, and whether it is in front.
+        let folder = self
+            .files
+            .root()
+            .and_then(|r| r.file_name())
+            .map(|n| n.to_string_lossy().into_owned());
+        crate::notify::frame(
+            ctx,
+            self.settings.notify,
+            self.chat.has_card(),
+            folder.as_deref(),
+        );
         layout::set_visible(&mut self.layout, Pane::Chat, self.settings.show_chat);
         for pane in Pane::BOTTOM {
             layout::set_visible(&mut self.layout, pane, self.settings.terminal_open);

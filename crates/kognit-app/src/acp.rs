@@ -1087,6 +1087,7 @@ async fn run(
                     remember_key: format!("acp:{title}"),
                 });
                 let _ = ev_perm.send(AcpEvent::Interact(request));
+                crate::notify::waiting();
                 // Wait for the click in a task of its own. This callback
                 // holds the connection's message loop until it returns, so
                 // waiting here would stop every update from the agent while
@@ -1555,6 +1556,9 @@ async fn run(
                     Err(e) => AcpEvent::Error(e.to_string()),
                 };
                 let _ = ev_main.send(ev);
+                // The turn the user started is over: tell them, if they
+                // are looking elsewhere.
+                crate::notify::turn_ended();
             }
             Ok(())
         })

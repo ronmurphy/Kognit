@@ -193,6 +193,22 @@ a file's answers are data first (`NameReport`, `FileReport`); the text
 the agent reads and the rows the pane draws are both written from them,
 so the two cannot disagree.
 
+**Notifications** (`notify.rs`). The hard part is not sending one (the
+`notify-rust` crate, over the D-Bus connection the file dialogs already
+use) but knowing the user is elsewhere. Kognit notices a finished turn
+or a waiting card while drawing a frame, and a hidden window draws no
+frames. So the events are reported where they happen, on the agent's
+threads (the API task's end, the ACP prompt's reply, an ACP permission
+request, a tool about to ask for approval), and each starts a short
+check: ask for a repaint, wait 1.2 seconds, then read three atomics the
+app writes on every frame it does draw (a frame counter, "had the
+keyboard", "a card is up"). No new frame means the window is not shown:
+notify. A frame without focus: notify, for a waiting event only if a
+card is really up (the window decides that; auto-approve answers
+without one). The module does nothing until the first frame has given
+it the egui context, which is also why tests and the windowless
+commands stay silent.
+
 **Formatting** (`format.rs`). `format(root, path, text)` returns the
 formatted text, "unchanged", "nothing formats this" or a one-line
 failure, and nothing else in Kognit knows how. Three sources in order:
