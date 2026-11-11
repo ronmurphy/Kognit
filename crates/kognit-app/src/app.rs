@@ -3513,12 +3513,13 @@ impl KognitApp {
         }
     }
 
-    /// Answer an agent's file read: the editor's text for the open document
-    /// (so unsaved edits count), the disk otherwise.
+    /// Answer an agent's file read: the editor's text where a tab has
+    /// unsaved changes to the file (the tab on screen or one behind it),
+    /// the disk otherwise.
     fn acp_read(&self, path: &std::path::Path) -> Result<String, String> {
         let resolved = self.acp_path_allowed(path)?;
-        if self.current_doc_key().as_deref() == Some(resolved.as_path()) {
-            return Ok(self.editor.doc.text().to_owned());
+        if let Some(text) = self.editor.unsaved_text_for_path(&resolved) {
+            return Ok(text.to_owned());
         }
         crate::workspace::read_text_file(&resolved)
     }

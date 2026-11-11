@@ -73,6 +73,18 @@ impl Tabs {
         self.panes.get_mut(i)
     }
 
+    /// The text of the tab that has this file open with unsaved changes,
+    /// whether it is the one on screen or one behind it. `None` when no
+    /// tab has it, or its tab has nothing unsaved: then the disk has the
+    /// same text, or a newer one (a command or the agent's own shell may
+    /// have written the file since the tab last read it).
+    pub fn unsaved_text_for_path(&self, path: &Path) -> Option<&str> {
+        self.panes
+            .iter()
+            .find(|pane| pane.doc.path() == Some(path) && pane.doc.is_dirty())
+            .map(|pane| pane.doc.text())
+    }
+
     /// Is the active tab a blank, never-touched untitled document? Opening
     /// a file then replaces it instead of leaving an empty tab behind.
     fn active_is_blank(&self) -> bool {
@@ -435,5 +447,25 @@ mod tests {
         t.prev();
         assert_eq!(t.active_index(), 1);
         assert!(t.with_path_mut(&a).is_some());
+    }
+
+    #[test]
+    fn unsaved_text_is_found_in_the_tab_on_screen_and_in_those_behind_it() {
+        let a = temp_file("read-active.txt", "disk a");
+        let b = temp_file("read-background.txt", "disk b");
+        let c = temp_file("read-clean.txt", "disk c");
+        let mut tabs = Tabs::new();
+        tabs.open(&a).unwrap();
+        tabs.doc.set_text("unsaved a");
+        tabs.open(&b).unwrap();
+        tabs.doc.set_text("unsaved b");
+        tabs.open(&c).unwrap();
+
+        // `a` and `b` are behind `c` now; both still answer.
+        assert_eq!(tabs.unsaved_text_for_path(&a), Some("unsaved a"));
+        assert_eq!(tabs.unsaved_text_for_path(&b), Some("unsaved b"));
+        // Nothing unsaved in `c`: the disk is the one to read.
+        assert_eq!(tabs.unsaved_text_for_path(&c), None);
+        assert_eq!(tabs.unsaved_text_for_path(Path::new("not-open.txt")), None);
     }
 }

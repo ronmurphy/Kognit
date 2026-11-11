@@ -328,6 +328,10 @@ is the client. What it does around you:
   the user then sees the change as it lands, and an exact-match edit of a
   large file is safer than a stream editor. Edit freely, and expect the
   user to revert hunks sometimes.
+- A file read you make through ACP returns the user's unsaved text when a
+  tab has unsaved changes to that file, whichever tab it is; other reads
+  come from disk. (Your own Read tool reads the disk; `unsaved_files`
+  shows what it misses.)
 - What the user sees: a file tree, the editor (one file at a time, with
   tabs), the chat beside it with each tool call folded to one line (title,
   status, how long it ran), the terminal with your commands' output

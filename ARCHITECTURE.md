@@ -780,8 +780,9 @@ What crosses that channel:
 - Streamed updates (text, thoughts, tool calls, plans) become transcript
   entries, the same ones the API backend uses.
 - `fs/read_text_file` and `fs/write_text_file` carry a one-shot reply. The
-  app answers them on the GUI thread: reads return the editor's text for the
-  open file so unsaved edits count; writes go to disk and into the editor if
+  app answers them on the GUI thread: reads return the editor's text for a
+  file some tab has unsaved changes to (the tab on screen or one behind it);
+  everything else is read from disk. Writes go to disk and into the editor if
   that file is open. Paths must resolve inside the workspace.
 - `session/request_permission` is turned into the same `UserRequest` the
   API tools use, so the approval card, "always allow", and auto-approve all

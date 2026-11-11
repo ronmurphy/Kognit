@@ -9,6 +9,19 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
+### ACP file reads see unsaved text in every tab - commit: pending
+- The first of four changes Copilot wrote on branches of their own for
+  Claude to review (`feature/acp-unsaved-buffer-reads`). An ACP agent's
+  `fs/read_text_file` used to get the editor's text only for the
+  document on screen; a file with unsaved changes in a tab behind it
+  was read from disk, stale. Now any tab's unsaved text is returned.
+- Changed in review: Copilot's version returned the tab's text for
+  every open file. A tab with nothing unsaved can be older than the
+  disk (the agent's own shell wrote the file; tabs are only brought in
+  line after Git pane actions), so only tabs with unsaved changes
+  answer, and the disk answers the rest.
+- Files: `tabs.rs`, `app.rs`, docs.
+
 ### The notification names the agent that is running - commit: e8dd5cc
 - Brad asked: it said "Claude" whichever agent was in the chat. It now
   uses the name the chat shows above the agent's replies ("Copilot has

@@ -178,8 +178,8 @@ the same rules:
   - An `insert_at_cursor` proposal and the agent's own edit of the same
     file in one turn: today the proposal is dropped (with a note). Rebase
     the insert onto the edited text, or apply it straight away.
-  - Answer ACP's `fs/read_text_file` from any open tab's unsaved text,
-    as it already is for the document on screen (`acp_read`). Only helps
+  - ~~Answer ACP's `fs/read_text_file` from any open tab's unsaved
+    text~~ done: a tab behind the one on screen counts too. Only helps
     agents that read through ACP; Claude Code reads the disk itself,
     hence `unsaved_files`.
 - ~~**Remote Control: work from the phone**~~ done for Claude Code
