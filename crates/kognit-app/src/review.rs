@@ -12,6 +12,12 @@ pub enum ReviewAction {
     Apply,
     /// Throw the whole proposal away.
     Discard,
+    /// Finish this file and every file waiting behind it, accepting what
+    /// has not been decided. What was rejected in this file stays so.
+    ApplySet,
+    /// Finish this file and every file waiting behind it, rejecting every
+    /// change.
+    DiscardSet,
 }
 
 /// `applied`: the changes are already in the file (an external agent wrote
@@ -24,6 +30,9 @@ pub fn review_ui(
     review: &mut DiffReview,
     applied: bool,
     place: (usize, usize),
+    // "Reject all files" has been clicked once and waits for the second
+    // click: it undoes a whole run's work, so one slip must not do it.
+    reject_all_armed: &mut bool,
 ) -> ReviewAction {
     let (file_nr, files) = place;
     let more = files.saturating_sub(file_nr);
@@ -76,6 +85,47 @@ pub fn review_ui(
             }
         });
     });
+    // With files still waiting: finish this one and all of them at once.
+    if more > 0 {
+        let left = more + 1; // this file and those behind it
+        ui.horizontal(|ui| {
+            ui.weak(format!("All {left} files:"));
+            if ui
+                .button("Accept all files")
+                .on_hover_text(format!(
+                    "Finish this file and the {more} after it, accepting every change \
+                     not yet decided. What you rejected in this file stays rejected."
+                ))
+                .clicked()
+            {
+                *reject_all_armed = false;
+                action = ReviewAction::ApplySet;
+            }
+            let palette = crate::theme::palette(ui.ctx());
+            let reject = if *reject_all_armed {
+                egui::RichText::new(format!("Click again to reject all {left} files"))
+                    .color(palette.err)
+            } else {
+                egui::RichText::new("Reject all files")
+            };
+            let effect = if applied {
+                "Every change in this file and the files after it is reverted."
+            } else {
+                "No change in this file or the files after it is applied."
+            };
+            if ui
+                .button(reject)
+                .on_hover_text(format!("{effect} Asks for a second click."))
+                .clicked()
+            {
+                if *reject_all_armed {
+                    action = ReviewAction::DiscardSet;
+                }
+                // The first click arms it; the second (just taken) disarms.
+                *reject_all_armed = !*reject_all_armed;
+            }
+        });
+    }
     // On a line of its own: beside the heading it ran under the buttons
     // when the pane was narrow.
     if files > 1 {

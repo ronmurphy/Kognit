@@ -90,6 +90,12 @@ When the agent has changed files, each file is shown as a diff.
 3. If more files were changed, the next one appears. The line "Queued
    edits: file 1 of 3" says how many are left.
 
+When more files are waiting, **Accept all files** finishes this one and
+all of them at once: everything you have not decided is accepted, and
+what you rejected in the file on screen stays rejected. **Reject all
+files** turns every change down in this file and the rest; it asks you
+to click a second time, since it undoes a whole run of work.
+
 Rejected changes are put back as they were, and the agent is told which
 ones.
 

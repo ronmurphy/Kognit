@@ -228,8 +228,13 @@ use it from the phone). In the app it is **Help ▸ How to…**.
 - Review Claude's changes as a diff before they land: accept or reject each
   hunk, then apply. Applied changes are one undo step. When several files
   changed, they are reviewed one at a time: the header says which file of
-  how many is showing, and Finish brings up the next. (Reviews can be turned off in
-  Settings if you prefer edits to land immediately.)
+  how many is showing, and Finish brings up the next. **Accept all files**
+  finishes the file on screen and every file still waiting, accepting
+  what you have not decided (a change you rejected in the file on screen
+  stays rejected); **Reject all files** rejects them all, and asks for a
+  second click first.
+  (Reviews can be turned off in Settings if you prefer edits to land
+  immediately.)
 - A bottom panel (View ▸ Show Panel, Ctrl+`) with three tabs. **Problems**
   lists the errors and warnings from Claude's last project check and the
   failing tests from its last test run; click one to jump to the file and

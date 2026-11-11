@@ -103,9 +103,10 @@ the same rules:
   the result as a review hunk like any other edit.
 - `apply_patch` - accept a unified diff for larger multi-hunk edits in one
   call. Reuses `DiffReview` directly.
-- **Multi-file edit sets reviewed as one change** (a rename across crates as
-  one diff rather than 15 reviews), and workspace-wide find-and-replace
-  with a preview. Needs tabs or a review list first.
+- ~~**Multi-file edit sets reviewed together**~~ done: from any file of
+  a review, **Accept all files** or **Reject all files** finishes it and
+  every file still waiting with one decision. A workspace-wide
+  find-and-replace preview is still to do.
 - **Scratch copy / git worktree** for risky refactors, so the user's tree
   stays untouched until the result is accepted.
 - **Diff history** (Brad's idea, 2026-11-08): a pane listing the diffs that

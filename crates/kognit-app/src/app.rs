@@ -183,6 +183,13 @@ pub struct KognitApp {
     /// on screen included. With the queue's length it gives the review's
     /// "File 2 of 3" line, so the user knows more are waiting.
     review_taken: usize,
+    /// True while "Accept all files" or "Reject all files" goes through
+    /// the queue: each file is then opened as a review (also when reviews
+    /// are switched off in Settings), for the one decision to be applied
+    /// to it.
+    review_set_active: bool,
+    /// "Reject all files" was clicked once and waits for its second click.
+    reject_all_armed: bool,
     /// Development aid: a prompt from `KOGNIT_DEV_PROMPT` to send on the
     /// first frame, so the chat pipeline can be exercised without typing
     /// (pair it with `tools/fake-claude.py`). Consumed once.
@@ -287,6 +294,8 @@ impl KognitApp {
             bottom: crate::bottom::BottomPanel::default(),
             review_queue: VecDeque::new(),
             review_taken: 0,
+            review_set_active: false,
+            reject_all_armed: false,
             dev_prompt: std::env::var("KOGNIT_DEV_PROMPT")
                 .ok()
                 .filter(|p| !p.is_empty()),
@@ -2524,7 +2533,15 @@ impl KognitApp {
                                 self.review_taken + self.review_queue.len(),
                             );
                             let action = ui
-                                .add_enabled_ui(!busy, |ui| review_ui(ui, review, *applied, place))
+                                .add_enabled_ui(!busy, |ui| {
+                                    review_ui(
+                                        ui,
+                                        review,
+                                        *applied,
+                                        place,
+                                        &mut self.reject_all_armed,
+                                    )
+                                })
                                 .inner;
                             if busy {
                                 ui.label(
@@ -2538,6 +2555,8 @@ impl KognitApp {
                                 ReviewAction::None => {}
                                 ReviewAction::Apply if !busy => self.finish_review(true),
                                 ReviewAction::Discard if !busy => self.finish_review(false),
+                                ReviewAction::ApplySet if !busy => self.finish_review_set(true),
+                                ReviewAction::DiscardSet if !busy => self.finish_review_set(false),
                                 _ => {}
                             }
                         } else {
@@ -3729,7 +3748,12 @@ impl KognitApp {
         if applied {
             review.set_all(Decision::Accepted);
         }
-        if self.settings.review_edits || forced {
+        if self.review_set_active {
+            // One decision is being applied to the whole queue: this file
+            // is finished at once by `finish_review_set`, with nothing to
+            // announce in between.
+            self.review = Some((change.path, review, applied));
+        } else if self.settings.review_edits || forced {
             self.chat.info(if applied {
                 format!(
                     "The agent made {n} change{plural} to {}. Reject any you want reverted.",
@@ -3752,9 +3776,40 @@ impl KognitApp {
         true
     }
 
+    /// Finish the file on screen and every file waiting behind it with
+    /// one decision. Each still goes through `finish_review`, so a file
+    /// that changed since is left alone exactly as it would be one by one.
+    ///
+    /// Accepting keeps what the user already rejected in the file on
+    /// screen (they looked at it and said no) and accepts everything not
+    /// decided; rejecting rejects it all.
+    fn finish_review_set(&mut self, apply: bool) {
+        self.review_set_active = true;
+        // `finish_review` takes the review off the screen and puts the
+        // next file's there, or none when the queue is empty: that ends
+        // the loop.
+        while let Some((_, review, _)) = &mut self.review {
+            if apply {
+                for hunk in &mut review.hunks {
+                    if hunk.decision == Decision::Pending {
+                        hunk.decision = Decision::Accepted;
+                    }
+                }
+            } else {
+                review.set_all(Decision::Rejected);
+            }
+            self.finish_review(apply);
+        }
+        self.review_set_active = false;
+        self.reject_all_armed = false;
+    }
+
     /// Apply the accepted hunks (or none, on discard) as a single undo step,
     /// then move on to the next queued document.
     fn finish_review(&mut self, apply: bool) {
+        // A half-given "Reject all files" does not carry over to the next
+        // file.
+        self.reject_all_armed = false;
         let Some((key, review, applied)) = self.review.take() else {
             return;
         };

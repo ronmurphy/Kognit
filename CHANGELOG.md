@@ -9,7 +9,29 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-10
 
-### ACP file reads see unsaved text in every tab - commit: pending
+### Accept all files, Reject all files - commit: pending
+- The second of Copilot's branches (`feature/unified-change-review`).
+  When an agent changed several files they are reviewed one by one;
+  two buttons now finish the file on screen and every file still
+  waiting with one decision.
+- Changed in review:
+  - **Accept all files** no longer overrides what the user did in the
+    file on screen. It accepts what is undecided and keeps a change
+    they rejected there (Copilot's version marked everything accepted).
+  - **Reject all files** asks for a second click. On an agent's own
+    edits it reverts a whole run of work on disk, and it sits beside
+    Accept all files.
+  - The buttons appear only while files are still waiting (not on the
+    last file), and say how many they cover. The chat no longer
+    announces each file's review in between; it gets one outcome line
+    per file.
+- Tried in the test copy on a two-file run: reject all (first click
+  arms, second reverts both), and accept all after rejecting the one
+  change in the first file (it stayed rejected; the second file was
+  accepted).
+- Files: `review.rs`, `app.rs`, docs.
+
+### ACP file reads see unsaved text in every tab - commit: bf18830
 - The first of four changes Copilot wrote on branches of their own for
   Claude to review (`feature/acp-unsaved-buffer-reads`). An ACP agent's
   `fs/read_text_file` used to get the editor's text only for the
