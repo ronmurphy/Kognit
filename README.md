@@ -41,6 +41,11 @@ use it from the phone). In the app it is **Help ▸ How to…**.
   come back with the folder next time.
 - Preview Markdown, including images referenced relative to the file.
 - Chat with Claude about the open document. Replies stream in as they are written.
+  Your messages are in a bubble, the agent's are plain text under its
+  name, and Kognit's own notes (an agent starting, a command you allowed,
+  a review's results) are in a tinted card marked **Kognit**, with a
+  stripe down its left side. Those notes are never sent to the agent, so
+  they cost no tokens; **View ▸ Kognit's notes in chat** hides them.
 - Let Claude edit the document through tools (`read_document`, `edit_document`,
   `write_document`), and work across the workspace with `search_files`,
   `list_files`, `read_file`, and `open_file`. Ask about any file by name;

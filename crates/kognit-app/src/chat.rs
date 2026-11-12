@@ -274,6 +274,9 @@ pub struct ChatPanel {
     md_theme_key: u64,
     last_usage: Option<(u64, u64)>,
     show_thinking: bool,
+    /// Whether Kognit's own notes (`Entry::Info`) are shown: View ▸ Kognit's
+    /// notes in chat. Set by the app from the settings each frame.
+    pub show_notes: bool,
     /// Something the model needs to know before the next turn, e.g. that the
     /// user rejected some of its edits. Prepended to the next prompt.
     pending_note: Option<String>,
@@ -454,6 +457,7 @@ impl ChatPanel {
             md_theme_key: u64::MAX,
             last_usage: None,
             show_thinking: true,
+            show_notes: true,
             pending_note: None,
             attach_selection: true,
             pending_shots: Vec::new(),
@@ -1060,7 +1064,14 @@ impl ChatPanel {
                         .map(|i| format!("- {i}"))
                         .collect::<Vec<_>>()
                         .join("\n");
-                    self.entries.push(Entry::Info(format!("Plan:\n{text}")));
+                    // The agent's own list of steps: its words, so shown as
+                    // its message and not as one of Kognit's notes.
+                    self.flush_streaming();
+                    self.entries.push(Entry::Assistant {
+                        text: format!("**Plan**\n\n{text}"),
+                        thinking: String::new(),
+                        speaker: self.speaker(),
+                    });
                 }
                 AcpEvent::ReadFile {
                     path,
@@ -3184,6 +3195,57 @@ impl ChatPanel {
         transcript_text_of(&self.entries)
     }
 
+    /// A run of Kognit's own notes, in a card of their own so they are not
+    /// taken for the agent's words: a stripe in the accent colour down the
+    /// left, a faint tint, and "Kognit" at the top. They are never sent to
+    /// the agent, so they cost no tokens; the header's hover says so. Each
+    /// line keeps its own right-click Copy.
+    fn notes_card(
+        ui: &mut egui::Ui,
+        lines: &[&str],
+        whole: &dyn Fn() -> String,
+        copied: &mut Option<String>,
+    ) {
+        let p = crate::theme::palette(ui.ctx());
+        let frame = egui::Frame::new()
+            // The accent, faint: a tint that works on dark and light themes.
+            .fill(p.accent.gamma_multiply(0.07))
+            .corner_radius(4.0)
+            .inner_margin(egui::Margin {
+                left: 10,
+                right: 6,
+                top: 4,
+                bottom: 4,
+            });
+        let shown = frame.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.label(egui::RichText::new("Kognit").strong().small().color(p.accent))
+                .on_hover_text(
+                    "A note from Kognit, the editor: not from the agent. Notes are \
+                     never sent to the agent, so they use no tokens. Hide them with \
+                     View ▸ Kognit's notes in chat.",
+                );
+            for line in lines {
+                let r = ui.label(egui::RichText::new(*line).color(p.muted));
+                Self::copy_menu(&r, line, whole, copied);
+            }
+        });
+        // The stripe, painted over the frame's left edge.
+        let rect = shown.response.rect;
+        let stripe = egui::Rect::from_min_max(rect.min, egui::pos2(rect.min.x + 3.0, rect.max.y));
+        ui.painter().rect_filled(
+            stripe,
+            egui::CornerRadius {
+                nw: 4,
+                sw: 4,
+                ne: 0,
+                se: 0,
+            },
+            p.accent.gamma_multiply(0.8),
+        );
+    }
+
     /// Right-click menu offered on every transcript entry.
     fn copy_menu(
         response: &egui::Response,
@@ -3230,7 +3292,22 @@ impl ChatPanel {
         }
         let speaker = self.speaker();
         let speaker = speaker.as_str();
+        let show_notes = self.show_notes;
+        // Kognit's notes in a row are gathered and drawn as one card when
+        // something else (or the end) comes.
+        let mut notes: Vec<&str> = Vec::new();
         for (i, entry) in self.entries.iter().enumerate().skip(start) {
+            if let Entry::Info(text) = entry {
+                if show_notes {
+                    notes.push(text);
+                }
+                continue;
+            }
+            if !notes.is_empty() {
+                Self::notes_card(ui, &notes, &whole, &mut copied);
+                notes.clear();
+                ui.add_space(6.0);
+            }
             match entry {
                 Entry::User(text) => {
                     let r = egui::Frame::group(ui.style())
@@ -3403,15 +3480,17 @@ impl ChatPanel {
                         self.viewing = Some(path.clone());
                     }
                 }
-                Entry::Info(text) => {
-                    let r = ui.weak(text);
-                    Self::copy_menu(&r, text, &whole, &mut copied);
-                }
+                // Gathered into a card above.
+                Entry::Info(_) => {}
                 Entry::Error(text) => {
                     let r = ui.colored_label(ui.visuals().error_fg_color, format!("Error: {text}"));
                     Self::copy_menu(&r, text, &whole, &mut copied);
                 }
             }
+            ui.add_space(6.0);
+        }
+        if !notes.is_empty() {
+            Self::notes_card(ui, &notes, &whole, &mut copied);
             ui.add_space(6.0);
         }
         if let Some(text) = copied {

@@ -1839,6 +1839,22 @@ impl KognitApp {
                     self.toggle_setting(|s| &mut s.editor_tabs);
                     ui.close();
                 }
+                if ui
+                    .button(format!(
+                        "{} Kognit's notes in chat",
+                        tick(self.settings.show_kognit_notes)
+                    ))
+                    .on_hover_text(
+                        "Kognit's own lines in the chat (an agent starting, a review's \
+                         results, a command you allowed), shown in a card marked \
+                         \"Kognit\". They are not the agent's words and are never sent \
+                         to it, so they use no tokens. Untick to hide them.",
+                    )
+                    .clicked()
+                {
+                    self.toggle_setting(|s| &mut s.show_kognit_notes);
+                    ui.close();
+                }
                 let mut chat = self.settings.show_chat;
                 if ui
                     .add(
@@ -2980,6 +2996,7 @@ impl KognitApp {
                             current_effort: &self.settings.effort,
                             backend: Backend::from_setting(&self.settings.backend),
                         };
+                        self.chat.show_notes = self.settings.show_kognit_notes;
                         let action =
                             self.chat
                                 .ui(ui, &self.rt, self.provider.clone(), &agent, header);
@@ -4739,6 +4756,7 @@ impl KognitApp {
             C::ToggleChat => self.toggle_setting(|s| &mut s.show_chat),
             C::ToggleOpen => self.toggle_setting(|s| &mut s.show_open),
             C::ToggleEditorTabs => self.toggle_setting(|s| &mut s.editor_tabs),
+            C::ToggleKognitNotes => self.toggle_setting(|s| &mut s.show_kognit_notes),
             C::ShowOutline => {
                 self.settings.show_files = true;
                 crate::layout::activate(&mut self.layout, crate::layout::Pane::Outline);

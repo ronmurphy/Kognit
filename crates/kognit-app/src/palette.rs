@@ -45,6 +45,7 @@ pub enum CommandId {
     ToggleChat,
     ToggleOpen,
     ToggleEditorTabs,
+    ToggleKognitNotes,
     ShowOutline,
     ShowCodeMap,
     ShowTasks,
@@ -128,6 +129,11 @@ pub const COMMANDS: &[(CommandId, &str, &str)] = &[
     (
         CommandId::ToggleEditorTabs,
         "Toggle Editor Tabs (a tab per open file above the editor)",
+        "",
+    ),
+    (
+        CommandId::ToggleKognitNotes,
+        "Toggle Kognit's Notes in Chat (its own lines, not the agent's)",
         "",
     ),
     (

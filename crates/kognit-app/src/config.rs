@@ -59,6 +59,11 @@ pub struct Settings {
     /// tabs). Off by default: the Open pane lists the same files.
     #[serde(default)]
     pub editor_tabs: bool,
+    /// Kognit's own notes in the chat (what it did, a review's results,
+    /// an agent starting): shown in a card of their own, or hidden (View ▸
+    /// Kognit's notes in chat). They are never sent to the agent.
+    #[serde(default = "default_true")]
+    pub show_kognit_notes: bool,
     /// Whether the Chat panel is shown.
     #[serde(default = "default_true")]
     pub show_chat: bool,
@@ -224,6 +229,7 @@ impl Default for Settings {
             format_on_save: false,
             show_open: true,
             editor_tabs: false,
+            show_kognit_notes: true,
             show_chat: true,
             window_size: None,
             window_maximized: false,

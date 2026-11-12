@@ -9,7 +9,25 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-11
 
-### ESLint, ruff and mypy for get_diagnostics; format_document for the agent - commit: pending
+### Kognit's notes in the chat get a card of their own, and can be hidden - commit: pending
+- Brad took the review's "notes.md: applied 1, rejected 0" lines for
+  the agent's summary: Kognit's own lines looked like the agent's text.
+  Now they sit in a card marked **Kognit**, tinted with the theme's
+  accent and with an accent stripe down its left side; lines in a row
+  share one card. The header's hover says they are Kognit's, never sent
+  to the agent, so they use no tokens. Each line keeps its right-click
+  Copy.
+- **View ▸ Kognit's notes in chat** (and the palette's "Toggle Kognit's
+  Notes in Chat") hides them; the setting is `show_kognit_notes`, on by
+  default. Errors are always shown.
+- The agent's plan (an ACP agent's list of steps) was one of those notes
+  though the words are the agent's; it is now shown as the agent's
+  message, under its name.
+- Your messages stay in their bubble and the agent's replies plain
+  under its name: three looks for three speakers.
+- Files: `chat.rs`, `config.rs`, `app.rs`, `palette.rs`, docs.
+
+### ESLint, ruff and mypy for get_diagnostics; format_document for the agent - commit: 0ecaa64
 - For David's week with Kognit (HTML, TypeScript, JavaScript), and for
   Python. `get_diagnostics` and the Problems pane's **Run check** now
   find, with no `[check]` in kognit.toml:

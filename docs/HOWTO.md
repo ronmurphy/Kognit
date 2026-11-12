@@ -90,6 +90,16 @@ Click the picture in the chat to open it full size, then **Copy
 picture** and paste it into the other chat or mail. **Save as…** saves a
 copy, **Show in folder** opens the file manager with it selected.
 
+### Tell Kognit's notes from the agent's replies
+
+Lines in a tinted card marked **Kognit** (with a coloured stripe down
+the left) come from Kognit itself: "Connected to…", "Allowed: …", a
+review's "applied 2, rejected 0". The agent did not write them and
+never sees them, so they use no tokens. Your messages are the bubbles;
+the agent's replies are the plain text under its name. To hide Kognit's
+notes, untick **View ▸ Kognit's notes in chat** (or Ctrl+Shift+P,
+"Kognit's notes").
+
 ### Let the agent work without asking each time
 
 Pick a less strict mode in the **Mode** dropdown. To skip the diff
