@@ -227,6 +227,13 @@ fn fill_speakers(chat: &mut SavedChat) {
     }
 }
 
+/// The title of one saved chat (where it left off), as History shows it.
+pub fn title(dir: &Path, id: &str) -> Option<String> {
+    let chat = load(dir, id).ok()?;
+    let title = ChatMeta::of(&chat).title;
+    (!title.trim().is_empty()).then_some(title)
+}
+
 pub fn delete(dir: &Path, id: &str) -> Result<(), String> {
     // The plain-text copy exists only for chats that were resumed.
     let _ = std::fs::remove_file(transcript_path(dir, id));

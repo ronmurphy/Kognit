@@ -324,6 +324,9 @@ Git:
   this break": `git_blame` the lines, then `git_show` the hash.
 - `git_commit(message, paths)`: approval card with the message and files;
   commits only the listed paths; refuses ignored and secret-looking files.
+  In a project with `attribution = false` in `kognit.toml` (No
+  attribution), it also refuses a message that credits an AI
+  (`Co-Authored-By:` an AI, "Generated with Claude", a session line).
 - `git_fetch`: asks the remote what is new, then says how the branch
   stands against its upstream (ahead, behind, diverged). Changes no files.
   Approval card.
@@ -466,7 +469,9 @@ is the client. What it does around you:
     read-only views, with no card.
   - `git_commit(message, paths)`: an approval card with the message and
     the files, then a commit of only those paths; it refuses ignored and
-    secret-looking files. Commit only when the user asks.
+    secret-looking files. Commit only when the user asks. If the project
+    asks for no attribution, write the message as the user would: no
+    AI co-author, "Generated with" or session lines (it refuses them).
   - `git_fetch`: a card, then `git fetch` and one sentence on how the
     branch stands against its upstream ("2 commit(s) behind": the remote
     has moved). `git_push`: a card listing the commits, then a push of

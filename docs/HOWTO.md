@@ -8,11 +8,47 @@ to…**. The README has the full description of every feature.
 ### Open a project
 
 **File ▸ Open Folder…**, or **File ▸ Open Recent** for one of the last
-ten folders. From a terminal: `kognit ~/my-project`.
+ten folders, or a project in the **Welcome** pane's Recent projects
+(**File ▸ Welcome**). From a terminal: `kognit ~/my-project`.
 
 Kognit brings back what was open in that folder the last time: its tabs
 and its chat. A folder you open for the first time starts with an empty
 chat.
+
+### Start a new project
+
+**File ▸ New Project…** (or New Project on the Welcome pane). Give it a
+name, pick the folder to put it in, and a kind: Empty, Rust, Web page,
+TypeScript, Python or Godot. Kognit makes the folder with its starting
+files, a Run button that runs it, a README, a task list, notes for the
+agent (`AGENTS.md` and `CLAUDE.md`), and a git repository if
+**Start a git repository** is ticked. Then it opens it.
+
+### Keep AI credit out of a project (No attribution)
+
+Tick **No attribution** in New Project. Every agent is told that you
+want no "Co-Authored-By: Claude", "Generated with…" or session lines,
+Claude Code's own setting for them is turned off for the project, and
+Kognit's commit tool refuses a message that has one. For a project you
+already have, add `attribution = false` near the top of its
+`kognit.toml`.
+
+### Get a project from GitHub (Clone Repository)
+
+**File ▸ Clone Repository…**: paste the address, pick the folder to put
+it in, and Kognit clones it and opens it. A private repository needs
+git to have your login already (Kognit cannot type a password for it).
+
+### Pick up an old project (Welcome)
+
+**File ▸ Welcome** shows your recent projects, newest first, with when
+you last had each open, how it began and its last chat. Click one to
+open it; × takes it off the list (the folder is not touched). Recent
+files are on the right.
+
+To start on Welcome instead of the last project, tick **Show Welcome
+at start-up** at the bottom of the pane (or in **Settings ▸
+Appearance**).
 
 ### Switch to another project
 
@@ -27,7 +63,8 @@ that is open is kept with the folder and comes back when you open the
 folder again. Background commands keep running and stay listed in
 **Tasks**.
 
-To come back, use **File ▸ Open Recent**. Your chat resumes by itself.
+To come back, use **File ▸ Open Recent** or the Welcome pane. Your chat
+resumes by itself.
 
 ### Close a project
 

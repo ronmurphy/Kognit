@@ -418,6 +418,19 @@ impl KognitApp {
         });
         ui.end_row();
 
+        ui.label("Start-up");
+        if ui
+            .checkbox(&mut self.settings.show_welcome, "Show Welcome at start-up")
+            .on_hover_text(
+                "Open on the Welcome pane, with no project open: pick one from its list. \
+                 Unticked, Kognit reopens the last project.",
+            )
+            .changed()
+        {
+            *persist = true;
+        }
+        ui.end_row();
+
         ui.label("Title bar");
         let mut system = !self.settings.custom_title_bar;
         if ui

@@ -46,6 +46,17 @@ pub struct KognitApp {
     /// A pick from that menu, carried out after the panes are drawn: while
     /// they draw, the layout is lent out, so switching panes would be lost.
     files_menu_pick: Option<crate::files_menu::MenuAction>,
+    /// The projects and files worked on (`history.rs`): the Welcome pane's
+    /// lists.
+    history: crate::history::History,
+    welcome: crate::welcome::WelcomePane,
+    /// A click on the Welcome pane, carried out after the panes are drawn
+    /// (as `files_menu_pick`).
+    welcome_pick: Option<crate::welcome::Action>,
+    /// File ▸ New Project's window, while open.
+    new_project: Option<crate::new_project::NewProjectDialog>,
+    /// File ▸ Clone Repository's window, while open.
+    clone_dialog: Option<crate::new_project::CloneDialog>,
     /// The tab the editor's tab strip last showed as active, so it scrolls
     /// to a newly active tab once rather than every frame.
     tab_strip_shown: Option<usize>,
@@ -250,6 +261,11 @@ impl KognitApp {
             files: FileTree::default(),
             files_prompt: None,
             files_menu_pick: None,
+            history: crate::history::History::default(),
+            welcome: crate::welcome::WelcomePane::default(),
+            welcome_pick: None,
+            new_project: None,
+            clone_dialog: None,
             tab_strip_shown: None,
             session: crate::session::FolderSession::default(),
             editor: Tabs::new(),
@@ -346,6 +362,7 @@ impl KognitApp {
             let _ = app.settings.save();
         }
 
+        app.history = crate::history::History::load(&app.settings.recent_folders);
         match start_path {
             // `kognit <folder>`: that folder, with its own tabs and chat.
             Some(p) if p.is_dir() => app.enter_folder(p, &cc.egui_ctx),
@@ -355,11 +372,16 @@ impl KognitApp {
                 }
                 app.open_file(p);
             }
+            // With "Show Welcome at start-up" ticked, no project opens:
+            // the Welcome pane lists them. Otherwise the last one comes
+            // back, and with none to come back to, Welcome shows anyway.
             _ => {
-                if let Some(ws) = app.settings.last_workspace.clone() {
-                    if ws.is_dir() {
-                        app.enter_folder(ws, &cc.egui_ctx);
+                let last = app.settings.last_workspace.clone().filter(|ws| ws.is_dir());
+                match last {
+                    Some(ws) if !app.settings.show_welcome => {
+                        app.enter_folder(ws, &cc.egui_ctx)
                     }
+                    _ => crate::layout::activate(&mut app.layout, crate::layout::Pane::Welcome),
                 }
             }
         }
@@ -907,6 +929,8 @@ impl KognitApp {
         self.changes.clear();
         self.files.set_root(path.clone());
         crate::config::remember_folder(&mut self.settings.recent_folders, &path);
+        self.history.opened(&path, crate::timefmt::unix_now());
+        self.history.save();
         self.settings.last_workspace = Some(path);
         if let Err(e) = self.settings.save() {
             tracing::warn!("could not save settings: {e}");
@@ -993,6 +1017,7 @@ impl KognitApp {
                 self.session = crate::session::FolderSession::default();
                 self.settings.last_workspace = None;
                 self.status = "Folder closed".into();
+                crate::layout::activate(&mut self.layout, crate::layout::Pane::Welcome);
                 if let Err(e) = self.settings.save() {
                     tracing::warn!("could not save settings: {e}");
                 }
@@ -1066,6 +1091,13 @@ impl KognitApp {
             // A file Claude asked to create: empty until saved.
             Ok(false) => self.status = format!("New file {}", path.display()),
             Err(e) => self.status = e,
+        }
+        // Into the Welcome pane's recent files; Kognit's own (the How to…
+        // guide, kept beside the settings) are not the user's work.
+        let own = dirs::config_dir().is_some_and(|c| path.starts_with(c.join("kognit")));
+        if path.is_file() && !own {
+            self.history.opened_file(&path);
+            self.history.save();
         }
         self.save_session();
     }
@@ -1540,12 +1572,40 @@ impl KognitApp {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
                 if ui
-                    .add(egui::Button::new("New").shortcut_text("Ctrl+N"))
+                    .add(egui::Button::new("New File").shortcut_text("Ctrl+N"))
                     .clicked()
                 {
                     self.editor.new_untitled();
                     ui.close();
                 }
+                if ui
+                    .button("New Project…")
+                    .on_hover_text(
+                        "A new folder made ready to work in: starter files, the Run \
+                         button, and notes for the agents",
+                    )
+                    .clicked()
+                {
+                    self.open_new_project();
+                    ui.close();
+                }
+                if ui
+                    .button("Clone Repository…")
+                    .on_hover_text("Copy a git repository from its address and open it")
+                    .clicked()
+                {
+                    self.open_clone_dialog();
+                    ui.close();
+                }
+                if ui
+                    .button("Welcome")
+                    .on_hover_text("Recent projects, new ones, and where to learn Kognit")
+                    .clicked()
+                {
+                    crate::layout::activate(&mut self.layout, crate::layout::Pane::Welcome);
+                    ui.close();
+                }
+                ui.separator();
                 if ui.button("Open File…").clicked() {
                     if let Some(p) = rfd::FileDialog::new().pick_file() {
                         self.request_open_file(p);
@@ -1901,6 +1961,21 @@ impl KognitApp {
                     } else {
                         self.show_web();
                     }
+                    ui.close();
+                }
+                let welcome_showing =
+                    crate::layout::is_showing(&self.layout, crate::layout::Pane::Welcome);
+                if ui
+                    .button(format!("{} Welcome", tick(welcome_showing)))
+                    .on_hover_text("Recent projects, new ones, and where to learn Kognit")
+                    .clicked()
+                {
+                    let pane = if welcome_showing {
+                        crate::layout::Pane::Editor
+                    } else {
+                        crate::layout::Pane::Welcome
+                    };
+                    crate::layout::activate(&mut self.layout, pane);
                     ui.close();
                 }
                 if files != self.settings.show_files || chat != self.settings.show_chat {
@@ -3071,6 +3146,12 @@ impl KognitApp {
                         }
                     }
                     Pane::Web => self.web.ui(ui, p, &self.rt),
+                    Pane::Welcome => {
+                        let shown = self.settings.show_welcome;
+                        if let Some(action) = self.welcome.ui(ui, p, &self.history, shown) {
+                            self.welcome_pick = Some(action);
+                        }
+                    }
                     Pane::Mcp => self.mcp_pane.ui(ui, p, &self.chat.mcp_activity()),
                     Pane::Usage => {
                         self.usage_pane
@@ -3962,6 +4043,146 @@ impl KognitApp {
     }
 
     /// Bring the Web pane forward.
+    /// Where New Project and Clone Repository start: where the last one
+    /// went, else the Documents folder, else home.
+    fn projects_parent(&self) -> PathBuf {
+        self.settings
+            .new_project_parent
+            .clone()
+            .filter(|p| p.is_dir())
+            .or_else(dirs::document_dir)
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    fn open_new_project(&mut self) {
+        self.new_project = Some(crate::new_project::NewProjectDialog::new(
+            &self.projects_parent(),
+            self.settings.new_project_no_attribution,
+        ));
+    }
+
+    fn open_clone_dialog(&mut self) {
+        self.clone_dialog = Some(crate::new_project::CloneDialog::new(&self.projects_parent()));
+    }
+
+    /// A click on the Welcome pane.
+    fn welcome_action(&mut self, action: crate::welcome::Action, ctx: &egui::Context) {
+        use crate::welcome::Action;
+        match action {
+            Action::NewFile => {
+                self.editor.new_untitled();
+                crate::layout::activate(&mut self.layout, crate::layout::Pane::Editor);
+            }
+            Action::OpenFile => {
+                if let Some(p) = rfd::FileDialog::new().pick_file() {
+                    self.request_open_file(p);
+                }
+            }
+            Action::OpenFolder => {
+                if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                    self.request_folder(FolderChange::Open(p), ctx);
+                }
+            }
+            Action::NewProject => self.open_new_project(),
+            Action::CloneRepository => self.open_clone_dialog(),
+            Action::OpenProject(path) => {
+                self.request_folder(FolderChange::Open(path), ctx);
+                if self.files.root().is_some() {
+                    crate::layout::activate(&mut self.layout, crate::layout::Pane::Editor);
+                }
+            }
+            Action::Forget(path) => {
+                self.history.forget(&path);
+                self.settings.recent_folders.retain(|f| *f != path);
+                self.history.save();
+                if let Err(e) = self.settings.save() {
+                    tracing::warn!("could not save settings: {e}");
+                }
+            }
+            Action::OpenRecentFile(path) => self.request_open_file(path),
+            Action::HowTo => self.show_howto(),
+            Action::Commands => self.palette.open_commands(),
+            Action::Settings => self.show_settings = true,
+            Action::About => self.show_about = true,
+            Action::ShowAtStartup(on) => {
+                self.settings.show_welcome = on;
+                if let Err(e) = self.settings.save() {
+                    tracing::warn!("could not save settings: {e}");
+                }
+            }
+        }
+    }
+
+    /// New Project's and Clone Repository's windows, and what they make.
+    fn project_dialogs(&mut self, ctx: &egui::Context) {
+        use crate::new_project::Outcome;
+        let mut opened: Option<(PathBuf, Option<PathBuf>)> = None;
+        if let Some(dialog) = &mut self.new_project {
+            match crate::new_project::new_project_ui(ctx, dialog) {
+                Outcome::Open => {}
+                Outcome::Made(spec, made) => {
+                    self.history.began(
+                        &made.root,
+                        crate::history::Began::Created,
+                        Some(spec.kind.label()),
+                        None,
+                    );
+                    self.settings.new_project_parent = Some(spec.parent.clone());
+                    self.settings.new_project_no_attribution = spec.no_attribution;
+                    if let Some(note) = &made.note {
+                        self.status = note.clone();
+                    }
+                    opened = Some((made.root, Some(made.open)));
+                    self.new_project = None;
+                }
+                _ => self.new_project = None,
+            }
+        }
+        if let Some(dialog) = &mut self.clone_dialog {
+            match crate::new_project::clone_ui(ctx, dialog) {
+                Outcome::Open => {}
+                Outcome::Cloned { url, root } => {
+                    self.history
+                        .began(&root, crate::history::Began::Cloned, None, Some(&url));
+                    if let Some(parent) = root.parent() {
+                        self.settings.new_project_parent = Some(parent.to_path_buf());
+                    }
+                    opened = Some((root, None));
+                    self.clone_dialog = None;
+                }
+                _ => self.clone_dialog = None,
+            }
+        }
+        if let Some((root, file)) = opened {
+            self.history.save();
+            if let Err(e) = self.settings.save() {
+                tracing::warn!("could not save settings: {e}");
+            }
+            self.request_folder(FolderChange::Open(root.clone()), ctx);
+            // Opened now (not held back by a question about the old one):
+            // show its main file.
+            let here = self
+                .files
+                .root()
+                .is_some_and(|r| std::fs::canonicalize(&root).is_ok_and(|c| c == r));
+            if here {
+                if let Some(file) = file {
+                    self.open_file(file);
+                }
+                self.chat.note(&format!(
+                    "Opened {}, {}.",
+                    root.display(),
+                    self.history
+                        .projects
+                        .first()
+                        .and_then(|p| p.origin())
+                        .unwrap_or_else(|| "new".to_owned())
+                ));
+            }
+        }
+    }
+
     fn show_web(&mut self) {
         crate::layout::activate(&mut self.layout, crate::layout::Pane::Web);
     }
@@ -4775,6 +4996,11 @@ impl KognitApp {
             C::RefreshFolder => self.files.refresh(),
             C::Settings => self.show_settings = true,
             C::HowTo => self.show_howto(),
+            C::NewProject => self.open_new_project(),
+            C::CloneRepository => self.open_clone_dialog(),
+            C::ShowWelcome => {
+                crate::layout::activate(&mut self.layout, crate::layout::Pane::Welcome)
+            }
             C::RunProject => self.run_project(),
             C::StopProject => self.stop_project_run(),
             C::AddTool => {
@@ -5485,6 +5711,10 @@ impl eframe::App for KognitApp {
         if let Some(action) = self.files_menu_pick.take() {
             self.files_menu_action(action, ctx);
         }
+        if let Some(action) = self.welcome_pick.take() {
+            self.welcome_action(action, ctx);
+        }
+        self.project_dialogs(ctx);
         if let Some(done) = crate::files_menu::prompt_ui(ctx, &mut self.files_prompt) {
             self.files_menu_done(done);
         }

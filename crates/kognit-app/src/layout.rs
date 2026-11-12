@@ -38,6 +38,9 @@ pub enum Pane {
     Editor,
     /// A tab beside the Editor: pages read as text (`web_pane.rs`).
     Web,
+    /// A tab beside the Editor: where to start, recent projects, a new
+    /// project (`welcome.rs`).
+    Welcome,
     Chat,
     Terminal,
     Tasks,
@@ -57,13 +60,14 @@ pub enum Pane {
 }
 
 impl Pane {
-    pub const ALL: [Pane; 18] = [
+    pub const ALL: [Pane; 19] = [
         Pane::Files,
         Pane::Git,
         Pane::Open,
         Pane::Outline,
         Pane::Editor,
         Pane::Web,
+        Pane::Welcome,
         Pane::Chat,
         Pane::Terminal,
         Pane::Tasks,
@@ -103,6 +107,7 @@ impl Pane {
             Pane::Outline => "Outline",
             Pane::Editor => "Editor",
             Pane::Web => "Web",
+            Pane::Welcome => "Welcome",
             Pane::Chat => "Chat",
             Pane::Terminal => "Terminal",
             Pane::Tasks => "Tasks",
@@ -162,11 +167,12 @@ pub fn preset(which: Preset) -> Tree<Pane> {
             OPEN_SHARE,
         ))))
     };
-    // The Editor with the Web pane as a second tab.
+    // The Editor with the Web and Welcome panes as more tabs.
     let editor = {
         let editor = tiles.insert_pane(Pane::Editor);
         let web = tiles.insert_pane(Pane::Web);
-        tiles.insert_tab_tile(vec![editor, web])
+        let welcome = tiles.insert_pane(Pane::Welcome);
+        tiles.insert_tab_tile(vec![editor, web, welcome])
     };
     let chat = tiles.insert_pane(Pane::Chat);
     let bottom = {
@@ -237,7 +243,7 @@ fn add_missing_panes(tree: &mut Tree<Pane>) {
         // shown).
         let sibling = match pane {
             Pane::Git | Pane::Outline => Some(Pane::Files),
-            Pane::Web => Some(Pane::Editor),
+            Pane::Web | Pane::Welcome => Some(Pane::Editor),
             _ => None,
         };
         // The Open list goes above the sidebar, where it used to be a part

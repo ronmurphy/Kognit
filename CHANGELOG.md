@@ -7,9 +7,55 @@ Because a commit's hash is only known after it is made, the newest entry says
 
 To find the commit for a feature by words instead: `git log --oneline --grep="search_files"`.
 
+## 2026-11-12
+
+### A Welcome pane, File ▸ New Project and Clone Repository, and No attribution - commit: pending
+- Brad asked for File ▸ New Project and a start page like VS Code's
+  Welcome, with a way back into old projects, as its own pane.
+- **Welcome** is a pane beside Editor and Web (File ▸ Welcome, View ▸
+  Welcome, the palette's "Show Welcome"). On the left: Start (New File,
+  Open File, Open Folder, New Project, Clone Repository) and Recent
+  projects, each with where it is, when it was last open, how it began
+  ("made as a Godot project", "cloned from …") and the title of its last
+  chat; × takes one off the list (the folder stays). On the right:
+  Learn (How to…, Commands, Settings, About) and Recent files.
+- **Show Welcome at start-up** (its tick at the bottom of the pane, or
+  Settings ▸ Appearance ▸ Start-up; `show_welcome`, off by default): on,
+  Kognit starts on Welcome with no folder open; off, it resumes the last
+  project as before. Closing a folder also shows Welcome.
+- The record behind it is `~/.config/kognit/history.toml`
+  (`history.rs`), apart from the settings because Kognit writes it as
+  you work; it starts from the older Open Recent list.
+- **File ▸ New Project…** (`new_project.rs`): a name, a folder to put
+  it in (remembered as `new_project_parent`; Documents at first), and a
+  kind: Empty, Rust, Web page, TypeScript, Python or Godot (its
+  `project.godot` asks `godot --version`). Each gets its starting files,
+  a `kognit.toml` whose Run button runs it (the web page through the
+  built-in web server), `README.md`, `TASKLIST.md`, a `.gitignore`, and
+  `git init` on `main` if ticked. For the agents: `AGENTS.md`, how to
+  build and run it and a short note on working in Kognit, which other
+  agents read too, and a `CLAUDE.md` that pulls it in with `@AGENTS.md`.
+  Kognit opens the new folder and its main file, and its chat notes
+  how the project began.
+- **No attribution**, a tick in New Project (remembered as
+  `new_project_no_attribution`): the project's owner wants no AI credit.
+  It writes `attribution = false` in `kognit.toml`, a "No attribution"
+  section in `AGENTS.md`, and `.claude/settings.json` with Claude Code's
+  own `attribution` setting emptied. Kognit tells every agent in its
+  guide (API and ACP alike), and `git_commit` refuses a message with a
+  `Co-Authored-By:` naming an AI, a "Generated with Claude" line or a
+  `Claude-Session:` line. A human co-author is still fine. Any project
+  can turn it on by adding `attribution = false` to its `kognit.toml`.
+- **File ▸ Clone Repository…**: an address and a folder; git clones in
+  the background (never stopping to ask for a password), then Kognit
+  opens it.
+- Files: `history.rs`, `new_project.rs`, `welcome.rs`, `app.rs`,
+  `layout.rs`, `config.rs`, `workspace.rs`, `doc_tools.rs`, `chat.rs`,
+  `chats.rs`, `palette.rs`, `settings_ui.rs`, docs.
+
 ## 2026-11-11
 
-### Kognit's notes in the chat get a card of their own, and can be hidden - commit: pending
+### Kognit's notes in the chat get a card of their own, and can be hidden - commit: ebb38fe
 - Brad took the review's "notes.md: applied 1, rejected 0" lines for
   the agent's summary: Kognit's own lines looked like the agent's text.
   Now they sit in a card marked **Kognit**, tinted with the theme's

@@ -64,6 +64,16 @@ pub struct Settings {
     /// Kognit's notes in chat). They are never sent to the agent.
     #[serde(default = "default_true")]
     pub show_kognit_notes: bool,
+    /// Open on the Welcome pane with no project, instead of the last
+    /// project (Settings ▸ Appearance, or the pane's own tick box).
+    #[serde(default)]
+    pub show_welcome: bool,
+    /// Where New Project and Clone Repository last put a project.
+    #[serde(default)]
+    pub new_project_parent: Option<PathBuf>,
+    /// New Project's "No attribution" box, as it was last left.
+    #[serde(default)]
+    pub new_project_no_attribution: bool,
     /// Whether the Chat panel is shown.
     #[serde(default = "default_true")]
     pub show_chat: bool,
@@ -230,6 +240,9 @@ impl Default for Settings {
             show_open: true,
             editor_tabs: false,
             show_kognit_notes: true,
+            show_welcome: false,
+            new_project_parent: None,
+            new_project_no_attribution: false,
             show_chat: true,
             window_size: None,
             window_maximized: false,

@@ -3596,6 +3596,7 @@ fn acp_preamble(agent: &AgentContext, tools: bool) -> String {
         ),
         None => ("nothing open".to_owned(), String::new()),
     };
+    let attribution = no_attribution_note(agent);
     format!(
         "[Note from Kognit, the editor you are running in.]\n\n{}\n\n{}\n\n\
          ## This session\n\n- Workspace: `{workspace}`\n\
@@ -3604,11 +3605,25 @@ fn acp_preamble(agent: &AgentContext, tools: bool) -> String {
          - Project tools (the user's Tools menu): {project_tools}\n\
          - Kognit's inspector port: {inspector}\n\
          - Build and test with the commands this project's own CLAUDE.md or KOGNIT.md \
-         names; `cargo` is right only for a Rust project.{memory_text}{todo_text}",
+         names; `cargo` is right only for a Rust project.{attribution}{memory_text}{todo_text}",
         guide_section("common"),
         guide_section("acp"),
         todo_file = crate::todo::TODO_FILE,
     )
+}
+
+/// The project's "no attribution" rule as a block for the agent's
+/// opening note or system prompt, or nothing when the project has none.
+fn no_attribution_note(agent: &AgentContext) -> String {
+    let asks = agent
+        .workspace_root
+        .as_deref()
+        .is_some_and(|root| crate::workspace::load_project_config(root).no_attribution());
+    if asks {
+        format!("\n\n## Attribution\n\n{}", crate::workspace::NO_ATTRIBUTION_RULE)
+    } else {
+        String::new()
+    }
 }
 
 fn system_prompt(agent: &AgentContext) -> String {
@@ -3624,7 +3639,8 @@ fn system_prompt(agent: &AgentContext) -> String {
          active document.\n\n{common}\n\n{api}\n\n\
          Use remember to save durable facts about the project (conventions, \
          decisions) for future conversations; they are shown below when present.\
-         {instructions}{memory}{todo}",
+         {attribution}{instructions}{memory}{todo}",
+        attribution = no_attribution_note(agent),
         title = agent.doc_title,
         common = guide_section("common"),
         api = guide_section("api"),
@@ -4268,6 +4284,22 @@ mod tests {
         assert!(note.contains("re-read it") && !note.contains("read_document"));
         let api = review_note("a.rs", 0, &["line 1".into()], Backend::Api);
         assert!(api.contains("read_document"), "{api}");
+    }
+
+    #[test]
+    fn a_project_without_attribution_tells_every_agent() {
+        let root = std::env::temp_dir().join(format!("kognit-noattr-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let agent = AgentContext {
+            workspace_root: Some(root.clone()),
+            ..AgentContext::default()
+        };
+        assert!(!acp_preamble(&agent, true).contains("## Attribution"));
+        std::fs::write(root.join("kognit.toml"), "attribution = false\n").unwrap();
+        let pre = acp_preamble(&agent, true);
+        assert!(pre.contains("## Attribution") && pre.contains("No attribution"), "{pre}");
+        assert!(system_prompt(&agent).contains("No attribution"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -2039,6 +2039,17 @@ impl WorkspaceTools {
             Ok(r) => r.to_path_buf(),
             Err(e) => return ToolOutcome::Err(e),
         };
+        // A project that asks for no attribution gets none, whatever the
+        // agent's own habits.
+        if crate::workspace::load_project_config(&root).no_attribution() {
+            if let Some(line) = crate::workspace::attribution_line(&message) {
+                return ToolOutcome::Err(format!(
+                    "Not committed: this project asks for no attribution (kognit.toml has \
+                     `attribution = false`), and the message has `{line}`. Take that line \
+                     out and commit again; write the message as the owner would."
+                ));
+            }
+        }
         let paths: Vec<String> = input
             .get("paths")
             .and_then(Value::as_array)
@@ -4542,6 +4553,27 @@ mod tests {
         for dir in [&remote, &other] {
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    #[tokio::test]
+    async fn git_commit_refuses_ai_credit_when_the_project_asks_for_none() {
+        let ws = temp_ws();
+        std::fs::write(ws.join("kognit.toml"), "attribution = false\n").unwrap();
+        let mut t = WorkspaceTools::new(Some(ws.clone()), None, "", CaretInfo::default());
+        let out = t
+            .execute(
+                "git_commit",
+                &json!({
+                    "message": "Tidy\n\nCo-Authored-By: Claude <noreply@anthropic.com>",
+                    "paths": ["README.md"]
+                }),
+            )
+            .await;
+        assert!(
+            matches!(&out, ToolOutcome::Err(e) if e.contains("asks for no attribution")),
+            "{out:?}"
+        );
+        let _ = std::fs::remove_dir_all(&ws);
     }
 
     #[tokio::test]

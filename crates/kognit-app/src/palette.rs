@@ -62,6 +62,9 @@ pub enum CommandId {
     RefreshFolder,
     Settings,
     HowTo,
+    NewProject,
+    CloneRepository,
+    ShowWelcome,
     AddTool,
     RunProject,
     StopProject,
@@ -156,6 +159,21 @@ pub const COMMANDS: &[(CommandId, &str, &str)] = &[
     (CommandId::RefreshFolder, "Refresh Folder", ""),
     (CommandId::Settings, "Settings", ""),
     (CommandId::HowTo, "Help: How to…", ""),
+    (
+        CommandId::NewProject,
+        "New Project… (starter files, the Run button, notes for the agents)",
+        "",
+    ),
+    (
+        CommandId::CloneRepository,
+        "Clone Repository… (copy a git repository and open it)",
+        "",
+    ),
+    (
+        CommandId::ShowWelcome,
+        "Show Welcome (recent projects, new ones, learning Kognit)",
+        "",
+    ),
     (CommandId::AddTool, "Tools: Add a tool…", ""),
     (
         CommandId::RunProject,

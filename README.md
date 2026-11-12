@@ -64,6 +64,25 @@ use it from the phone). In the app it is **Help ▸ How to…**.
   `.kognit/chats/<id>.txt` for the agent to search when it needs
   something older. That keeps a resume quick and cheap however long the
   chat was.
+- **Welcome** (File ▸ Welcome), a pane beside Editor and Web: Start
+  links (New File, Open File, Open Folder, New Project, Clone
+  Repository), your recent projects with when each was last open, how it
+  began and its last chat's title, recent files, and Learn links (How
+  to…, Commands, Settings, About). Its record is
+  `~/.config/kognit/history.toml`. With **Show Welcome at start-up**
+  ticked (on the pane, or Settings ▸ Appearance) Kognit starts there
+  with no folder open; otherwise it resumes the last project.
+- **File ▸ New Project…** makes a folder ready to work in: Empty, Rust,
+  Web page, TypeScript, Python or Godot, each with its starting files, a
+  `kognit.toml` whose Run button runs it, a README, a `TASKLIST.md`, a
+  `.gitignore`, `AGENTS.md` (how to build and run it, and how Kognit
+  works, for any agent) with a `CLAUDE.md` that imports it, and
+  optionally `git init`. **No attribution** in the same dialog writes
+  `attribution = false` to `kognit.toml` and Claude Code's own
+  `.claude/settings.json` setting, tells every agent that the owner
+  wants no AI credit, and makes `git_commit` refuse a message with an AI
+  `Co-Authored-By:`, "Generated with" or session line. **File ▸ Clone
+  Repository…** clones an address into a folder and opens it.
 - One folder, one chat. A chat and its agent belong to the folder they
   ran in, so **File ▸ Open Folder** (or **Open Recent**, the last ten
   folders) saves the chat on screen, stops its agent, closes the saved

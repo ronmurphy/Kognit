@@ -652,6 +652,31 @@ open, so a toggle never closes it. The theme gives idle widgets the window's
 own fill, which would hide an empty checkbox there, so this window alone
 gives them the text fields' fill.
 
+### Welcome, New Project and the project history
+
+- `history.rs` keeps `~/.config/kognit/history.toml`: projects (path,
+  last opened, how it began: opened, created with a kind, or cloned
+  from an address) and recent files. It is a separate file from the
+  settings because Kognit writes it as you work; the Settings window's
+  Save would otherwise fight it.
+- `welcome.rs` draws the Welcome pane and returns an `Action`. Like the
+  Files pane's menu it cannot act while drawing, because egui_tiles has
+  the layout lent out and opening a folder rebuilds panes; so the app
+  keeps the action in `welcome_pick` and runs it after the tiles are
+  drawn. The last chat titles of the listed projects are read on a
+  thread (each project's `.kognit/session.toml`, then its chat file), so
+  a long list never slows a frame.
+- `new_project.rs` writes the starting files for each `Kind` (pure
+  functions, tested without a disk) and runs `git init` or `git clone`.
+  A clone runs on a thread with `GIT_TERMINAL_PROMPT=0`, so a private
+  address fails rather than waiting for a password nobody can type.
+- No attribution is `attribution = false` in `kognit.toml`
+  (`ProjectConfig::no_attribution`). `chat.rs` puts
+  `workspace::NO_ATTRIBUTION_RULE` in every agent's guide, and
+  `doc_tools.rs`'s `git_commit` checks the message with
+  `workspace::attribution_line`, which looks for an AI's name only on
+  the trailer and "generated with" lines so a human co-author passes.
+
 ### Testing without the real API
 
 `tools/fake-claude.py` speaks the same SSE format as the real API and replays

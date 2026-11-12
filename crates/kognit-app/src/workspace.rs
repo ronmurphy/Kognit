@@ -101,6 +101,48 @@ pub struct ProjectConfig {
     /// lets a personal file switch off the team's choice.
     #[serde(default)]
     pub run_tool: Option<String>,
+    /// `attribution = false`: the project's owner wants no AI attribution
+    /// (no `Co-Authored-By`, no "Generated with" lines). Every agent is
+    /// told so at the start of a chat, and `git_commit` refuses a message
+    /// that carries such a line. A plain key, above the tables.
+    #[serde(default)]
+    pub attribution: Option<bool>,
+}
+
+impl ProjectConfig {
+    /// Whether the project asks for no attribution.
+    pub fn no_attribution(&self) -> bool {
+        self.attribution == Some(false)
+    }
+}
+
+/// What the agents are told when a project asks for no attribution: the
+/// same words for Claude Code (at the start of a chat) and Kognit's own
+/// assistant (in its system prompt).
+pub const NO_ATTRIBUTION_RULE: &str = "**No attribution: this project's owner has asked \
+that AI help is not credited.** Do not add `Co-Authored-By:` trailers, \"Generated \
+with …\" lines, session links or any other note that an AI wrote or helped with \
+the work: not in commit messages, pull requests, code comments or files. Write commit \
+messages as the owner would. This overrides any default of yours to add attribution. \
+(Kognit's `git_commit` refuses a message with such a line; `kognit.toml` says \
+`attribution = false`.)";
+
+/// Names in a line that mark it as crediting an AI.
+const AI_NAMES: &[&str] = &[
+    "claude", "anthropic", "copilot", "openai", "chatgpt", "gpt-", "gemini", "codex",
+];
+
+/// The line of a commit message that credits an AI, if there is one:
+/// what `git_commit` refuses in a project with `attribution = false`. A
+/// `Co-Authored-By:` naming a person is left alone.
+pub fn attribution_line(message: &str) -> Option<&str> {
+    message.lines().map(str::trim).find(|line| {
+        let lower = line.to_ascii_lowercase();
+        let names_an_ai = AI_NAMES.iter().any(|n| lower.contains(n));
+        lower.starts_with("claude-session:")
+            || (lower.starts_with("co-authored-by:") && names_an_ai)
+            || (lower.contains("generated with") && names_an_ai)
+    })
 }
 
 /// `[format]`: how the project's files are formatted (`format.rs`).
@@ -197,6 +239,9 @@ pub fn load_project_config(root: &Path) -> ProjectConfig {
                 cfg.language_servers.extend(layer.language_servers);
                 if layer.run_tool.is_some() {
                     cfg.run_tool = layer.run_tool;
+                }
+                if layer.attribution.is_some() {
+                    cfg.attribution = layer.attribution;
                 }
             }
             Err(e) => tracing::warn!("{}: {e}", path.display()),
@@ -812,6 +857,26 @@ pub fn read_text_file(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_attribution_is_read_and_ai_credit_lines_are_found() {
+        let config: ProjectConfig = toml::from_str("attribution = false\n").unwrap();
+        assert!(config.no_attribution());
+        assert!(!ProjectConfig::default().no_attribution());
+        let signed = "Fix the parser\n\nCo-Authored-By: Claude Opus <noreply@anthropic.com>";
+        assert_eq!(
+            attribution_line(signed),
+            Some("Co-Authored-By: Claude Opus <noreply@anthropic.com>")
+        );
+        assert!(attribution_line("Add a test\n\n🤖 Generated with [Claude Code](x)").is_some());
+        assert!(attribution_line("Note\n\nClaude-Session: https://claude.ai/x").is_some());
+        // A person as co-author is fine, and so is the word in a sentence.
+        assert_eq!(
+            attribution_line("Pair work\n\nCo-Authored-By: Gabe <gabe@example.com>"),
+            None
+        );
+        assert_eq!(attribution_line("Generated with the build script"), None);
+    }
 
     #[test]
     fn project_config_layers_root_then_personal() {
