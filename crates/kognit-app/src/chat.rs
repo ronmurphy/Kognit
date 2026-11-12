@@ -3897,6 +3897,7 @@ fn summarize_tool_input(name: &str, input: &serde_json::Value) -> String {
             format!("({n} chars)")
         }
         "list_files" => input["directory"].as_str().unwrap_or("").to_owned(),
+        "format_document" => input["path"].as_str().unwrap_or("").to_owned(),
         _ => String::new(),
     }
 }
@@ -4232,6 +4233,7 @@ mod tests {
             "web_search",
             "rename_file",
             "delete_file",
+            "format_document",
             "ask_user",
             "remember",
             "forget",

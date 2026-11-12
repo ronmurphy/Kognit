@@ -173,11 +173,23 @@ disk first so the command sees them, and they stay reviewable):
   without you adding the variable each time; your own shell does not
   get these variables.
 - `get_diagnostics(package?)`: the project's own checker when `kognit.toml`
-  names one (`[check] command = "..."`), else `cargo check` or `tsc`;
-  output parsed to `file:line:col: level: message` (cargo, tsc, the
-  common `file:line: level:` shape, Godot's script errors). `package`
-  scopes a Cargo workspace to one crate while iterating; leave it out for
-  the final check.
+  names one (`[check] command = "..."`), else `cargo check`; for a web
+  project `tsc` (with a `tsconfig.json`) and ESLint (when the project
+  sets it up and has it installed); for Python ruff, and mypy when the
+  project has settings for it. Several run together under one card.
+  Output parsed to `file:line:col: level: message` (cargo, tsc, ESLint,
+  ruff, mypy, the common `file:line: level:` shape, Godot's script
+  errors). `package` scopes a Cargo workspace to one crate while
+  iterating; leave it out for the final check.
+- `format_document(path?)`: tidy a file's layout with the formatter the
+  user's Format Document uses: the project's own (`[format]` in
+  `kognit.toml`), the one built in for JavaScript, TypeScript, JSON and
+  Markdown (it keeps the file's indent, quotes and semicolons), or
+  rustfmt, ruff or black, gofmt, gdformat, taplo, clang-format if
+  installed. `path` opens that file; without it, the active document.
+  The change is reviewed like an edit. Use it after writing a file
+  rather than fixing layout by hand; not on files you were not asked to
+  change, as it can touch every line.
 - `run_tests(filter?, package?, timeout_secs?, log_name?)`: the project's
   tests, summarised: how the run ended, the counts, and each failing
   test's name, location and reason (the failures go to the Problems tab
@@ -433,8 +445,11 @@ is the client. What it does around you:
     your own shell do not get them. A project whose rules ask for a
     variable on every run is safest run through these tools.
   - `get_diagnostics`: the project's checker (`kognit.toml`'s `[check]
-    command`, else `cargo check` or `tsc`), with the results in Kognit's
-    Problems tab. `run_tests`: the project's tests (`kognit.toml`'s
+    command`, else `cargo check`, `tsc` and ESLint, or ruff and mypy),
+    with the results in Kognit's Problems tab. `format_document(path)`:
+    the user's formatter (as Format Document) run on a file, written to
+    disk and shown in the turn's review; refused while the file has
+    unsaved changes in Kognit's editor. Re-read the file after it. `run_tests`: the project's tests (`kognit.toml`'s
     `[test] command`, else Cargo, Go, a package.json script or pytest),
     summarised, failures with file:line where the output gives one.
   - `unsaved_files`: what the user has typed in Kognit's editor and not

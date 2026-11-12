@@ -645,6 +645,68 @@ impl WorkspaceTools {
         ))
     }
 
+    /// Tidy a document's layout with the formatter the editor's Format
+    /// Document uses (`format.rs`): the project's own from `[format]` in
+    /// kognit.toml, the one built in for JavaScript, TypeScript, JSON and
+    /// Markdown, or the usual one installed (rustfmt, ruff, gofmt, ...).
+    /// With `path`, that file (it becomes the document being edited); else
+    /// the active one. Like an edit, the change waits for the user's review.
+    async fn format_document(&mut self, input: &Value) -> ToolOutcome {
+        if input.get("path").and_then(Value::as_str).is_some() {
+            if let ToolOutcome::Err(e) = self.open_file(input) {
+                return ToolOutcome::Err(e);
+            }
+        }
+        let Some(path) = self.active.clone() else {
+            return ToolOutcome::Err(
+                "The untitled document has no file name to tell its language by. \
+                 Format a file instead (path)."
+                    .into(),
+            );
+        };
+        let label = self.active_label();
+        let root = self.root.clone();
+        let before = self.active_doc().doc.text().to_owned();
+        // A formatter may be a program (rustfmt), which waits for its
+        // answer: run it off the async threads.
+        let text = before.clone();
+        let file = path.clone();
+        let outcome = match tokio::task::spawn_blocking(move || {
+            crate::format::format(root.as_deref(), &file, &text)
+        })
+        .await
+        {
+            Ok(o) => o,
+            Err(e) => return ToolOutcome::Err(format!("the formatter stopped: {e}")),
+        };
+        let formatted = match outcome {
+            crate::format::Outcome::Changed(t) => t,
+            crate::format::Outcome::Unchanged => {
+                return ToolOutcome::Ok(format!("{label} is already formatted: nothing changed."))
+            }
+            crate::format::Outcome::NoFormatter => {
+                return ToolOutcome::Err(format!(
+                    "No formatter for {label}: none is built in for its kind of file and \
+                     none of the usual ones is installed. A project can name one in \
+                     kognit.toml ([format], e.g. py = \"black -q -\")."
+                ))
+            }
+            crate::format::Outcome::Failed(why) => {
+                return ToolOutcome::Err(format!("The formatter could not format {label}: {why}"))
+            }
+        };
+        let places = kognit_core::DiffReview::new(&before, &formatted).hunks.len();
+        let wd = self.active_doc();
+        let edit = Edit::replace_all(wd.doc.char_len(), &formatted);
+        if let Err(e) = wd.doc.apply(&edit) {
+            return ToolOutcome::Err(e.to_string());
+        }
+        ToolOutcome::Ok(format!(
+            "Formatted {label}: changed in {places} place(s). It is now {} lines.",
+            formatted.lines().count()
+        ))
+    }
+
     fn open_file(&mut self, input: &Value) -> ToolOutcome {
         let rel = match require_str(input, "path") {
             Ok(s) => s.to_owned(),
@@ -1582,13 +1644,15 @@ impl WorkspaceTools {
             return ToolOutcome::Err("`package` only applies to Cargo workspaces".into());
         }
         let Some((kind, command)) = detect_checker(&root, package.as_deref()) else {
-            return ToolOutcome::Err(
-                "No checker known for this project: no Cargo.toml or tsconfig.json, and \
-                 no `[check] command` in kognit.toml. Use run_command with the project's \
-                 own checker, or add the command to kognit.toml so it feeds the Problems \
-                 pane."
-                    .into(),
-            );
+            let hint = crate::shell::missing_checker_hint(&root)
+                .map(|h| format!(" {h}"))
+                .unwrap_or_default();
+            return ToolOutcome::Err(format!(
+                "No checker known for this project: no Cargo.toml, tsconfig.json, ESLint \
+                 settings or Python project with ruff, and no `[check] command` in \
+                 kognit.toml.{hint} Use run_command with the project's own checker, or add \
+                 the command to kognit.toml so it feeds the Problems pane."
+            ));
         };
         // The project's `[env]` applies to its checker too; the card
         // shows it in front of the command, as it would be typed.
@@ -1598,7 +1662,7 @@ impl WorkspaceTools {
             Ok(n) => n,
             Err(e) => return ToolOutcome::Err(e),
         };
-        let result = match run_shell_with(
+        let mut result = match run_shell_with(
             &root,
             &command,
             Duration::from_secs(MAX_COMMAND_TIMEOUT),
@@ -1608,18 +1672,18 @@ impl WorkspaceTools {
         )
         .await
         {
-            // Cut in the middle if long, as `run_shell` does.
-            Ok(mut r) => {
-                r.output = truncate_middle(&r.output);
-                r
-            }
+            Ok(r) => r,
             Err(e) => return ToolOutcome::Err(e),
         };
+        // Every problem is read from the whole output; what is kept and
+        // shown is cut in the middle if long, as `run_shell` does.
+        let mut diags = parse_diagnostics(&result.output);
+        crate::shell::relative_to(&root, &mut diags);
+        result.output = truncate_middle(&result.output);
         self.log_output(format!(
             "$ {command}\n{}\n[exit code {:?}]\n\n",
             result.output, result.exit_code
         ));
-        let diags = parse_diagnostics(&result.output);
         self.publish_problems(&command, diags.clone());
         let errors = diags.iter().filter(|d| d.level == "error").count();
         let warnings = diags.len() - errors;
@@ -2728,11 +2792,33 @@ impl ToolExecutor for WorkspaceTools {
                 }),
             ),
             ToolSpec::new(
+                "format_document",
+                "Tidy a file's layout with the project's formatter, the one the user's \
+                 Format Document uses: the project's own from kognit.toml ([format]), \
+                 the built-in one for JavaScript, TypeScript, JSON and Markdown (it \
+                 keeps the file's own choices: indent, quotes, semicolons), or the \
+                 usual one installed (rustfmt, ruff or black, gofmt, gdformat, taplo, \
+                 clang-format). `path` is the file (default: the document being \
+                 edited). Use it after writing or rewriting a file, rather than \
+                 tidying the layout by hand; not on a file the user has not asked you \
+                 to change, as it may touch every line. The change is reviewed like \
+                 an edit.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "The file to format, relative to the workspace (default: the active document)." }
+                    },
+                    "additionalProperties": false
+                }),
+            ),
+            ToolSpec::new(
                 "get_diagnostics",
                 "Compile-check the project and return errors and warnings as \
                  file:line:col: level: message. Runs the project's own checker when \
                  kognit.toml names one ([check] command), else detects Cargo (cargo \
-                 check) or TypeScript (tsc). Your pending edits are written to disk \
+                 check), TypeScript (tsc) and ESLint (when the project sets it up), \
+                 and for Python ruff (and mypy when configured); several run \
+                 together. Your pending edits are written to disk \
                  first (with the user's approval) so the check covers them. Call it \
                  after making code changes to \
                  confirm they compile, and when the user asks to fix the build. In a \
@@ -3191,6 +3277,7 @@ impl ToolExecutor for WorkspaceTools {
             "insert_at_cursor" => self.insert_at_cursor(input),
             "run_command" => self.run_command(input).await,
             "get_diagnostics" => self.get_diagnostics(input).await,
+            "format_document" => self.format_document(input).await,
             "read_log" => self.read_log(input),
             "start_command" => self.start_command(input).await,
             "read_command_output" => self.read_command_output(input),
@@ -3659,6 +3746,46 @@ mod tests {
             .await;
         assert!(matches!(out, ToolOutcome::Err(_)));
         assert!(t.into_changes().0.is_empty());
+    }
+
+    #[tokio::test]
+    async fn format_document_tidies_a_file_for_review() {
+        let ws = temp_ws();
+        std::fs::write(ws.join("data.json"), "{\"a\":1,\n\"b\":[1,2]}\n").unwrap();
+        std::fs::write(ws.join("notes.xyz"), "x\n").unwrap();
+        let mut t = WorkspaceTools::new(Some(ws.clone()), None, "", CaretInfo::default());
+        let out = t
+            .execute("format_document", &json!({"path": "data.json"}))
+            .await;
+        let ToolOutcome::Ok(text) = out else {
+            panic!("{out:?}")
+        };
+        assert!(text.starts_with("Formatted data.json"), "{text}");
+        // Again: already done (in the snapshot, which is what is reviewed).
+        let out = t.execute("format_document", &json!({})).await;
+        assert!(
+            matches!(&out, ToolOutcome::Ok(t) if t.contains("already formatted")),
+            "{out:?}"
+        );
+        let out = t
+            .execute("format_document", &json!({"path": "notes.xyz"}))
+            .await;
+        assert!(
+            matches!(&out, ToolOutcome::Err(e) if e.starts_with("No formatter")),
+            "{out:?}"
+        );
+        // The disk is untouched until the review; the change is there.
+        assert_eq!(
+            std::fs::read_to_string(ws.join("data.json")).unwrap(),
+            "{\"a\":1,\n\"b\":[1,2]}\n"
+        );
+        let (changes, _) = t.into_changes();
+        let change = changes
+            .iter()
+            .find(|c| c.path == Some(ws.join("data.json")))
+            .expect("a change to data.json");
+        assert!(change.after.contains("\"a\": 1"), "{}", change.after);
+        let _ = std::fs::remove_dir_all(&ws);
     }
 
     #[tokio::test]

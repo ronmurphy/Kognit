@@ -9,7 +9,45 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-11
 
-### code_map reads more imports: CommonJS, Python, Vue and Svelte; files nothing imports - commit: pending
+### ESLint, ruff and mypy for get_diagnostics; format_document for the agent - commit: pending
+- For David's week with Kognit (HTML, TypeScript, JavaScript), and for
+  Python. `get_diagnostics` and the Problems pane's **Run check** now
+  find, with no `[check]` in kognit.toml:
+  - **ESLint**, when the project has its settings (`eslint.config.js`,
+    `.eslintrc*`, or `eslintConfig` in package.json) and eslint is in
+    `node_modules` (or installed). Its usual "stylish" output is read
+    (ESLint 9 dropped the one-line formats); the full paths it prints
+    become paths in the project.
+  - **tsc** as before, but from `node_modules` or `PATH` first: `npx tsc`
+    with no TypeScript fetches an unrelated package called `tsc`.
+  - **ruff** for a Python project (pyproject.toml, setup.py,
+    requirements.txt or `.py` files at the top), from `.venv`/`venv` or
+    `PATH`; syntax errors and undefined names are errors, the rest
+    warnings. Both of ruff's syntax error forms are read (`SyntaxError:`
+    and the newer `invalid-syntax:`).
+  - **mypy** too when the project sets it up (`[tool.mypy]`, `mypy.ini`).
+  - Several at once (tsc and ESLint, ruff and mypy) run one after the
+    other in one command, under one card, failing if any failed.
+  - With none found, the answer says what is missing ("ruff is not
+    installed").
+  - The tool now reads every problem before cutting long output for the
+    log, so a long run loses none.
+- **`format_document(path?)`**: the agent formats a file with the
+  formatter the editor's Format Document uses (the project's `[format]`
+  command, the built-in one for JavaScript, TypeScript, JSON and
+  Markdown, or rustfmt, ruff, black, gofmt and the rest when installed).
+  Kognit's own assistant gets it as an edit, reviewed at the end of the
+  turn. An ACP agent (Claude Code) gets it over MCP: written to disk,
+  where the turn's review finds it, and refused while the file has
+  unsaved changes in the editor. No card.
+- Tried for real: ESLint 9 and ruff installed in a scratch folder
+  (`tools/test-copy/home/lint-try`); the test copy's Problems tab showed
+  ESLint's five problems with links, and the fake agent's
+  `format_document` tidied a file on disk with no card.
+- Files: `shell.rs`, `doc_tools.rs`, `mcp.rs`, `format.rs`, `app.rs`,
+  `chat.rs`, docs.
+
+### code_map reads more imports: CommonJS, Python, Vue and Svelte; files nothing imports - commit: 9debfc3
 - **CommonJS** (Node's older modules) is read like `import` and
   `export`: `const store = require('./store')`, `const { load, save:
   keep } = require(…)`, `require('./x').name`, a `require` anywhere in

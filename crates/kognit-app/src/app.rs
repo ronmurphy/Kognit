@@ -3209,7 +3209,9 @@ impl KognitApp {
                     // it cut in the middle if it is long.
                     let (rows, source) = match kind {
                         crate::bottom::Run::Check => {
-                            (crate::shell::parse_diagnostics(&r.output), command.clone())
+                            let mut rows = crate::shell::parse_diagnostics(&r.output);
+                            crate::shell::relative_to(&root, &mut rows);
+                            (rows, command.clone())
                         }
                         crate::bottom::Run::Tests => {
                             let (rows, went) =

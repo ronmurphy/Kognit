@@ -222,6 +222,9 @@ with `{filter}` where the name goes. A run is stopped after ten minutes;
 if your tests take longer, add `timeout_secs = 1200` (twenty minutes,
 say; an hour at most). The same file can name the
 project's checker for the **Run check** button, under `[check]`.
+Without one, Run check finds cargo, TypeScript's tsc, ESLint (when the
+project has its settings file and eslint installed), and ruff for
+Python (plus mypy when the project sets it up).
 
 ### Tidy a file's layout (format it)
 
@@ -234,6 +237,9 @@ itself, keeping what the file already does (tabs or spaces, single or
 double quotes, semicolons or none). Rust, Python, Go, GDScript, TOML and
 C are formatted by their usual program if you have it installed
 (rustfmt, ruff or black, gofmt, gdformat, taplo, clang-format).
+
+The assistant can do the same to a file (`format_document`), after
+writing it; you review the change as you do its edits.
 
 A project can choose its own formatter in `kognit.toml`, by file ending:
 

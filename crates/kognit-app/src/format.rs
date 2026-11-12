@@ -253,7 +253,7 @@ fn usual_command(ending: &str, path: &Path, root: Option<&Path>) -> Option<Strin
 }
 
 /// Whether a program of this name is in one of the `PATH` folders.
-fn installed(program: &str) -> bool {
+pub fn installed(program: &str) -> bool {
     let Some(path) = std::env::var_os("PATH") else {
         return false;
     };

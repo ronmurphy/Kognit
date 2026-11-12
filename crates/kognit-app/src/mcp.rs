@@ -59,6 +59,7 @@ pub const TOOLS: &[&str] = &[
     "stop_command",
     "get_diagnostics",
     "run_tests",
+    "format_document",
     "get_selection",
     "unsaved_files",
     "insert_at_cursor",
@@ -396,8 +397,11 @@ const LANGUAGE_SERVER: [&str; 2] = ["go_to_definition", "find_references"];
 /// they change is in front of the user and easily undone (an insert goes
 /// through the review; a memory note and a to-do item show in their
 /// panes).
-const QUIET: [&str; 17] = [
+const QUIET: [&str; 18] = [
     "read_log",
+    // It rewrites a file's layout, which the review at the end of the
+    // turn shows like any of the agent's own edits.
+    "format_document",
     "read_command_output",
     "get_selection",
     "unsaved_files",
@@ -851,6 +855,7 @@ async fn call_tool(shared: &Shared, name: &str, args: &Value) -> Value {
         UNSAVED_FILES => unsaved_files(&context),
         RESTART_KOGNIT => restart_kognit(&context),
         "insert_at_cursor" => insert_at_cursor(shared, &context, args).await,
+        "format_document" => format_on_disk(&context, args).await,
         _ => context.tools().execute(name, args).await,
     };
     shared.activity.call_finished(id, &outcome);
@@ -890,6 +895,87 @@ async fn insert_at_cursor(shared: &Shared, context: &ToolContext, args: &Value) 
             "{text} The user reviews it in the editor when your turn ends."
         )),
         other => other,
+    }
+}
+
+/// `format_document` for an agent whose edits are on disk: format the file
+/// there, as the agent's own edit would be (the review at the end of the
+/// turn shows it). Not while the editor holds changes to it that are not
+/// saved: the disk would then not be what the user sees.
+async fn format_on_disk(context: &ToolContext, args: &Value) -> ToolOutcome {
+    let Some(root) = context.root.clone() else {
+        return ToolOutcome::Err("no workspace folder is open".into());
+    };
+    let rel = args.get("path").and_then(Value::as_str);
+    // Claude Code names files by their full path; inside the project
+    // that is the same file.
+    let rel = rel.map(|r| {
+        std::path::Path::new(r)
+            .strip_prefix(&root)
+            .ok()
+            .and_then(|p| p.to_str())
+            .unwrap_or(r)
+    });
+    let path = match (rel, &context.doc_path) {
+        (Some(rel), _) => match crate::workspace::resolve_path(&root, rel) {
+            Ok(p) => p,
+            Err(e) => return ToolOutcome::Err(e),
+        },
+        (None, Some(open)) => open.clone(),
+        (None, None) => {
+            return ToolOutcome::Err("`path` is needed: which file to format?".into());
+        }
+    };
+    let shown = crate::workspace::display_rel(&root, &path);
+    let disk = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) => return ToolOutcome::Err(format!("could not read {shown}: {e}")),
+    };
+    let in_editor = std::iter::once((context.doc_path.as_ref(), &context.doc_text)).chain(
+        context
+            .open_buffers
+            .iter()
+            .map(|(p, text)| (Some(p), text)),
+    );
+    if in_editor
+        .filter(|(p, _)| *p == Some(&path))
+        .any(|(_, text)| *text != disk)
+    {
+        return ToolOutcome::Err(format!(
+            "{shown} has changes in Kognit's editor that are not saved: ask the user to \
+             save it first (unsaved_files shows them)."
+        ));
+    }
+    let text = disk.clone();
+    let file = path.clone();
+    let folder = root.clone();
+    let outcome = tokio::task::spawn_blocking(move || {
+        crate::format::format(Some(&folder), &file, &text)
+    })
+    .await;
+    match outcome {
+        Ok(crate::format::Outcome::Changed(formatted)) => {
+            let places = kognit_core::DiffReview::new(&disk, &formatted).hunks.len();
+            match std::fs::write(&path, &formatted) {
+                Ok(()) => ToolOutcome::Ok(format!(
+                    "Formatted {shown}: changed in {places} place(s), written to disk. \
+                     Re-read it before editing it again."
+                )),
+                Err(e) => ToolOutcome::Err(format!("could not write {shown}: {e}")),
+            }
+        }
+        Ok(crate::format::Outcome::Unchanged) => {
+            ToolOutcome::Ok(format!("{shown} is already formatted: nothing changed."))
+        }
+        Ok(crate::format::Outcome::NoFormatter) => ToolOutcome::Err(format!(
+            "No formatter for {shown}: none is built in for its kind of file and none of \
+             the usual ones is installed. A project can name one in kognit.toml \
+             ([format], e.g. py = \"black -q -\")."
+        )),
+        Ok(crate::format::Outcome::Failed(why)) => {
+            ToolOutcome::Err(format!("The formatter could not format {shown}: {why}"))
+        }
+        Err(e) => ToolOutcome::Err(format!("the formatter stopped: {e}")),
     }
 }
 
@@ -1486,6 +1572,45 @@ mod tests {
         );
         assert!(refused.contains("server"), "{refused}");
         crate::restart::set_running_jobs(Vec::new());
+    }
+
+    #[tokio::test]
+    async fn format_document_writes_the_disk_unless_the_editor_has_changes() {
+        let root = std::env::temp_dir().join(format!("kognit-mcp-format-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("data.json");
+        std::fs::write(&file, "{\"a\":1,\n\"b\":[1,2]}\n").unwrap();
+        let call = |shared| async move {
+            let call = answer(
+                &shared,
+                &request(
+                    "tools/call",
+                    json!({ "name": "format_document", "arguments": { "path": "data.json" } }),
+                ),
+            )
+            .await;
+            call["result"]["content"][0]["text"].as_str().unwrap().to_owned()
+        };
+        // Open in the editor with an edit not saved: refused.
+        let (shared, _) = editor_context(root.clone(), Some(file.clone()), "{}\n", 0, vec![]);
+        let text = call(shared).await;
+        assert!(text.contains("not saved"), "{text}");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "{\"a\":1,\n\"b\":[1,2]}\n"
+        );
+        // Saved: formatted on disk (the built-in formatter, so nothing
+        // needs installing).
+        let (shared, _) = editor_context(root.clone(), None, "", 0, vec![]);
+        let text = call(shared).await;
+        assert!(text.starts_with("Formatted data.json"), "{text}");
+        let formatted = std::fs::read_to_string(&file).unwrap();
+        assert_ne!(formatted, "{\"a\":1,\n\"b\":[1,2]}\n");
+        assert!(formatted.contains("\"a\": 1"), "{formatted}");
+        // Once more: nothing to do.
+        let (shared, _) = editor_context(root.clone(), None, "", 0, vec![]);
+        assert!(call(shared).await.contains("already formatted"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]

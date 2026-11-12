@@ -529,30 +529,174 @@ fn cargo_package_flag(package: Option<&str>) -> String {
 /// Which checker fits this workspace, and the command to run it. `package`
 /// narrows a Cargo workspace to one crate (`-p`), which keeps the
 /// edit-check loop fast when only one crate changed.
-pub fn detect_checker(root: &Path, package: Option<&str>) -> Option<(&'static str, String)> {
+///
+/// A web or Python project may have more than one: TypeScript's compiler
+/// and ESLint, or ruff and mypy. Then they run one after the other in one
+/// command (one approval card), and the name says all of them: "tsc +
+/// eslint".
+pub fn detect_checker(root: &Path, package: Option<&str>) -> Option<(String, String)> {
     // A project that names its own checker (kognit.toml) wins: a Godot or
     // Python repo has no Cargo.toml, and a Rust repo may want clippy.
     if let Some(cmd) = crate::workspace::load_project_config(root).check.command {
         if !cmd.trim().is_empty() {
-            return Some(("project", cmd));
+            return Some(("project".to_owned(), cmd));
         }
     }
     if root.join("Cargo.toml").exists() {
         // `--message-format=short` prints one `file:line:col: level: msg` per
         // diagnostic, which is trivial to parse and cheap in tokens.
         return Some((
-            "cargo",
+            "cargo".to_owned(),
             format!(
                 "cargo check{} --all-targets --message-format=short",
                 cargo_package_flag(package)
             ),
         ));
     }
+    let checkers: Vec<(&str, String)> = web_checkers(root)
+        .into_iter()
+        .chain(python_checkers(root))
+        .collect();
+    match checkers.len() {
+        0 => None,
+        1 => checkers.into_iter().next().map(|(k, c)| (k.to_owned(), c)),
+        _ => {
+            let kinds: Vec<&str> = checkers.iter().map(|(k, _)| *k).collect();
+            // Each runs whatever the one before found; the command fails
+            // if any of them did (`s` remembers it).
+            let mut command = String::from("s=0");
+            for (_, c) in &checkers {
+                command.push_str(&format!("; {c} || s=1"));
+            }
+            command.push_str("; exit $s");
+            Some((kinds.join(" + "), command))
+        }
+    }
+}
+
+/// The program `name` from the project's own packages (`node_modules/.bin`),
+/// or failing that from `PATH`, as a command; else `None`.
+fn node_program(root: &Path, name: &str) -> Option<String> {
+    if root.join("node_modules/.bin").join(name).is_file() {
+        Some(format!("npx {name}"))
+    } else if crate::format::installed(name) {
+        Some(name.to_owned())
+    } else {
+        None
+    }
+}
+
+/// The files that say a project uses ESLint (its old and new settings
+/// files; `package.json` may hold them too, as `eslintConfig`).
+const ESLINT_CONFIGS: &[&str] = &[
+    "eslint.config.js",
+    "eslint.config.mjs",
+    "eslint.config.cjs",
+    "eslint.config.ts",
+    "eslint.config.mts",
+    "eslint.config.cts",
+    ".eslintrc",
+    ".eslintrc.js",
+    ".eslintrc.cjs",
+    ".eslintrc.json",
+    ".eslintrc.yml",
+    ".eslintrc.yaml",
+];
+
+/// TypeScript's compiler (with a `tsconfig.json`) and ESLint (when the
+/// project sets it up).
+fn web_checkers(root: &Path) -> Vec<(&'static str, String)> {
+    let mut found = Vec::new();
     if root.join("tsconfig.json").exists() {
-        return Some(("tsc", "npx tsc --noEmit --pretty false".to_owned()));
+        // `npx tsc` with no TypeScript installed would fetch a package
+        // called `tsc` that is not the compiler, so prefer one that is
+        // there; with neither, `npx tsc` says what is missing.
+        let tsc = node_program(root, "tsc").unwrap_or_else(|| "npx tsc".to_owned());
+        found.push(("tsc", format!("{tsc} --noEmit --pretty false")));
+    }
+    let configured = ESLINT_CONFIGS.iter().any(|f| root.join(f).exists())
+        || std::fs::read_to_string(root.join("package.json"))
+            .is_ok_and(|p| p.contains("\"eslintConfig\""));
+    if configured {
+        if let Some(eslint) = node_program(root, "eslint") {
+            // Its usual output ("stylish"): ESLint 9 dropped the one-line
+            // formats, and this one reads the same in every version.
+            found.push(("eslint", format!("{eslint} .")));
+        }
+    }
+    found
+}
+
+/// ruff for a Python project (from its `.venv`, or `PATH`), and mypy too
+/// when the project has settings for it.
+fn python_checkers(root: &Path) -> Vec<(&'static str, String)> {
+    let markers = ["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt"];
+    let has_python = markers.iter().any(|m| root.join(m).exists())
+        || std::fs::read_dir(root).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|e| e.path().extension().is_some_and(|x| x == "py"))
+        });
+    if !has_python {
+        return Vec::new();
+    }
+    // A program from the project's virtual environment, else from `PATH`.
+    let program = |name: &str| {
+        for venv in [".venv", "venv"] {
+            let path = root.join(venv).join("bin").join(name);
+            if path.is_file() {
+                return Some(format!("{venv}/bin/{name}"));
+            }
+        }
+        crate::format::installed(name).then(|| name.to_owned())
+    };
+    let mut found = Vec::new();
+    if let Some(ruff) = program("ruff") {
+        found.push(("ruff", format!("{ruff} check --output-format concise .")));
+    }
+    let pyproject = std::fs::read_to_string(root.join("pyproject.toml")).unwrap_or_default();
+    let mypy_set_up = pyproject.contains("[tool.mypy")
+        || root.join("mypy.ini").exists()
+        || root.join(".mypy.ini").exists();
+    if mypy_set_up {
+        if let Some(mypy) = program("mypy") {
+            found.push(("mypy", format!("{mypy} --no-error-summary --no-pretty .")));
+        }
+    }
+    found
+}
+
+/// Why no checker was found, for a project that looks like one of the
+/// kinds `detect_checker` knows but lacks the program.
+pub fn missing_checker_hint(root: &Path) -> Option<&'static str> {
+    let python = ["pyproject.toml", "setup.py", "requirements.txt"]
+        .iter()
+        .any(|m| root.join(m).exists());
+    if python {
+        return Some(
+            "This looks like a Python project, but ruff is not installed (pacman -S ruff, \
+             or pip install ruff in the project's .venv).",
+        );
+    }
+    if root.join("package.json").exists() {
+        return Some(
+            "This looks like a JavaScript project with no tsconfig.json and no ESLint \
+             set up (eslint.config.js, with eslint in node_modules).",
+        );
     }
     None
 }
+
+/// Make the diagnostics' paths relative to `root` where they are inside
+/// it: ESLint names files by their full path.
+pub fn relative_to(root: &Path, diags: &mut [Diagnostic]) {
+    for d in diags {
+        if let Ok(rel) = Path::new(&d.file).strip_prefix(root) {
+            d.file = rel.to_string_lossy().into_owned();
+        }
+    }
+}
+
 
 /// Parse `cargo check --message-format=short` and `tsc --pretty false`
 /// lines, the common `file:line: level: message` shape (gcc, clang, eslint
@@ -575,6 +719,20 @@ pub fn parse_diagnostics(output: &str) -> Vec<Diagnostic> {
         regex::Regex::new(r"^\s*(?:SCRIPT ERROR|ERROR|WARNING):\s*(.*)$").expect("valid regex");
     let godot_at =
         regex::Regex::new(r"^\s*at:\s.*\((?:res://)?([^():]+):(\d+)\)\s*$").expect("valid regex");
+    // eslint: /home/me/site/app.js
+    //           3:7  error  'x' is assigned a value but never used  no-unused-vars
+    let eslint = regex::Regex::new(
+        r"^\s+(\d+):(\d+)\s+(error|warning)\s+(.*?)(?:\s{2,}([@\w/-]+))?\s*$",
+    )
+    .expect("valid regex");
+    let mut eslint_file: Option<String> = None;
+    // ruff:   app/x.py:3:8: F401 [*] `os` imported but unused
+    //         app/x.py:5:1: SyntaxError: Expected an expression   (older)
+    //         app/x.py:5:1: invalid-syntax: Expected an expression (newer)
+    let ruff = regex::Regex::new(
+        r"^(.+?):(\d+):(\d+): ([A-Z]+[0-9]+|SyntaxError:|invalid-syntax:)\s+(?:\[\*\]\s+)?(.*)$",
+    )
+    .expect("valid regex");
 
     let mut out = Vec::new();
     let mut pending_godot: Option<(String, String)> = None; // (level, message)
@@ -591,6 +749,26 @@ pub fn parse_diagnostics(output: &str) -> Vec<Diagnostic> {
                 continue;
             }
         }
+        // ESLint: a file's full path on a line of its own, then its
+        // problems indented below it.
+        if line.starts_with('/') && !line.contains(':') {
+            eslint_file = Some(line.trim_end().to_owned());
+            continue;
+        }
+        if let (Some(file), Some(c)) = (&eslint_file, eslint.captures(line)) {
+            let rule = c.get(5).map(|r| format!(" ({})", r.as_str())).unwrap_or_default();
+            out.push(Diagnostic {
+                file: file.clone(),
+                line: c[1].parse().unwrap_or(0),
+                col: c[2].parse().unwrap_or(0),
+                level: c[3].to_owned(),
+                message: format!("{}{rule}", c[4].trim()),
+            });
+            continue;
+        }
+        if !line.starts_with(char::is_whitespace) {
+            eslint_file = None;
+        }
         if let Some(c) = cargo.captures(line) {
             out.push(Diagnostic {
                 file: c[1].to_owned(),
@@ -606,6 +784,24 @@ pub fn parse_diagnostics(output: &str) -> Vec<Diagnostic> {
                 col: c[3].parse().unwrap_or(0),
                 level: c[4].to_owned(),
                 message: format!("{} {}", &c[5], &c[6]),
+            });
+        } else if let Some(c) = ruff.captures(line) {
+            let code = c[4].trim_end_matches(':');
+            // Code that cannot run: a syntax error (`E999` in older
+            // ruff), a name that is not defined. The rest is style.
+            let syntax = code == "SyntaxError" || code == "invalid-syntax";
+            let broken = syntax || code == "E999" || code.starts_with("F82");
+            let message = if syntax {
+                format!("Syntax error: {}", &c[5])
+            } else {
+                format!("{code} {}", &c[5])
+            };
+            out.push(Diagnostic {
+                file: c[1].to_owned(),
+                line: c[2].parse().unwrap_or(0),
+                col: c[3].parse().unwrap_or(0),
+                level: if broken { "error" } else { "warning" }.to_owned(),
+                message,
             });
         } else if let Some(c) = generic.captures(line) {
             out.push(Diagnostic {
@@ -1322,6 +1518,127 @@ Caused by:
             cargo_test_command(Some("parses"), Some("kognit-core")),
             "cargo test -p kognit-core --no-fail-fast -- 'parses'"
         );
+    }
+
+    #[test]
+    fn eslint_ruff_and_mypy_output_is_read() {
+        let out = "\
+/home/me/site/app.js
+  3:7   error    'x' is assigned a value but never used  no-unused-vars
+  9:1   warning  Unexpected console statement            no-console
+  12:4  error    Parsing error: Unexpected token )
+
+/home/me/site/lib/util.ts
+  1:1  warning  Missing return type  @typescript-eslint/explicit-function-return-type
+
+✖ 4 problems (2 errors, 2 warnings)
+app/models.py:3:8: F401 [*] `os` imported but unused
+app/views.py:5:1: SyntaxError: Expected an expression
+b.py:1:7: invalid-syntax: Expected a parameter or the end of the parameter list
+app/views.py:7:5: F821 Undefined name `nope`
+app/main.py:12: error: Incompatible return value type  [return-value]
+app/main.py:13: note: See https://mypy.rtfd.io
+";
+        let mut d = parse_diagnostics(out);
+        relative_to(Path::new("/home/me/site"), &mut d);
+        let got: Vec<(&str, usize, usize, &str, &str)> = d
+            .iter()
+            .map(|d| {
+                (
+                    d.file.as_str(),
+                    d.line,
+                    d.col,
+                    d.level.as_str(),
+                    d.message.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    "app.js",
+                    3,
+                    7,
+                    "error",
+                    "'x' is assigned a value but never used (no-unused-vars)"
+                ),
+                (
+                    "app.js",
+                    9,
+                    1,
+                    "warning",
+                    "Unexpected console statement (no-console)"
+                ),
+                ("app.js", 12, 4, "error", "Parsing error: Unexpected token )"),
+                (
+                    "lib/util.ts",
+                    1,
+                    1,
+                    "warning",
+                    "Missing return type (@typescript-eslint/explicit-function-return-type)"
+                ),
+                ("app/models.py", 3, 8, "warning", "F401 `os` imported but unused"),
+                (
+                    "app/views.py",
+                    5,
+                    1,
+                    "error",
+                    "Syntax error: Expected an expression"
+                ),
+                (
+                    "b.py",
+                    1,
+                    7,
+                    "error",
+                    "Syntax error: Expected a parameter or the end of the parameter list"
+                ),
+                ("app/views.py", 7, 5, "error", "F821 Undefined name `nope`"),
+                (
+                    "app/main.py",
+                    12,
+                    0,
+                    "error",
+                    "Incompatible return value type  [return-value]"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn web_and_python_checkers_are_found_and_run_together() {
+        let root =
+            std::env::temp_dir().join(format!("kognit-checkers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("node_modules/.bin")).unwrap();
+        std::fs::write(root.join("tsconfig.json"), "{}").unwrap();
+        std::fs::write(root.join("node_modules/.bin/tsc"), "").unwrap();
+        // ESLint's settings, but no ESLint installed: not run.
+        std::fs::write(root.join("eslint.config.js"), "export default [];").unwrap();
+        let (kind, cmd) = detect_checker(&root, None).unwrap();
+        assert_eq!((kind.as_str(), cmd.as_str()), ("tsc", "npx tsc --noEmit --pretty false"));
+        std::fs::write(root.join("node_modules/.bin/eslint"), "").unwrap();
+        let (kind, cmd) = detect_checker(&root, None).unwrap();
+        assert_eq!(kind, "tsc + eslint");
+        assert_eq!(
+            cmd,
+            "s=0; npx tsc --noEmit --pretty false || s=1; npx eslint . || s=1; exit $s"
+        );
+        // Python, with ruff and mypy in the project's .venv.
+        let py = root.join("py");
+        std::fs::create_dir_all(py.join(".venv/bin")).unwrap();
+        std::fs::write(py.join("pyproject.toml"), "[tool.mypy]\nstrict = true\n").unwrap();
+        assert!(missing_checker_hint(&py).unwrap().contains("ruff"));
+        std::fs::write(py.join(".venv/bin/ruff"), "").unwrap();
+        std::fs::write(py.join(".venv/bin/mypy"), "").unwrap();
+        let (kind, cmd) = detect_checker(&py, None).unwrap();
+        assert_eq!(kind, "ruff + mypy");
+        assert!(
+            cmd.contains(".venv/bin/ruff check --output-format concise .")
+                && cmd.contains(".venv/bin/mypy --no-error-summary --no-pretty ."),
+            "{cmd}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -166,7 +166,9 @@ use it from the phone). In the app it is **Help ▸ How to…**.
   the agent what it printed since its last look; `stop_command` ends it.
   Starting one shows an approval card, as `run_command` does.
 - Let Claude run commands, check the build and run the tests. `run_command`,
-  `get_diagnostics` (cargo check or tsc, parsed into file:line errors) and
+  `get_diagnostics` (cargo check, tsc, ESLint, or ruff and mypy for
+  Python, parsed into file:line errors), `format_document` (the same
+  formatter as Edit ▸ Format Document, the result reviewed like an edit) and
   `run_tests` (the project's tests, whatever it is written in, summarised
   as counts plus each failing test with its reason; a filter reruns one)
   each
@@ -531,7 +533,11 @@ command = "godot --headless --check-only"
 ```
 
 That command then backs the pane's **Run check** button and the
-assistant's `get_diagnostics`; cargo and tsc are detected without it.
+assistant's `get_diagnostics`. Without it Kognit finds the usual ones:
+cargo; tsc (with a `tsconfig.json`) and ESLint (with its settings file and
+eslint in `node_modules`), run together when both are there; ruff for a
+Python project (from its `.venv` or installed), with mypy when the
+project has settings for it.
 
 The tests are named the same way:
 
@@ -626,8 +632,8 @@ Run button (F5) for everyone; Tools ▸ Run button sets your own choice.
 Tools written here are the team's (the file is committed). The ones you
 add from the menu, or the agent adds, go to `.kognit/tools.toml`, which
 has the same table; move a line into `kognit.toml` to share it.
-Output is parsed for cargo, tsc, the common `file:line: level:` shape and
-Godot's script errors.
+Output is parsed for cargo, tsc, ESLint, ruff, mypy, the common
+`file:line: level:` shape and Godot's script errors.
 
 A `path:line` in a reply (`src/main.rs:42`) is a link when the file
 exists; click it and the editor opens there.

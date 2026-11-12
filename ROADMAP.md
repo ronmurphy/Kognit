@@ -103,8 +103,9 @@ the same rules:
     type. The same running server would do all three.
 - `read_image` - look at a PNG/JPEG/SVG in the workspace (the model is
   multimodal), useful for mockups and screenshots in docs.
-- ~~`get_diagnostics`~~ done (cargo, tsc). More checkers (eslint, clippy,
-  pytest) are a matter of adding a detector and a regex.
+- ~~`get_diagnostics`~~ done (cargo, tsc; ESLint, ruff and mypy since
+  2026-11-11, several run together). More checkers (clippy, golangci-lint,
+  phpstan) are a matter of adding a detector and a regex.
 
 ### Changing things
 
@@ -117,8 +118,9 @@ the same rules:
   the Save/Discard dialog. Related option: save a reviewed file to disk on
   accept, so the next `run_command` sees the change.
 - ~~`insert_at_cursor`~~ done.
-- `format_document` - run the project formatter (rustfmt, prettier) and show
-  the result as a review hunk like any other edit.
+- ~~`format_document`~~ done (2026-11-11): the editor's formatter
+  (`format.rs`) run on a file, reviewed like an edit; for ACP agents
+  written to disk, refused while the editor has the file unsaved.
 - `apply_patch` - accept a unified diff for larger multi-hunk edits in one
   call. Reuses `DiffReview` directly.
 - ~~**Multi-file edit sets reviewed together**~~ done: from any file of
