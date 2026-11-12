@@ -55,6 +55,10 @@ pub struct Settings {
     /// Whether the Open pane (the list of open documents) is shown.
     #[serde(default = "default_true")]
     pub show_open: bool,
+    /// A tab strip above the editor, one tab per open file (View ▸ Editor
+    /// tabs). Off by default: the Open pane lists the same files.
+    #[serde(default)]
+    pub editor_tabs: bool,
     /// Whether the Chat panel is shown.
     #[serde(default = "default_true")]
     pub show_chat: bool,
@@ -219,6 +223,7 @@ impl Default for Settings {
             indent_guides: true,
             format_on_save: false,
             show_open: true,
+            editor_tabs: false,
             show_chat: true,
             window_size: None,
             window_maximized: false,

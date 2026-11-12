@@ -9,7 +9,117 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-11
 
-### The agent's permission cards: one card not two, the whole command, and a height limit - commit: pending
+### A web server for web pages, with live reload - commit: pending
+- Asked for David, who writes HTML, TypeScript and JavaScript in VS Code
+  and will try Kognit for a week. In a folder with HTML in it (looked for
+  two folders deep), **Tools** gains **Web server (built in)**, which can
+  also be the Run button's (F5 starts it and, once running, opens the
+  page again; Shift+F5 stops it).
+- It serves the folder on 127.0.0.1 only, port 8000 or the next free,
+  and opens the HTML file in the editor (else the folder's start) in
+  the browser. A folder shows its `index.html` or a list of its files;
+  `/docs` is sent on to `/docs/` so relative links work. Nothing whose
+  name starts with `.` is served, `..` is refused, and links out of the
+  folder are refused after resolving them. No caching.
+- **Live reload.** HTML pages get a few lines of script that ask
+  `/__kognit/reload` every 0.7 s for a stamp of the modification times
+  of every file served so far, and reload when it changes. So a save
+  from Kognit, the agent or any other program shows at once, with no
+  file watcher.
+- The status bar shows `127.0.0.1:8000` while it runs; a click opens the
+  page again. Another folder opened stops it.
+- Built on hyper, which Kognit's MCP server already uses: no new crate.
+  Tested end to end (a real HTTP round trip in the tests, and the test
+  copy with curl: the page, the script, the stamp changing after a CSS
+  edit, `..` refused).
+- Not for bundled TypeScript projects (Vite, webpack): those have their
+  own dev server, which goes in as an ordinary tool (`npm run dev`).
+- New `web_server.rs`; `desktop::open_url`. Files: `web_server.rs`
+  (new), `app.rs`, `desktop.rs`, `main.rs`, docs.
+
+### Editor tabs - commit: pending
+- Gabe's ask, the last of the four niceties. **View ▸ Editor tabs** (and
+  the palette's Toggle Editor Tabs) puts a tab strip along the top of
+  the editor: a tab per open file, the active one on the editor's colour
+  with an accent line, previews in italics, ● for unsaved changes (the ×
+  on hover), click to show, double-click to keep a preview, middle-click
+  or × to close, and the Open pane's right-click menu. It scrolls
+  sideways when the tabs do not fit and brings a newly active tab into
+  view. Off by default, so Brad's one-file view stays as it was.
+- No new buffers: Kognit already kept every open file in `tabs.rs`
+  (text, undo, unsaved state each); the strip is a second view of that
+  list beside the Open pane. The Open pane's clicks and menu became
+  shared (`TabAct`, `tab_menu`, `apply_tab_act`), so both behave alike.
+- Files: `app.rs`, `config.rs`, `palette.rs`, docs.
+
+### The Files pane's right-click menu - commit: pending
+- The third of Brad and Gabe's niceties. Right-click a file or folder:
+  **New file…** (opens it), **New folder…**, **Rename…** (the name is
+  selected up to its extension; an open tab follows, every tab inside a
+  renamed folder too), **Move to trash…** (asks first; uses the
+  desktop's trash, so it can be put back; an open tab closes, or keeps
+  its unsaved text as an untitled document), **Copy path**, **Copy
+  relative path**, **Open with the default program**, **Show in the
+  file manager**, **Open a terminal here** and **Add to .gitignore**
+  (an anchored line, `/path` or `/folder/`, added once; it says so when
+  git already tracks the file, since ignoring does not untrack it).
+  The empty space below the tree has a menu for the workspace folder.
+- None of these replaces anything: a new name that is taken is refused
+  with the reason, and the dialog stays open to fix it.
+- Found while testing: a pick that switches panes (the terminal) was
+  lost, because the panes are drawn with the layout lent out. Picks are
+  now carried out after the panes are drawn.
+- New `files_menu.rs` (the menu, its dialogs, and the disk work as plain
+  functions with tests). New dependency: `trash` 5.
+- Files: `files_menu.rs` (new), `file_tree.rs`, `app.rs`, `main.rs`,
+  `Cargo.toml`, docs.
+
+### Close all files, and buttons on the picture viewer - commit: pending
+- Asked by Brad and Gabe, the first two of four niceties (the Files
+  pane's right-click menu and editor tabs come next).
+- **Close all.** Buttons at the top of the Open pane, **Close all** and
+  **Close saved**, so closing in bulk is in sight (neither Brad nor Gabe
+  had found the right-click menu). Close all is also in that menu, in
+  File, and in the command palette. With unsaved files it asks once:
+  Save all and close, Close without saving, or Cancel.
+- **Picture viewer.** Clicking a picture in the chat already opened it
+  full size; its header now has **Copy picture** (the picture itself on
+  the clipboard, for pasting into another chat), **Save as…** (starts
+  in ~/Pictures), **Open** (the desktop's viewer), **Show in folder**
+  (the file manager with it selected, over D-Bus, else the folder),
+  **Copy path** and **100% / Fit**. What a button did shows at the end
+  of the row ("Copied", "Saved to …").
+- New `desktop.rs`: open with the default program, show in the file
+  manager, and a clipboard kept for Kognit's lifetime (on Linux the
+  copying program serves the picture, so a dropped clipboard can lose
+  it before it is pasted). The Files pane's menu will use them too.
+- Files: `desktop.rs` (new), `chat.rs`, `app.rs`, `tabs.rs`,
+  `palette.rs`, `main.rs`, docs.
+
+### Usage as bars: the status bar, its hover card and the Usage pane - commit: pending
+- Brad asked for the usage display to look less like text, with a
+  claude.ai-style "Account & usage" card as the model: each limit a name,
+  its percentage at the right, a bar, and when it resets under it.
+- **Status bar:** a small bar per meter, "ctx ▬▬ 38%  5h ▬ 38%  7d ▬
+  14%": the context window always, the 5-hour and weekly limits when
+  their number is known, any other limit once it is close. Accent while
+  fine, amber from 80% (or when the agent warns), red when used up.
+  Hover shows the full card; a click opens the Usage pane.
+- **Usage pane:** the same card at the top (the agent's name, each meter,
+  the session's cost), above Claude Code's token table.
+- **Any agent:** what is drawn is a list of meters built from the report,
+  not from Claude Code's fields. The context window is ACP's own
+  `used`/`size`, so any agent that sends `usage_update` gets it. Plan
+  limits are each agent's own `_meta`; `usage.rs` has one reader per
+  agent (`LIMIT_READERS`, only Claude Code's `_claude/rateLimit` so
+  far), and a limit kind Kognit does not know is still shown, its name
+  made from the kind (`requests_per_day` as "Requests per day").
+- The text tooltip and the "context 62%" label are gone. The fake agent
+  answers a prompt of `usage` with a spread of limits, for a look.
+- Files: `usage_card.rs` (new), `usage.rs`, `usage_pane.rs`, `app.rs`,
+  `chat.rs`, `main.rs`, `tools/fake-acp-agent.py`, docs.
+
+### The agent's permission cards: one card not two, the whole command, and a height limit - commit: 163886f
 - Found while Brad tried the language-server tools with the mode on "ask
   first" and auto-approve off, which is not how he usually runs. Three
   faults in the card Kognit shows for an agent's own permission request.

@@ -27,6 +27,7 @@ pub enum CommandId {
     CloseFile,
     CloseOthers,
     CloseSaved,
+    CloseAll,
     NextTab,
     PrevTab,
     Find,
@@ -43,6 +44,7 @@ pub enum CommandId {
     ToggleFiles,
     ToggleChat,
     ToggleOpen,
+    ToggleEditorTabs,
     ShowOutline,
     ShowCodeMap,
     ShowTasks,
@@ -81,6 +83,7 @@ pub const COMMANDS: &[(CommandId, &str, &str)] = &[
     (CommandId::CloseFile, "Close File", "Ctrl+W"),
     (CommandId::CloseOthers, "Close Other Files", ""),
     (CommandId::CloseSaved, "Close Saved Files", ""),
+    (CommandId::CloseAll, "Close All Files", ""),
     (CommandId::NextTab, "Next File", "Ctrl+Tab"),
     (CommandId::PrevTab, "Previous File", "Ctrl+Shift+Tab"),
         (CommandId::Find, "Find", "Ctrl+F"),
@@ -120,6 +123,11 @@ pub const COMMANDS: &[(CommandId, &str, &str)] = &[
     (
         CommandId::ToggleOpen,
         "Toggle Open Files (the list of open documents)",
+        "",
+    ),
+    (
+        CommandId::ToggleEditorTabs,
+        "Toggle Editor Tabs (a tab per open file above the editor)",
         "",
     ),
     (

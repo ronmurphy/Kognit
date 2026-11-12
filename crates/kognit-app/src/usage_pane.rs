@@ -265,24 +265,34 @@ impl UsagePane {
         });
     }
 
-    /// `session` is the running agent's latest report and the plan limits
-    /// seen (`ChatPanel::usage`).
-    pub fn ui(&mut self, ui: &mut egui::Ui, p: &Palette, session: (Option<&Usage>, &[PlanLimit])) {
+    /// `agent` is the running agent's name, `session` its latest report
+    /// and the plan limits seen (`ChatPanel::usage`).
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        agent: Option<&str>,
+        session: (Option<&Usage>, &[PlanLimit]),
+    ) {
         let due = self.last_scan.is_none_or(|t| t.elapsed() > RESCAN);
         if due && !self.scanning.load(Ordering::Relaxed) {
             self.start_scan(ui.ctx().clone());
         }
         egui::ScrollArea::vertical().show(ui, |ui| {
-            // This session, from the agent's own reports.
-            match session.0 {
-                Some(u) => {
-                    ui.label(egui::RichText::new("This session").strong());
-                    ui.label(u.describe(session.1));
-                }
-                None => {
-                    ui.weak("This session: no report yet (Claude Code sends one as it replies).");
-                }
-            }
+            // This session, from the agent's own reports, as bars.
+            let meters = crate::usage::meters(session.0, session.1);
+            let width = ui.available_width().min(420.0);
+            // `scope` keeps the card's `set_width` from fixing the grid's.
+            ui.scope(|ui| {
+                crate::usage_card::card(
+                    ui,
+                    p,
+                    agent,
+                    &meters,
+                    session.0.and_then(|u| u.cost),
+                    width,
+                );
+            });
             ui.add_space(8.0);
             ui.label(egui::RichText::new("Claude Code on this computer").strong());
             // `try_lock` does not wait: while the thread reads, say so.

@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::files_menu::MenuAction;
+
 /// Directories that are noise in almost every project.
 pub const SKIP_DIRS: &[&str] = &[
     "target",
@@ -71,9 +73,15 @@ impl FileTree {
     /// Draw the tree. Returns the file the user clicked and whether they
     /// asked for a real tab (double or middle click) rather than a preview.
     /// `mark` says how to mark a path (git's status, from the Git pane):
-    /// a letter, its colour and a tooltip.
-    pub fn ui(&mut self, ui: &mut egui::Ui, mark: &MarkFn) -> Option<(PathBuf, bool)> {
-        let Some(tree) = &self.tree else {
+    /// a letter, its colour and a tooltip. A pick in a right-click menu
+    /// goes in `menu`.
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        mark: &MarkFn,
+        menu: &mut Option<MenuAction>,
+    ) -> Option<(PathBuf, bool)> {
+        let (Some(tree), Some(root)) = (&self.tree, &self.root) else {
             ui.weak("No folder open.\nFile ▸ Open Folder…");
             return None;
         };
@@ -83,9 +91,18 @@ impl FileTree {
             .show(ui, |ui| {
                 if let Some(children) = &tree.children {
                     for child in children {
-                        show_node(ui, child, mark, &mut clicked);
+                        show_node(ui, child, mark, &mut clicked, menu);
                     }
                 }
+                // The empty space below the rows: a right-click there is
+                // about the workspace folder itself. `clip_rect` is the
+                // visible part, so this fills down to the pane's bottom.
+                let height = (ui.clip_rect().bottom() - ui.cursor().top()).max(24.0);
+                let rest = ui.allocate_response(
+                    egui::vec2(ui.available_width(), height),
+                    egui::Sense::click(),
+                );
+                rest.context_menu(|ui| crate::files_menu::root_menu_items(ui, root, menu));
             });
         clicked
     }
@@ -95,7 +112,13 @@ impl FileTree {
 /// colour and a tooltip. A closure, so the tree knows nothing of git.
 pub type MarkFn<'a> = dyn Fn(&Path) -> Option<(&'static str, egui::Color32, &'static str)> + 'a;
 
-fn show_node(ui: &mut egui::Ui, node: &Node, mark: &MarkFn, clicked: &mut Option<(PathBuf, bool)>) {
+fn show_node(
+    ui: &mut egui::Ui,
+    node: &Node,
+    mark: &MarkFn,
+    clicked: &mut Option<(PathBuf, bool)>,
+    menu: &mut Option<MenuAction>,
+) {
     let marked = mark(&node.path);
     match &node.children {
         Some(children) => {
@@ -106,13 +129,16 @@ fn show_node(ui: &mut egui::Ui, node: &Node, mark: &MarkFn, clicked: &mut Option
             }
             // `id_salt` keeps two folders with the same name from sharing
             // open/closed state: egui identifies widgets by a hash.
-            egui::CollapsingHeader::new(title)
+            let folder = egui::CollapsingHeader::new(title)
                 .id_salt(&node.path)
                 .show(ui, |ui| {
                     for child in children {
-                        show_node(ui, child, mark, clicked);
+                        show_node(ui, child, mark, clicked, menu);
                     }
                 });
+            folder
+                .header_response
+                .context_menu(|ui| crate::files_menu::menu_items(ui, &node.path, true, menu));
         }
         None => {
             // A changed file: its name in the mark's colour, the letter
@@ -145,6 +171,7 @@ fn show_node(ui: &mut egui::Ui, node: &Node, mark: &MarkFn, clicked: &mut Option
             } else if r.clicked() {
                 *clicked = Some((node.path.clone(), false));
             }
+            r.context_menu(|ui| crate::files_menu::menu_items(ui, &node.path, false, menu));
         }
     }
 }

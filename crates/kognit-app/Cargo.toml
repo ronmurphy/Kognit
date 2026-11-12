@@ -86,6 +86,9 @@ url = "2"
 # Rust); markup5ever_rcdom is its DOM, used to pick out a page's main part.
 htmd = "0.5"
 markup5ever_rcdom = "=0.38.0"
+# The Files pane's Delete moves to the desktop's trash (the freedesktop.org
+# trash folders on Linux), so a slip can be undone from the file manager.
+trash = "5"
 
 [target.'cfg(unix)'.dependencies]
 # One syscall: killing a command's whole process group when the user

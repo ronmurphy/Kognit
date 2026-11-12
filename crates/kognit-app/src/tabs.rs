@@ -211,6 +211,13 @@ impl Tabs {
         self.active = 0;
     }
 
+    /// Close every tab, unsaved ones too (the caller has asked about
+    /// them), leaving one blank document.
+    pub fn close_all(&mut self) {
+        self.panes = vec![EditorPane::new()];
+        self.active = 0;
+    }
+
     pub fn new_untitled(&mut self) {
         self.open_doc(Document::new());
     }
@@ -428,6 +435,20 @@ mod tests {
         t.close_all_saved();
         assert_eq!(t.len(), 1);
         assert_eq!(t.doc.path(), None);
+    }
+
+    #[test]
+    fn close_all_closes_unsaved_tabs_too() {
+        let a = temp_file("all-a.txt", "a");
+        let b = temp_file("all-b.txt", "b");
+        let mut t = Tabs::new();
+        t.open(&a).unwrap();
+        t.open(&b).unwrap();
+        t.doc.set_text("b, edited");
+        t.close_all();
+        assert_eq!(t.len(), 1, "one blank tab is left");
+        assert_eq!((t.doc.path(), t.active_index()), (None, 0));
+        assert!(t.dirty().is_empty());
     }
 
     #[test]

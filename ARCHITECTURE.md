@@ -356,6 +356,18 @@ as its name, "is it running" and Stop (■, Shift+F5) are a lookup in the
 Tasks registry, with no state of their own. Add a tool… searches the computer's desktop entries and
 `PATH` (`installed_programs`), read once when the window opens.
 
+**The built-in web server** (`web_server.rs`) is offered as one more
+tool, `Web server (built in)`, added to the list by the app (not read
+from a file) when the folder has HTML within two levels, or while it
+runs. So it shows in Tools and can be the Run button without new
+plumbing; `start_project_tool`, "is it running" and Stop check for its
+name and start or drop a `WebServer` instead of a task. It is hyper on
+the app's tokio runtime, an accept loop whose connections live in a
+`JoinSet`, so dropping the server (stop, or another folder) aborts all
+of it. Live reload needs no watcher: the server keeps the set of files
+it has sent, and `/__kognit/reload` answers a hash of their
+modification times, which the script added to each HTML page polls.
+
 ### System prompt and caching
 
 The system prompt is built per send from `docs/AGENT-GUIDE.md` (compiled in
@@ -689,7 +701,11 @@ folder above it up to the repository's top, the strongest mark winning
 (a conflict over a new file over a change). `git status` reports a wholly
 untracked folder as one entry (`new/`) rather than its files, so those
 folders are also kept in a list and anything under one is marked
-Untracked. The tree is drawn by `file_tree.rs`, which knows nothing of git:
+Untracked. The tree's right-click menu is `files_menu.rs`: the tree
+reports a pick, the app carries it out after the panes are drawn (the
+layout is lent out while they draw), and a dialog's disk work comes
+back as a `Done` the app follows in the open tabs. The tree is drawn by
+`file_tree.rs`, which knows nothing of git:
 it takes a closure from path to (letter, colour, tooltip), and the app
 builds that closure from the Git pane.
 
@@ -1080,10 +1096,14 @@ bare, and cope with turns it did not start.
   cycle never reports.
 - **Usage** (`usage.rs`). Every `usage_update` also becomes
   `AcpEvent::Usage`: tokens in the context window and its size, the cost
-  so far, and a plan limit from `_meta["_claude/rateLimit"]` (Claude Code's
+  so far, and plan limits from `_meta` (Claude Code's `_claude/rateLimit`, its
   `rate_limit_info`: status, type, utilization, reset time). The chat keeps
-  the latest report per session and the newest of each limit per account;
-  the status bar shows the context percentage and any limit that is close.
+  the latest report per session and the newest of each limit per account.
+  `usage::meters` turns them into `Meter`s (title, percent, value, the
+  line under the bar, a level), which `usage_card.rs` draws: small bars
+  in the status bar, a full card on hover and in the Usage pane. Nothing
+  past `meters` knows which agent sent what. Plan limits are not part of
+  ACP, so each agent's `_meta` key has a reader in `LIMIT_READERS`.
 - **Permission prompts go to both.** Claude Code shows its own
   permission prompt on the phone and still asks Kognit over ACP. When the
   phone answers, the adapter withdraws Kognit's request with

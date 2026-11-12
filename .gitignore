@@ -23,3 +23,5 @@ assets/icons/dist/
 
 # Throwaway experiments (other projects cloned to try them out).
 tools/scratch/
+# added from Files > Right click menu.
+/.clinerules

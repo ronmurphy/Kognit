@@ -259,6 +259,11 @@ the same rules:
     price table per model), and a bar per day.
   - The API backend's meter: its context is the last call's input tokens
     (cache reads included) against the model's window.
+  - ~~Bars, not text~~ done 2026-11-11: the status bar's small bars,
+    the hover card and the pane's card (`usage_card.rs`). Other agents:
+    the context bar comes from ACP's own `usage_update`; their plan
+    limits need a reader each in `usage.rs` (`LIMIT_READERS`) once we
+    know what they send (Codex, Gemini CLI: not looked at yet).
   - Plan limits arrive only when they change; a fresh session shows none
     until then. Claude Code's statusline gets them each time; see whether
     the SDK can be asked.
@@ -375,6 +380,11 @@ the same rules:
   minimap.) Eventually the rope-backed view, which code folding waits
   for: `TextEdit` lays out one whole text and cannot hide lines.
 - Split view: edit and preview side by side for Markdown.
+- **Two files side by side** (an idea from 2026-11-11, not asked for
+  yet). Gabe asked for tabs, which come first; a split editor would be
+  the next step. The big part: most of the app means "the active
+  document" by `app.editor` (`Tabs` derefs to the active pane), so a
+  split needs a focused side and every such use checked.
 - ~~Bottom panel: command output, diagnostics~~ done (Terminal, Problems,
   Logs). Search results as a fourth tab when find-in-files arrives.
 - Theme: KDE colour scheme pick-up when running under Plasma (now easy:

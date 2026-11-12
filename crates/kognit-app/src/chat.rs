@@ -393,6 +393,13 @@ pub struct ChatPanel {
     pending_open: Option<(PathBuf, usize)>,
     /// A picture the user clicked, shown full size in a floating viewer.
     viewing: Option<PathBuf>,
+    /// The viewer shows the picture at its own size (scroll to see it all)
+    /// rather than fitted to the window.
+    viewer_actual_size: bool,
+    /// What the viewer's last button did ("Copied"), or why it failed.
+    viewer_note: Option<String>,
+    /// Kept for copying pictures (see `desktop::Clipboard`).
+    clipboard: crate::desktop::Clipboard,
     /// API backend: model calls one request may take.
     max_turns: usize,
     /// ACP tool-call id -> index into `entries`, so updates find their row.
@@ -496,6 +503,9 @@ impl ChatPanel {
             linkified: HashMap::new(),
             pending_open: None,
             viewing: None,
+            viewer_actual_size: false,
+            viewer_note: None,
+            clipboard: crate::desktop::Clipboard::default(),
             max_turns: 64,
             acp_tools: HashMap::new(),
             acp_execs: HashSet::new(),
@@ -923,7 +933,8 @@ impl ChatPanel {
                     }
                 }
                 AcpEvent::Usage(mut usage) => {
-                    if let Some(limit) = usage.limit.take() {
+                    // `mem::take` moves the list out, leaving an empty one.
+                    for limit in std::mem::take(&mut usage.limits) {
                         crate::usage::note_limit(&mut self.plan_limits, limit);
                     }
                     // The cost comes only at the end of a cycle; keep the
@@ -3064,7 +3075,8 @@ impl ChatPanel {
     }
 
     /// The floating viewer for a clicked picture: as large as the window
-    /// allows, scrollable beyond that. Esc or the close button dismisses it.
+    /// allows, scrollable beyond that, with buttons for passing it on
+    /// (copy, save, open elsewhere). Esc or the close button dismisses it.
     fn picture_viewer(&mut self, ctx: &egui::Context) {
         let Some(path) = self.viewing.clone() else {
             return;
@@ -3075,33 +3087,95 @@ impl ChatPanel {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "picture".into());
-        egui::Window::new(name)
+        egui::Window::new(&name)
             .id(egui::Id::unique("picture_viewer"))
             .open(&mut open)
             .collapsible(false)
             .default_size(screen.size() * 0.8)
             .max_size(screen.size() * 0.95)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.weak(path.display().to_string());
-                    if ui.small_button("Copy path").clicked() {
+                ui.horizontal_wrapped(|ui| {
+                    // Each button's outcome, shown at the end of the row.
+                    let mut done: Option<Result<String, String>> = None;
+                    if ui
+                        .button("\u{f0c5}  Copy picture")
+                        .on_hover_text("Put the picture on the clipboard, to paste anywhere")
+                        .clicked()
+                    {
+                        done = Some(self.clipboard.copy_image(&path).map(|_| "Copied".into()));
+                    }
+                    if ui
+                        .button("\u{f0c7}  Save as…")
+                        .on_hover_text("Save a copy of the picture somewhere else")
+                        .clicked()
+                    {
+                        done = save_picture_as(&path, &name);
+                    }
+                    if ui
+                        .button("\u{f08e}  Open")
+                        .on_hover_text("Open it in the desktop's picture viewer")
+                        .clicked()
+                    {
+                        done =
+                            Some(crate::desktop::open_with_default(&path).map(|_| String::new()));
+                    }
+                    if ui
+                        .button("\u{f07c}  Show in folder")
+                        .on_hover_text("Show it in the file manager")
+                        .clicked()
+                    {
+                        done = Some(
+                            crate::desktop::show_in_file_manager(&path).map(|_| String::new()),
+                        );
+                    }
+                    if ui
+                        .button("Copy path")
+                        .on_hover_text(path.display().to_string())
+                        .clicked()
+                    {
                         ui.ctx().copy_text(path.display().to_string());
+                        done = Some(Ok("Path copied".into()));
+                    }
+                    ui.separator();
+                    let fit = if self.viewer_actual_size {
+                        "Fit"
+                    } else {
+                        "100%"
+                    };
+                    let tip = if self.viewer_actual_size {
+                        "Fit the picture to the window"
+                    } else {
+                        "Show the picture at its own size"
+                    };
+                    if ui.button(fit).on_hover_text(tip).clicked() {
+                        self.viewer_actual_size = !self.viewer_actual_size;
+                    }
+                    match done {
+                        Some(Ok(note)) => self.viewer_note = Some(note),
+                        Some(Err(e)) => self.viewer_note = Some(format!("Failed: {e}")),
+                        None => {}
+                    }
+                    if let Some(note) = self.viewer_note.as_deref().filter(|n| !n.is_empty()) {
+                        ui.weak(note);
                     }
                 });
                 egui::ScrollArea::both()
                     .auto_shrink([true, true])
                     .show(ui, |ui| {
-                        // Fit the window; a picture smaller than that keeps
-                        // its own size rather than being blown up.
-                        ui.add(
-                            egui::Image::new(format!("file://{}", path.display()))
-                                .fit_to_original_size(1.0)
-                                .max_size(ui.available_size()),
-                        );
+                        let image = egui::Image::new(format!("file://{}", path.display()))
+                            .fit_to_original_size(1.0);
+                        if self.viewer_actual_size {
+                            ui.add(image);
+                        } else {
+                            // Fit the window; a picture smaller than that
+                            // keeps its own size rather than being blown up.
+                            ui.add(image.max_size(ui.available_size()));
+                        }
                     });
             });
         if !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.viewing = None;
+            self.viewer_note = None;
         }
     }
 
@@ -3490,6 +3564,21 @@ fn system_prompt(agent: &AgentContext) -> String {
             ),
             None => String::new(),
         },
+    )
+}
+
+/// Ask where to save a copy of the picture at `path`, then copy it there.
+/// `None` when the user cancels the dialog.
+fn save_picture_as(path: &Path, name: &str) -> Option<Result<String, String>> {
+    let mut dialog = rfd::FileDialog::new().set_file_name(name);
+    if let Some(pictures) = dirs::picture_dir() {
+        dialog = dialog.set_directory(pictures);
+    }
+    let dest = dialog.save_file()?;
+    Some(
+        std::fs::copy(path, &dest)
+            .map(|_| format!("Saved to {}", dest.display()))
+            .map_err(|e| e.to_string()),
     )
 }
 

@@ -41,6 +41,14 @@ pub struct KognitApp {
     models_rx: Option<tokio::sync::oneshot::Receiver<Result<Vec<ModelInfo>, String>>>,
 
     files: FileTree,
+    /// The Files pane menu's dialog (a name to type, or delete's yes).
+    files_prompt: Option<crate::files_menu::Prompt>,
+    /// A pick from that menu, carried out after the panes are drawn: while
+    /// they draw, the layout is lent out, so switching panes would be lost.
+    files_menu_pick: Option<crate::files_menu::MenuAction>,
+    /// The tab the editor's tab strip last showed as active, so it scrolls
+    /// to a newly active tab once rather than every frame.
+    tab_strip_shown: Option<usize>,
     /// The open folder's tabs and chat as last written to its
     /// `.kognit/session.toml` (see `session.rs`).
     session: crate::session::FolderSession,
@@ -70,12 +78,19 @@ pub struct KognitApp {
     project_tools_read: Option<(PathBuf, std::time::Instant)>,
     /// The tool behind the Run button (F5), read with the list.
     project_run: Option<crate::project_tools::ProjectTool>,
+    /// Kognit's own web server for the folder, while it runs.
+    web_server: Option<crate::web_server::WebServer>,
+    /// Whether the folder looks like a web site (it has HTML), and when
+    /// that was last looked at; the web server is offered only then.
+    site_check: Option<(PathBuf, std::time::Instant, bool)>,
     /// Tools ▸ Add a tool… is open.
     tool_dialog: Option<ToolDialog>,
     /// The page the Settings window shows (not saved between runs).
     settings_page: settings_ui::Page,
     /// A tab the user asked to close while it had unsaved changes.
     pending_close: Option<usize>,
+    /// Close all was asked for with unsaved files open: the question is up.
+    pending_close_all: bool,
     /// The window was asked to close while tabs had unsaved changes.
     pending_quit: bool,
     /// The restart was asked for by the agent's `restart_kognit` tool:
@@ -233,6 +248,9 @@ impl KognitApp {
             models: Vec::new(),
             models_rx: None,
             files: FileTree::default(),
+            files_prompt: None,
+            files_menu_pick: None,
+            tab_strip_shown: None,
             session: crate::session::FolderSession::default(),
             editor: Tabs::new(),
             chat: ChatPanel::new(),
@@ -246,10 +264,13 @@ impl KognitApp {
             nav_here: None,
             project_tools: Vec::new(),
             project_tools_read: None,
+            web_server: None,
+            site_check: None,
             project_run: None,
             tool_dialog: None,
             settings_page: settings_ui::Page::default(),
             pending_close: None,
+            pending_close_all: false,
             pending_folder: None,
             pending_quit: false,
             review_warning_waived: false,
@@ -756,6 +777,19 @@ impl KognitApp {
                 self.save_session();
             }
             None => {}
+        }
+    }
+
+    /// Close every open file. With unsaved changes in any, ask first
+    /// (`unsaved_changes_dialog`); otherwise close them at once.
+    fn request_close_all(&mut self) {
+        if self.editor.dirty().is_empty() {
+            let n = self.editor.panes().count();
+            self.editor.close_all();
+            self.status = format!("Closed {n} file(s)");
+            self.save_session();
+        } else {
+            self.pending_close_all = true;
         }
     }
 
@@ -1622,6 +1656,10 @@ impl KognitApp {
                     self.save_session();
                     ui.close();
                 }
+                if ui.button("Close All Files").clicked() {
+                    self.request_close_all();
+                    ui.close();
+                }
                 ui.separator();
                 if ui.button("Connect an assistant…").clicked() {
                     self.connect.show(&self.rt);
@@ -1788,6 +1826,17 @@ impl KognitApp {
                     .clicked()
                 {
                     self.toggle_setting(|s| &mut s.show_open);
+                    ui.close();
+                }
+                if ui
+                    .button(format!("{} Editor tabs", tick(self.settings.editor_tabs)))
+                    .on_hover_text(
+                        "A tab for each open file along the top of the editor: the same \
+                         files as the Open pane, which can stay or be hidden.",
+                    )
+                    .clicked()
+                {
+                    self.toggle_setting(|s| &mut s.editor_tabs);
                     ui.close();
                 }
                 let mut chat = self.settings.show_chat;
@@ -2072,10 +2121,24 @@ impl KognitApp {
                 }
                 for tool in &tools {
                     // The command on hover: what one click will run.
-                    if ui.button(&tool.name).on_hover_text(&tool.command).clicked() {
+                    let hover = if tool.name == crate::web_server::TOOL_NAME {
+                        match &self.web_server {
+                            Some(w) => format!("Serving at {}: click to open it in the browser", w.base_url()),
+                            None => "Serve this folder at http://127.0.0.1:8000 and open it in \
+                                     the browser; pages reload when a file changes"
+                                .to_owned(),
+                        }
+                    } else {
+                        tool.command.clone()
+                    };
+                    if ui.button(&tool.name).on_hover_text(hover).clicked() {
                         self.start_project_tool(tool);
                         ui.close();
                     }
+                }
+                if self.web_server.is_some() && ui.button("Stop the web server").clicked() {
+                    self.stop_web_server();
+                    ui.close();
                 }
                 ui.separator();
                 if ui
@@ -2176,8 +2239,13 @@ impl KognitApp {
             self.project_tools.clear();
             self.project_tools_read = None;
             self.project_run = None;
+            self.web_server = None; // the folder is closed: stop serving it
             return Vec::new();
         };
+        // Another folder opened: the old one's server stops.
+        if self.web_server.as_ref().is_some_and(|w| w.root() != root) {
+            self.web_server = None;
+        }
         // Fresh if read for this folder less than a second ago.
         let fresh = self
             .project_tools_read
@@ -2187,6 +2255,19 @@ impl KognitApp {
             });
         if !fresh {
             self.project_tools = crate::project_tools::load(&root);
+            // Kognit's own web server joins the list for a folder with
+            // HTML in it (or while it runs), so it can be the Run button's.
+            if self.web_server.is_some() || self.is_a_site(&root) {
+                self.project_tools.push(crate::project_tools::ProjectTool {
+                    name: crate::web_server::TOOL_NAME.to_owned(),
+                    // Never run as a command (`start_project_tool` knows
+                    // it); a `#` line would do nothing if it were.
+                    command: "# Kognit's own: serves this folder on 127.0.0.1 and reloads \
+                              the page when a file changes"
+                        .to_owned(),
+                    removable: false,
+                });
+            }
             self.project_run = crate::project_tools::run_tool(&root, &self.project_tools);
             self.project_tools_read = Some((root, std::time::Instant::now()));
         }
@@ -2433,6 +2514,10 @@ impl KognitApp {
     /// tool's name as its background name, so the agent can read its
     /// output (`read_command_output`) or stop it.
     fn start_project_tool(&mut self, tool: &crate::project_tools::ProjectTool) {
+        if tool.name == crate::web_server::TOOL_NAME {
+            self.start_web_server();
+            return;
+        }
         let Some(root) = self.files.root().map(PathBuf::from) else {
             return;
         };
@@ -2484,13 +2569,72 @@ impl KognitApp {
     }
 
     fn project_run_running(&self) -> bool {
-        self.project_run_task().is_some()
+        let web = self
+            .project_run
+            .as_ref()
+            .is_some_and(|t| t.name == crate::web_server::TOOL_NAME);
+        if web {
+            self.web_server.is_some()
+        } else {
+            self.project_run_task().is_some()
+        }
+    }
+
+    /// Does the folder have HTML in it? Looked at again every half minute.
+    fn is_a_site(&mut self, root: &Path) -> bool {
+        let fresh = self.site_check.as_ref().is_some_and(|(r, at, _)| {
+            r == root && at.elapsed() < std::time::Duration::from_secs(30)
+        });
+        if !fresh {
+            let site = crate::web_server::looks_like_a_site(root);
+            self.site_check = Some((root.to_path_buf(), std::time::Instant::now(), site));
+        }
+        self.site_check.as_ref().is_some_and(|c| c.2)
+    }
+
+    /// Start serving the folder and open the page in the browser: the
+    /// HTML file in the editor if there is one, else the folder's start.
+    /// Already serving: just open the page again.
+    fn start_web_server(&mut self) {
+        let Some(root) = self.files.root().map(PathBuf::from) else {
+            return;
+        };
+        if self.web_server.is_none() {
+            match crate::web_server::WebServer::start(&self.rt, &root) {
+                Ok(server) => self.web_server = Some(server),
+                Err(e) => {
+                    self.status = e;
+                    return;
+                }
+            }
+            self.project_tools_read = None; // the menu shows it running
+        }
+        let Some(server) = &self.web_server else {
+            return;
+        };
+        let url = server.url_for(self.editor.doc.path());
+        self.status = match crate::desktop::open_url(&url) {
+            Ok(()) => format!(
+                "Serving {} at {} (pages reload when a file changes)",
+                root.display(),
+                server.base_url()
+            ),
+            Err(e) => format!("Serving at {url}, but the browser did not open: {e}"),
+        };
+    }
+
+    fn stop_web_server(&mut self) {
+        if self.web_server.take().is_some() {
+            self.status = "Web server stopped".into();
+        }
     }
 
     /// F5: start the Run button's tool, unless it is running already.
     fn run_project(&mut self) {
         self.current_project_tools();
         match self.project_run.clone() {
+            // The web server: F5 again opens the page again.
+            Some(tool) if tool.name == crate::web_server::TOOL_NAME => self.start_web_server(),
             Some(_) if self.project_run_running() => {
                 self.status = "Already running (Shift+F5 stops it)".into();
             }
@@ -2503,6 +2647,14 @@ impl KognitApp {
 
     /// Shift+F5, or the Stop button: end the Run button's tool.
     fn stop_project_run(&mut self) {
+        let web = self
+            .project_run
+            .as_ref()
+            .is_some_and(|t| t.name == crate::web_server::TOOL_NAME);
+        if web {
+            self.stop_web_server();
+            return;
+        }
         if let Some(id) = self.project_run_task() {
             self.tasks.stop(id);
             self.status = "Stopped".into();
@@ -2752,12 +2904,16 @@ impl KognitApp {
                         let mark = |path: &std::path::Path| {
                             git.mark(path).map(|m| (m.letter(), m.colour(p), m.tip()))
                         };
-                        if let Some((path, pinned)) = self.files.ui(ui, &mark) {
+                        let mut menu = None;
+                        if let Some((path, pinned)) = self.files.ui(ui, &mark, &mut menu) {
                             if pinned {
                                 self.request_open_file(path);
                             } else {
                                 self.open_preview_file(path);
                             }
+                        }
+                        if menu.is_some() {
+                            self.files_menu_pick = menu;
                         }
                     }
                     Pane::Open => self.open_pane(ui, p),
@@ -2810,6 +2966,9 @@ impl KognitApp {
                             // read covers the moment before it arrives.
                             let branch =
                                 self.git.branch().or(self.files.branch()).map(str::to_owned);
+                            if self.settings.editor_tabs {
+                                self.editor_tab_strip(ui, p);
+                            }
                             self.editor.ui(ui, self.chat.is_busy(), branch.as_deref());
                         }
                     }
@@ -2896,7 +3055,10 @@ impl KognitApp {
                     }
                     Pane::Web => self.web.ui(ui, p, &self.rt),
                     Pane::Mcp => self.mcp_pane.ui(ui, p, &self.chat.mcp_activity()),
-                    Pane::Usage => self.usage_pane.ui(ui, p, self.chat.usage()),
+                    Pane::Usage => {
+                        self.usage_pane
+                            .ui(ui, p, self.chat.acp_agent_name(), self.chat.usage())
+                    }
                     Pane::CodeMap => {
                         // A link in it opens a file at a line, like a row
                         // of the Problems tab.
@@ -3142,6 +3304,7 @@ impl KognitApp {
                             .filter(|j| j.command.is_some())
                             .count();
                     let mut open_tasks = false;
+                    let mut open_usage = false;
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if running > 0 {
                             // A quiet reminder that something is still going,
@@ -3169,6 +3332,33 @@ impl KognitApp {
                                 "The inspector port is open (Settings ▸ Inspection)",
                             );
                         }
+                        if let Some(server) = &self.web_server {
+                            let url = server.url_for(self.editor.doc.path());
+                            let text = format!(
+                                "\u{f0ac}  {}",
+                                // "127.0.0.1:8000": the address without its
+                                // `http://` and closing slash.
+                                server
+                                    .base_url()
+                                    .trim_start_matches("http://")
+                                    .trim_end_matches('/')
+                            );
+                            if ui
+                                .add(
+                                    egui::Label::new(egui::RichText::new(text).color(p.accent))
+                                        .sense(egui::Sense::click()),
+                                )
+                                .on_hover_text(
+                                    "Kognit's web server: click to open the page in the \
+                                     browser. Tools ▸ Stop the web server ends it.",
+                                )
+                                .clicked()
+                            {
+                                if let Err(e) = crate::desktop::open_url(&url) {
+                                    self.status = e;
+                                }
+                            }
+                        }
                         if self.chat.remote_control_link().is_some() {
                             let phone = egui::RichText::new(format!(
                                 "{} Remote Control",
@@ -3189,7 +3379,7 @@ impl KognitApp {
                         if let Some(name) = self.chat.acp_agent_name() {
                             ui.weak(format!("agent: {name}"));
                             // Right to left: this lands left of the agent.
-                            self.usage_meter(ui);
+                            open_usage = self.usage_meter(ui);
                         } else if let Some(err) = &self.provider_error {
                             ui.colored_label(ui.visuals().warn_fg_color, err);
                         } else if let Some((inp, out)) = self.chat.last_usage() {
@@ -3199,40 +3389,95 @@ impl KognitApp {
                     if open_tasks {
                         self.show_tasks();
                     }
+                    if open_usage {
+                        self.settings.terminal_open = true;
+                        crate::layout::activate(&mut self.layout, crate::layout::Pane::Usage);
+                    }
                 });
             });
     }
 
-    /// The status bar's usage meter: how full the agent's context window
-    /// is, and any plan limit that is close, with the details on hover.
-    fn usage_meter(&self, ui: &mut egui::Ui) {
+    /// The status bar's usage meters: a small bar for the agent's context
+    /// window, and for each plan limit worth a place there, with the full
+    /// card on hover. True when one was clicked (open the Usage pane).
+    fn usage_meter(&self, ui: &mut egui::Ui) -> bool {
         let (Some(usage), limits) = self.chat.usage() else {
-            return;
+            return false;
         };
-        let warn = ui.visuals().warn_fg_color;
-        let tip = usage.describe(limits);
-        // Close limits first (they land rightmost, nearest the agent).
-        for limit in limits.iter().filter(|l| l.is_pressing()) {
-            let text = match limit.used_percent {
-                Some(p) => format!("{} {p:.0}%", limit.name()),
-                None => limit.name().to_owned(),
-            };
-            ui.colored_label(warn, text).on_hover_text(&tip);
+        let p = crate::theme::palette(ui.ctx());
+        let meters = crate::usage::meters(Some(usage), limits);
+        let agent = self.chat.acp_agent_name();
+        let mut clicked = false;
+        // The row is laid out right to left, so the last meter is drawn
+        // first; `rev` keeps them reading context, 5h, 7d from the left.
+        for meter in meters.iter().rev().filter(|m| m.in_status_bar) {
+            let response = crate::usage_card::compact(ui, &p, meter).on_hover_ui(|ui| {
+                crate::usage_card::card(ui, &p, agent, &meters, usage.cost, 280.0);
+                ui.label(
+                    egui::RichText::new("Click for the Usage pane")
+                        .small()
+                        .color(p.muted),
+                );
+            });
+            clicked |= response.clicked();
+            ui.add_space(6.0); // a gap between one meter's value and the next name
         }
-        if let Some(pct) = usage.context_percent() {
-            let text = format!("context {pct}%");
-            let label = if pct >= 80 {
-                ui.colored_label(warn, text)
-            } else {
-                ui.weak(text)
-            };
-            label.on_hover_text(&tip);
+        clicked
+    }
+
+    /// Close all, with unsaved files among them: save them, drop them, or
+    /// keep everything open.
+    fn close_all_dialog(&mut self, ctx: &egui::Context) {
+        let names: Vec<String> = self
+            .editor
+            .dirty()
+            .into_iter()
+            .filter_map(|i| self.editor.pane_mut(i).map(|p| p.doc.title()))
+            .collect();
+        let mut decision: Option<bool> = None; // Some(true)=close all, Some(false)=cancel
+        egui::Window::new("Close all files")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(format!("Unsaved: {}", names.join(", ")));
+                ui.horizontal(|ui| {
+                    if ui.button("Save all and close").clicked() {
+                        match self.editor.save_all() {
+                            Ok(()) if self.editor.dirty().is_empty() => decision = Some(true),
+                            Ok(()) => {
+                                self.status = "An untitled document needs Save As first".into()
+                            }
+                            Err(e) => self.status = format!("Save failed: {e}"),
+                        }
+                    }
+                    if ui.button("Close without saving").clicked() {
+                        decision = Some(true);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        decision = Some(false);
+                    }
+                });
+            });
+        match decision {
+            Some(true) => {
+                self.pending_close_all = false;
+                self.editor.close_all();
+                self.status = "Closed all files".into();
+                self.save_session();
+            }
+            Some(false) => self.pending_close_all = false,
+            None => {}
         }
     }
 
     /// Two cases share one dialog: closing a dirty tab, and closing the
     /// window with dirty tabs.
     fn unsaved_changes_dialog(&mut self, ctx: &egui::Context) {
+        if self.pending_close_all {
+            self.close_all_dialog(ctx);
+            return;
+        }
         if let Some(i) = self.pending_close {
             let Some(title) = self.editor.pane_mut(i).map(|p| p.doc.title()) else {
                 self.pending_close = None;
@@ -3737,6 +3982,129 @@ impl KognitApp {
             }
         }
         self.files.refresh();
+    }
+
+    /// Carry out a pick from the Files pane's right-click menu. Those that
+    /// need a name or a yes open a dialog; `files_menu_done` finishes them.
+    fn files_menu_action(&mut self, action: crate::files_menu::MenuAction, ctx: &egui::Context) {
+        use crate::files_menu::{MenuAction as A, NameKind, Prompt};
+        let root = self.files.root().map(PathBuf::from).unwrap_or_default();
+        // The quick ones report through the status bar.
+        let result: Result<String, String> = match action {
+            A::NewFile(dir) => {
+                self.files_prompt = Some(Prompt::name(NameKind::NewFile, dir));
+                Ok(String::new())
+            }
+            A::NewFolder(dir) => {
+                self.files_prompt = Some(Prompt::name(NameKind::NewFolder, dir));
+                Ok(String::new())
+            }
+            A::Rename(path) => {
+                self.files_prompt = Some(Prompt::name(NameKind::Rename, path));
+                Ok(String::new())
+            }
+            A::Delete(path) => {
+                self.files_prompt = Some(Prompt::delete(path));
+                Ok(String::new())
+            }
+            A::CopyPath(path) => {
+                ctx.copy_text(path.display().to_string());
+                Ok("Path copied".into())
+            }
+            A::CopyRelativePath(path) => {
+                ctx.copy_text(crate::files_menu::relative(&root, &path));
+                Ok("Relative path copied".into())
+            }
+            A::OpenWithDefault(path) => {
+                crate::desktop::open_with_default(&path).map(|_| String::new())
+            }
+            A::ShowInFileManager(path) => {
+                crate::desktop::show_in_file_manager(&path).map(|_| String::new())
+            }
+            A::OpenTerminal(dir) => self.terminal.open_shell(Some(&dir), ctx).map(|_| {
+                self.settings.terminal_open = true;
+                crate::layout::activate(&mut self.layout, crate::layout::Pane::Terminal);
+                format!("Terminal opened in {}", dir.display())
+            }),
+            A::GitIgnore(path, is_dir) => {
+                crate::files_menu::gitignore_add(&root, &path, is_dir).map(|mut said| {
+                    if crate::files_menu::is_tracked(&root, &path) {
+                        said.push_str(
+                            ". Git tracks it already, so it still will until \
+                             `git rm --cached` (the file stays on disk)",
+                        );
+                    }
+                    // A .gitignore open in a tab shows the new line.
+                    self.reload_clean_tabs();
+                    said
+                })
+            }
+        };
+        match result {
+            Ok(said) if !said.is_empty() => self.status = said,
+            Ok(_) => {}
+            Err(e) => self.status = e,
+        }
+    }
+
+    /// A Files pane dialog changed the disk: follow it in the tree and in
+    /// the open tabs.
+    fn files_menu_done(&mut self, done: crate::files_menu::Done) {
+        use crate::files_menu::Done;
+        // Every open tab's path, previews too, to find those affected.
+        let open: Vec<PathBuf> = self
+            .editor
+            .panes()
+            .filter_map(|p| p.doc.path().map(PathBuf::from))
+            .collect();
+        match done {
+            Done::Created(path, is_dir) => {
+                self.files.refresh();
+                if is_dir {
+                    self.status = format!("Made {}", path.display());
+                } else {
+                    self.request_open_file(path);
+                }
+            }
+            Done::Renamed { from, to } => {
+                // The file itself, or (a folder) everything open inside it.
+                for old in open.iter().filter(|p| p.starts_with(&from)) {
+                    let rest = old.strip_prefix(&from).unwrap_or(Path::new(""));
+                    let new = if rest.as_os_str().is_empty() {
+                        to.clone()
+                    } else {
+                        to.join(rest)
+                    };
+                    if let Some(pane) = self.editor.with_path_mut(old) {
+                        pane.doc.set_path(new);
+                    }
+                }
+                self.files.refresh();
+                self.status = format!("Renamed to {}", to.display());
+                self.save_session();
+            }
+            Done::Trashed(path) => {
+                for gone in open.iter().filter(|p| p.starts_with(&path)) {
+                    let Some(i) = self.editor.find(gone) else {
+                        continue;
+                    };
+                    let dirty = self.editor.pane_mut(i).is_some_and(|p| p.doc.is_dirty());
+                    if dirty {
+                        // Unsaved text is kept, as an untitled document.
+                        if let Some(pane) = self.editor.pane_mut(i) {
+                            let mut doc = Document::from_text(pane.doc.text().to_owned());
+                            doc.mark_dirty();
+                            pane.set_document(doc);
+                        }
+                    } else {
+                        self.editor.close(i);
+                    }
+                }
+                self.files.refresh();
+                self.status = format!("Moved {} to the trash", path.display());
+                self.save_session();
+            }
+        }
     }
 
     /// Open the bottom group on the Tasks pane.
@@ -4340,6 +4708,7 @@ impl KognitApp {
                 self.status = format!("Closed {n} saved file(s)");
                 self.save_session();
             }
+            C::CloseAll => self.request_close_all(),
             C::NextTab => self.editor.next(),
             C::PrevTab => self.editor.prev(),
             C::Find => self.editor.open_find(),
@@ -4367,6 +4736,7 @@ impl KognitApp {
             C::ToggleFiles => self.toggle_setting(|s| &mut s.show_files),
             C::ToggleChat => self.toggle_setting(|s| &mut s.show_chat),
             C::ToggleOpen => self.toggle_setting(|s| &mut s.show_open),
+            C::ToggleEditorTabs => self.toggle_setting(|s| &mut s.editor_tabs),
             C::ShowOutline => {
                 self.settings.show_files = true;
                 crate::layout::activate(&mut self.layout, crate::layout::Pane::Outline);
@@ -4415,6 +4785,34 @@ impl KognitApp {
     /// filter box once there are enough of them to need one.
     fn open_pane(&mut self, ui: &mut egui::Ui, p: &crate::theme::Palette) {
         let count = self.editor.panes().count();
+        // A row of buttons over the list, so closing in bulk is in sight
+        // (the right-click menu has the same and more).
+        ui.horizontal(|ui| {
+            let small = |text: &str| egui::Button::new(egui::RichText::new(text).small());
+            if ui
+                .add(small("Close all"))
+                .on_hover_text(
+                    "Close every open file (asks about unsaved ones). \
+                     Right-click a file in the list for more.",
+                )
+                .clicked()
+            {
+                self.request_close_all();
+            }
+            if ui
+                .add(small("Close saved"))
+                .on_hover_text(
+                    "Close the files with no unsaved changes, but this one. \
+                     Right-click a file in the list for more.",
+                )
+                .clicked()
+            {
+                let n = self.editor.close_saved();
+                self.status = format!("Closed {n} saved file(s)");
+                self.save_session();
+            }
+        });
+        ui.add_space(2.0);
         // The box stays while it has text, so a filter is never stuck on
         // with nothing to clear it.
         if count >= OPEN_FILTER_FROM || !self.open_filter.is_empty() {
@@ -4522,17 +4920,9 @@ impl KognitApp {
     /// One row per tab. Preview tabs are italic; double-click pins one;
     /// the right-click menu prunes.
     fn open_list(&mut self, ui: &mut egui::Ui, p: &crate::theme::Palette) {
-        let mut switch: Option<usize> = None;
-        let mut close: Option<usize> = None;
-        let mut pin: Option<usize> = None;
-        let mut close_others: Option<usize> = None;
-        let mut close_saved = false;
+        let mut act: Option<TabAct> = None;
         let active = self.editor.active_index();
-        let rows: Vec<(String, bool, bool)> = self
-            .editor
-            .panes()
-            .map(|pane| (pane.doc.title(), pane.doc.is_dirty(), pane.preview))
-            .collect();
+        let rows = self.tab_rows();
         // The filter: part of the name, in any case.
         let filter = self.open_filter.trim().to_lowercase();
         for (i, (title, dirty, preview)) in rows.into_iter().enumerate() {
@@ -4554,32 +4944,8 @@ impl KognitApp {
                     text = text.italics();
                 }
                 let r = ui.selectable_label(is_active, text);
-                if r.double_clicked() {
-                    pin = Some(i);
-                } else if r.clicked() {
-                    switch = Some(i);
-                }
-                if r.middle_clicked() {
-                    close = Some(i);
-                }
-                r.context_menu(|ui| {
-                    if preview && ui.button("Keep open").clicked() {
-                        pin = Some(i);
-                        ui.close();
-                    }
-                    if ui.button("Close").clicked() {
-                        close = Some(i);
-                        ui.close();
-                    }
-                    if ui.button("Close others").clicked() {
-                        close_others = Some(i);
-                        ui.close();
-                    }
-                    if ui.button("Close saved").clicked() {
-                        close_saved = true;
-                        ui.close();
-                    }
-                });
+                tab_clicks(&r, i, &mut act);
+                r.context_menu(|ui| tab_menu(ui, i, preview, &mut act));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add(
@@ -4588,34 +4954,184 @@ impl KognitApp {
                         .on_hover_text("Close (Ctrl+W)")
                         .clicked()
                     {
-                        close = Some(i);
+                        act = Some(TabAct::Close(i));
                     }
                 });
             });
         }
-        if let Some(i) = switch {
-            self.editor.set_active(i);
-            self.save_session();
-        }
-        if let Some(i) = pin {
-            self.editor.set_active(i);
-            self.editor.pin(i);
-            self.save_session();
-        }
-        if let Some(i) = close {
-            self.request_close_tab(i);
-        }
-        if let Some(i) = close_others {
-            let n = self.editor.close_others(i);
-            self.status = format!("Closed {n} file(s)");
-            self.save_session();
-        }
-        if close_saved {
-            let n = self.editor.close_saved();
-            self.status = format!("Closed {n} saved file(s)");
-            self.save_session();
+        if let Some(act) = act {
+            self.apply_tab_act(act);
         }
     }
+
+    /// Each open tab's title, whether it has unsaved changes, and whether
+    /// it is a preview, for the Open pane and the editor's tab strip.
+    fn tab_rows(&self) -> Vec<(String, bool, bool)> {
+        self.editor
+            .panes()
+            .map(|pane| (pane.doc.title(), pane.doc.is_dirty(), pane.preview))
+            .collect()
+    }
+
+    /// The tab strip above the editor (View ▸ Editor tabs): one tab per
+    /// open file, the same files and menu as the Open pane. Scrolls
+    /// sideways when they do not fit, keeping the active tab in view.
+    fn editor_tab_strip(&mut self, ui: &mut egui::Ui, p: &crate::theme::Palette) {
+        let mut act: Option<TabAct> = None;
+        let active = self.editor.active_index();
+        // Scroll to the active tab only when it changes, so the strip can
+        // still be scrolled by hand.
+        let moved = self.tab_strip_shown != Some(active);
+        self.tab_strip_shown = Some(active);
+        let strip = egui::Frame::NONE.fill(p.raised).show(ui, |ui| {
+            egui::ScrollArea::horizontal()
+                .id_salt("editor_tabs")
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 1.0;
+                        for (i, (title, dirty, preview)) in self.tab_rows().into_iter().enumerate()
+                        {
+                            let is_active = i == active;
+                            let tab = egui::Frame::NONE
+                                .fill(if is_active { p.base } else { p.surface })
+                                .inner_margin(egui::Margin::symmetric(10, 5))
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let mut text = egui::RichText::new(&title)
+                                        .color(if is_active { p.text } else { p.muted });
+                                    if preview {
+                                        text = text.italics();
+                                    }
+                                    let name = ui
+                                        .add(
+                                            egui::Label::new(text)
+                                                .selectable(false)
+                                                .sense(egui::Sense::click()),
+                                        )
+                                        .on_hover_text(if preview {
+                                            "A preview: the next file you click replaces it. \
+                                             Double-click to keep it open."
+                                        } else {
+                                            "Right-click for more"
+                                        });
+                                    tab_clicks(&name, i, &mut act);
+                                    name.context_menu(|ui| tab_menu(ui, i, preview, &mut act));
+                                    // An unsaved file shows a dot where the
+                                    // × is; the × comes back on hover.
+                                    let mark = if dirty && !name.hovered() {
+                                        "●"
+                                    } else {
+                                        "×"
+                                    };
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new(mark).color(p.muted),
+                                            )
+                                            .frame(false)
+                                            .small(),
+                                        )
+                                        .on_hover_text("Close (Ctrl+W)")
+                                        .clicked()
+                                    {
+                                        act = Some(TabAct::Close(i));
+                                    }
+                                });
+                            let rect = tab.response.rect;
+                            if is_active {
+                                // The active tab's accent line along its top.
+                                let line = egui::Rect::from_min_size(
+                                    rect.min,
+                                    egui::vec2(rect.width(), 2.0),
+                                );
+                                ui.painter().rect_filled(line, 0.0, p.accent);
+                                if moved {
+                                    ui.scroll_to_rect(rect, None);
+                                }
+                            }
+                        }
+                    });
+                });
+        });
+        // A thin line under the strip, between it and the text.
+        let r = strip.response.rect;
+        ui.painter()
+            .hline(r.x_range(), r.bottom(), egui::Stroke::new(1.0, p.border));
+        if let Some(act) = act {
+            self.apply_tab_act(act);
+        }
+    }
+
+    /// Do what a tab's click or menu asked for.
+    fn apply_tab_act(&mut self, act: TabAct) {
+        match act {
+            TabAct::Switch(i) => {
+                self.editor.set_active(i);
+                self.save_session();
+            }
+            TabAct::Pin(i) => {
+                self.editor.set_active(i);
+                self.editor.pin(i);
+                self.save_session();
+            }
+            TabAct::Close(i) => self.request_close_tab(i),
+            TabAct::CloseOthers(i) => {
+                let n = self.editor.close_others(i);
+                self.status = format!("Closed {n} file(s)");
+                self.save_session();
+            }
+            TabAct::CloseSaved => {
+                let n = self.editor.close_saved();
+                self.status = format!("Closed {n} saved file(s)");
+                self.save_session();
+            }
+            TabAct::CloseAll => self.request_close_all(),
+        }
+    }
+}
+
+/// What a click on an open file's tab or row asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabAct {
+    Switch(usize),
+    /// Keep a preview open (double-click).
+    Pin(usize),
+    Close(usize),
+    CloseOthers(usize),
+    CloseSaved,
+    CloseAll,
+}
+
+/// Clicks on tab `i`: a click shows it, a double-click keeps a preview
+/// open, a middle-click closes it.
+fn tab_clicks(r: &egui::Response, i: usize, act: &mut Option<TabAct>) {
+    if r.double_clicked() {
+        *act = Some(TabAct::Pin(i));
+    } else if r.clicked() {
+        *act = Some(TabAct::Switch(i));
+    }
+    if r.middle_clicked() {
+        *act = Some(TabAct::Close(i));
+    }
+}
+
+/// The right-click menu of tab `i`, shared by the Open pane and the tab
+/// strip.
+fn tab_menu(ui: &mut egui::Ui, i: usize, preview: bool, act: &mut Option<TabAct>) {
+    let mut pick = |ui: &mut egui::Ui, text: &str, a: TabAct| {
+        if ui.button(text).clicked() {
+            *act = Some(a);
+            ui.close();
+        }
+    };
+    if preview {
+        pick(ui, "Keep open", TabAct::Pin(i));
+    }
+    pick(ui, "Close", TabAct::Close(i));
+    pick(ui, "Close others", TabAct::CloseOthers(i));
+    pick(ui, "Close saved", TabAct::CloseSaved);
+    pick(ui, "Close all", TabAct::CloseAll);
 }
 
 /// A tick mark for an on/off menu item.
@@ -4946,6 +5462,12 @@ impl eframe::App for KognitApp {
             }
         }
         self.unsaved_changes_dialog(ctx);
+        if let Some(action) = self.files_menu_pick.take() {
+            self.files_menu_action(action, ctx);
+        }
+        if let Some(done) = crate::files_menu::prompt_ui(ctx, &mut self.files_prompt) {
+            self.files_menu_done(done);
+        }
         self.about_window(ctx);
         self.tool_window(ctx);
         self.folder_dialog(ctx);

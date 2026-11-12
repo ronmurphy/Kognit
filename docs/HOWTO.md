@@ -77,6 +77,19 @@ Use the dropdowns in the chat header. The **Mode** dropdown sets what
 the agent must ask before doing (ask first, accept edits, plan). Your
 picks are remembered and set again each time a session starts.
 
+### See how much of the plan and the context is used
+
+Look at the bars at the right of the status bar: **ctx** is how full
+the agent's context window is, **5h** and **7d** are Claude Code's plan
+limits. Hover them for the full card (when each resets, the session's
+cost); click one to open the **Usage** pane.
+
+### Send a picture from the chat to someone
+
+Click the picture in the chat to open it full size, then **Copy
+picture** and paste it into the other chat or mail. **Save as…** saves a
+copy, **Show in folder** opens the file manager with it selected.
+
 ### Let the agent work without asking each time
 
 Pick a less strict mode in the **Mode** dropdown. To skip the diff
@@ -176,6 +189,17 @@ approvals off). It can also suggest adding a tool; that always asks.
 Each project has its own list. Yours is kept in `.kognit/tools.toml`. To
 share tools with everyone on the project, put them in a `[tools]` table
 in `kognit.toml` instead.
+
+### Look at a web page you are writing in the browser
+
+In a folder with HTML files, open the page and choose **Tools ▸ Web
+server (built in)**. Kognit serves the folder at
+`http://127.0.0.1:8000` and opens the page in your browser; from then on
+the page reloads by itself whenever you save. To do it with **F5**, pick
+it in **Tools ▸ Run button (F5)**; **Shift+F5** or **Tools ▸ Stop the
+web server** stops it. For a TypeScript project built with Vite or
+similar, add its own dev server as a tool instead (**Tools ▸ Add a
+tool…**, command `npm run dev`).
 
 ### Run a project's tests
 
@@ -280,11 +304,34 @@ appears above the list. The pane can be moved like any other: drag its
 "Open" tab beside the editor, for instance, and save the arrangement in
 **View ▸ Layout**. **View ▸ Open files** hides or shows it.
 
+### Have tabs along the top of the editor
+
+Tick **View ▸ Editor tabs**. Each open file gets a tab: click to show
+it, middle-click or × to close it, right-click for Close others, Close
+saved and Close all. A file with unsaved changes shows ● on its tab.
+The Open pane lists the same files; hide it with **View ▸ Open files**
+if the tabs are enough.
+
+### Close all open files
+
+Click **Close all** at the top of the **Open** pane (or **File ▸ Close
+All Files**). If any have unsaved changes, it asks once: save them all,
+close without saving, or cancel. **Close saved** closes only the files
+with nothing unsaved. Right-click a file in the list for Close others.
+
 ### Find a function or a heading in a file
 
 Click the **Outline** tab beside Files and Git. It lists the functions
 and types of the file in the editor (or the headings of a Markdown
 file). Click one to go to it; type in the filter box to narrow the list.
+
+### Make, rename or delete a file
+
+Right-click it in the **Files** pane (or the empty space below the tree,
+for the workspace folder). **New file…** opens the new file; **Rename…**
+keeps any open tab of it; **Move to trash…** asks first, and the file
+can be put back from the desktop's Trash. The same menu copies a path,
+opens a terminal in that folder, or adds the file to `.gitignore`.
 
 ### Find text in all the project's files
 

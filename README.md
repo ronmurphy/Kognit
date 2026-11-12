@@ -13,7 +13,12 @@ use it from the phone). In the app it is **Help ▸ How to…**.
 
 ## What it does today
 
-- Open a folder and browse it in a collapsible file tree.
+- Open a folder and browse it in a collapsible file tree. Right-click a
+  file or folder for New file, New folder, Rename, Move to trash (with a
+  yes first; it can be put back from the desktop's Trash), Copy path,
+  Copy relative path, Open with the default program, Show in the file
+  manager, Open a terminal here, and Add to .gitignore. Right-click the
+  empty space below the tree for the same about the workspace folder.
 - Edit files with syntax highlighting (Rust, JS, TS, Python, Markdown, TOML, JSON, HTML, CSS, and more),
   with an Edit menu, right-click menu, find (Ctrl+F), and go to line (Ctrl+G).
 - Several files open at once. Open documents are listed at the top of the
@@ -25,7 +30,13 @@ use it from the phone). In the app it is **Help ▸ How to…**.
   The list is a pane of its own, **Open**: it sits above Files and Git,
   stays in view when the sidebar shows Git, and can be dragged elsewhere
   like any pane (beside the editor, say). From eight open files on it
-  has a filter box. Right-click a row for Close others / Close saved.
+  has a filter box. **Close all** and **Close saved** buttons sit at its
+  top (Close all asks once about unsaved files); right-click a row for
+  Close, Close others, Close saved and Close all.
+  **View ▸ Editor tabs** adds a tab strip along the top of the editor
+  (off by default): a tab per open file, the same files and right-click
+  menu, the unsaved ● on the tab, middle-click to close; the Open pane
+  can stay or be hidden.
   Ctrl+N new, Ctrl+W close, Ctrl+Tab cycles, Ctrl+1..9 jumps. Open files
   come back with the folder next time.
 - Preview Markdown, including images referenced relative to the file.
@@ -79,6 +90,18 @@ use it from the phone). In the app it is **Help ▸ How to…**.
   menus; **F5** starts it, and while it runs the button is a stop (■,
   **Shift+F5**). Whatever the project is written in,
   this is how Kognit fits it: nothing here is specific to one toolkit.
+- A web server for web pages. In a folder with HTML in it, **Tools**
+  has **Web server (built in)**: it serves the folder at
+  `http://127.0.0.1:8000` (this computer only; the next port if that one
+  is taken) and opens the page in the editor in the browser, or the
+  folder's `index.html` (a folder without one gets a list of its files).
+  **Live reload:** a page reloads by itself when a file it loaded
+  changes on disk, whoever saved it. Pick it as the Run button for
+  F5 / Shift+F5; while it runs, the address shows in the status bar
+  (click it to open the page again). Files and folders starting with `.`
+  (`.git`, `.env`) are never served. It serves files as they are: a
+  TypeScript or bundled project (Vite, webpack) wants its own dev server,
+  added as a tool (`npm run dev`).
 - A code map for the agent. `code_map` answers in one call what
   otherwise takes a round of searches: who uses this function or type
   (files, counts, line numbers, the function each use is in), what a
@@ -161,7 +184,11 @@ use it from the phone). In the app it is **Help ▸ How to…**.
   the clipboard, drag the file onto the window, or the paperclip button.
   Pictures are expensive to keep re-sending (the API gets the whole
   conversation every turn), so each one is sent with its own turn and the
-  next, then replaced by a note naming the file.
+  next, then replaced by a note naming the file. Click a picture in the
+  chat to view it full size, with buttons to pass it on: **Copy picture**
+  (paste it straight into another chat or a mail), **Save as…**, **Open**
+  in the desktop's viewer, **Show in folder**, **Copy path**, and
+  **100% / Fit**.
 - The web, for the Claude API assistant (Claude Code brings its own):
   `web_search` (DuckDuckGo or crates.io) and `fetch_url` (a page as
   Markdown, the same reader as the Web pane). Documentation and code
@@ -306,7 +333,7 @@ window.
 Ctrl+P opens a box under the title bar: type a few letters of a file name
 and press Enter to open it (fuzzy: `dt` finds `doc_tools.rs`). Type `>`
 first, or press Ctrl+Shift+P, to run a command by name instead: Save All,
-Close Saved Files, Toggle Terminal, New Chat, Settings, Theme, and the
+Close Saved Files, Close All Files, Toggle Terminal, New Chat, Settings, Theme, and the
 rest. Clicking the window title in the title bar opens it too.
 
 ### Indent guides
@@ -475,15 +502,16 @@ its exit code. A running one has a Stop button (Ctrl+C for your shells);
 clicking a row shows its output. The status bar says "● 1 command running"
 whenever something is, and clicking that opens the pane.
 
-**Usage.** With Claude Code as the agent, the status bar shows how full its
-context window is ("context 62%", amber from 80%): near the limit Claude
-Code compacts the conversation, summarising older turns. A claude.ai plan
-limit that is close shows beside it ("5-hour limit 91%"). Hover for the
-token counts, the session's cost at API prices, and when each limit
-resets. The **Usage** pane (a tab of the bottom panel) has the same for
-this session, and Claude Code's tokens on this computer for the last 5
-hours, the last 7 days and each day: replies, input, output, and the
-prompt cache's writes and reads, counted from its transcripts in
+**Usage.** With an ACP agent running, the status bar shows small bars:
+how full its context window is ("ctx ▬▬ 62%"; near the limit Claude Code
+compacts the conversation, summarising older turns), and Claude Code's
+claude.ai plan limits ("5h", "7d", and any other once it is close).
+Amber from 80%, red when used up. Hover for a card with each one in full:
+the token counts, when each limit resets, and the session's cost at API
+prices; click to open the **Usage** pane (a tab of the bottom panel). It
+has the same card, and Claude Code's tokens on this computer for the
+last 5 hours, the last 7 days and each day: replies, input, output, and
+the prompt cache's writes and reads, counted from its transcripts in
 `~/.claude/projects`.
 
 **Problems** shows the last check's diagnostics, click one to jump to it.

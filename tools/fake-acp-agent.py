@@ -330,6 +330,27 @@ def handle_prompt(req_id, params):
         chunk(sid, "Noted.")
         respond(req_id, {"stopReason": "end_turn"})
         return
+    if command == "usage":
+        # A spread of usage reports, as Claude Code sends them (one plan
+        # limit per report), for a look at the usage bars.
+        now = int(time.time())
+        for limit in [
+            {"status": "allowed", "rateLimitType": "five_hour", "utilization": 0.38,
+             "resetsAt": now + 3 * 3600},
+            {"status": "allowed", "rateLimitType": "seven_day", "utilization": 0.14,
+             "resetsAt": now + 2 * 86400},
+            {"status": "allowed_warning", "rateLimitType": "seven_day_opus",
+             "utilization": 0.86, "resetsAt": now + 2 * 86400},
+        ]:
+            notify("session/update", {"sessionId": sid, "update": {
+                "sessionUpdate": "usage_update", "used": 76000, "size": 200000,
+                "_meta": {"_claude/rateLimit": limit}}})
+        chunk(sid, "Usage reported.")
+        notify("session/update", {"sessionId": sid, "update": {
+            "sessionUpdate": "usage_update", "used": 76000, "size": 200000,
+            "cost": {"amount": 1.23, "currency": "USD"}}})
+        respond(req_id, {"stopReason": "end_turn"})
+        return
     if command == "guide":
         # Where Kognit's guide reached this session.
         system = SESSION_SYSTEM.get(sid, "")
