@@ -95,6 +95,8 @@ struct Loaded {
     files: Vec<usize>,
     /// The suspects (places in `map.defs`), by file and line.
     unused: Vec<usize>,
+    /// The files nothing imports (by number), in path order.
+    lone_files: Vec<usize>,
     /// The project's own definitions and code files, and the third-party
     /// ones (`vendor/`), for the line in the header.
     own: (usize, usize),
@@ -129,6 +131,7 @@ impl Loaded {
         files.sort_by(|a, b| map.rel(*a).cmp(map.rel(*b)));
         Loaded {
             unused: map.suspects(),
+            lone_files: map.not_imported(),
             names,
             files,
             own,
@@ -376,7 +379,10 @@ impl CodeMapPane {
             if !self.query.is_empty() && ui.small_button("×").on_hover_text("Clear").clicked() {
                 self.query.clear();
             }
-            let unused = self.loaded.as_ref().map_or(0, |l| l.unused.len());
+            let unused = self
+                .loaded
+                .as_ref()
+                .map_or(0, |l| l.unused.len() + l.lone_files.len());
             for (tab, label, tip) in [
                 (
                     Tab::Names,
@@ -387,8 +393,8 @@ impl CodeMapPane {
                 (
                     Tab::Unused,
                     format!("Unused? ({unused})"),
-                    "What nothing else names: suspects for dead code, to be checked \
-                     before anything is removed",
+                    "What nothing else names, and files nothing imports: suspects for \
+                     dead code, to be checked before anything is removed",
                 ),
             ] {
                 if ui
@@ -420,7 +426,8 @@ impl CodeMapPane {
                         "Found by matching names in the text, with no compiler: two \
                          things with one name are counted together, and a use is only \
                          seen where the name is written. Between JavaScript modules, \
-                         `import` and `export` are followed.",
+                         `import`, `export` and `require` are followed; Python's and \
+                         components' imports tie files too.",
                     );
                     if l.others.1 > 0 {
                         line.push_str(&format!(" (+{} third-party)", thousands(l.others.1)));
@@ -475,6 +482,19 @@ impl CodeMapPane {
                         || wanted(def.file, map.rel(def.file))
                 })
                 .map(|def| Row::of_def(map, def, String::new()))
+                // Then the files nothing imports: entry points, or dead.
+                .chain(
+                    loaded
+                        .lone_files
+                        .iter()
+                        .filter(|&&file| query.is_empty() || wanted(file, map.rel(file)))
+                        .map(|&file| Row {
+                            label: map.rel(file).to_owned(),
+                            note: "nothing imports this file".to_owned(),
+                            pick: Pick::File(map.rel(file).to_owned()),
+                            open: (map.rel(file).to_owned(), 1),
+                        }),
+                )
                 .collect(),
             Tab::Files => loaded
                 .files

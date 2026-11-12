@@ -1,4 +1,6 @@
-//! `import` and `export` in JavaScript and TypeScript.
+//! `import` and `export` in JavaScript and TypeScript, Node's older
+//! `require` and `module.exports` (CommonJS), the `<script>` of Vue and
+//! Svelte components, and Python's `import` and `from … import`.
 //!
 //! A file written as a module says exactly what it takes from other files
 //! (`import { load } from './store.js'`) and what it offers them
@@ -9,6 +11,14 @@
 //!
 //! This is still a reader of text, not a JavaScript parser: it knows the
 //! statements as they are normally written, at the left edge of a line.
+//!
+//! CommonJS counts as a module only when every `module.exports` in the
+//! file could be read: the import rule then hides a file's things from
+//! files that do not `require` it, so an export missed would make its
+//! code look unused. Python's imports, and a component's, are kept as
+//! ties between files only (`is_module` stays false): Python reaches code
+//! in ways text does not show (`getattr`, a framework naming a function
+//! in a string), and Nuxt brings things into a component unasked.
 
 use std::collections::HashMap;
 
@@ -31,6 +41,10 @@ pub struct Import {
     /// once the map has looked it up. `None` for a package, or a path
     /// that leads to no file that was read.
     pub target: Option<usize>,
+    /// A guess that may lead nowhere, and is then forgotten rather than
+    /// listed as a package: Python's `from pkg import mod` may take the
+    /// file `pkg/mod.py` or only a name defined in `pkg`.
+    pub optional: bool,
 }
 
 /// A variable a module exports: `export const origin = …`.
@@ -116,6 +130,7 @@ pub fn scan(text: &str) -> Module {
         at += used.max(1);
     }
     dynamic_imports(text, &mut module);
+    commonjs(&lines, &mut module);
     module
 }
 
@@ -213,6 +228,7 @@ fn import_statement(lines: &[&str], at: usize, rest: &str, module: &mut Module) 
             whole,
             reexport: false,
             target: None,
+            optional: false,
         });
         module.lists.push((at + 1, at + 1 + n));
         module.is_module = true;
@@ -374,6 +390,7 @@ fn export_list(lines: &[&str], at: usize, rest: &str, module: &mut Module) -> us
                 whole: star,
                 reexport: true,
                 target: None,
+                optional: false,
             }),
             None if star => return 0,
             None => {
@@ -408,9 +425,539 @@ fn dynamic_imports(text: &str, module: &mut Module) {
                 whole: true,
                 reexport: false,
                 target: None,
+                optional: false,
             });
         }
     }
+}
+
+// ---- CommonJS: `require` and `module.exports` ---------------------------
+
+/// Node's `require(…)` and `module.exports`. Read on any line (a `require`
+/// is often inside a function); the file becomes a module only if it uses
+/// them and every `module.exports` could be read.
+fn commonjs(lines: &[&str], module: &mut Module) {
+    let mut used = false;
+    let mut unclear = false;
+    let mut at = 0;
+    while at < lines.len() {
+        let taken = match commonjs_statement(lines, at, module) {
+            Some(Cjs::Read(n)) => {
+                used = true;
+                n
+            }
+            Some(Cjs::Unclear) => {
+                unclear = true;
+                1
+            }
+            None => {
+                // `Object.assign(module.exports, …)` and the like: exports
+                // this reader cannot list.
+                let line = code_of(lines[at]);
+                if line.contains("module.exports") || line.contains("(exports") {
+                    unclear = true;
+                }
+                1
+            }
+        };
+        at += taken.max(1);
+    }
+    if used && !unclear {
+        module.is_module = true;
+    }
+}
+
+/// What reading one line as CommonJS gave.
+enum Cjs {
+    /// A statement, this many lines long.
+    Read(usize),
+    /// `module.exports = …` with something this reader cannot list.
+    Unclear,
+}
+
+/// A name, as JavaScript writes one: letters, digits, `_`, `$`.
+fn js_name(text: &str) -> &str {
+    let end = text
+        .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .unwrap_or(text.len());
+    &text[..end]
+}
+
+/// `require('x')` at the start of `text`: the path, and what follows
+/// the closing bracket.
+fn require_call(text: &str) -> Option<(String, &str)> {
+    let inner = text
+        .strip_prefix("require")?
+        .trim_start()
+        .strip_prefix('(')?
+        .trim_start();
+    let source = quoted(inner)?;
+    // Past the two quotes and the path.
+    let after = inner[source.len() + 2..].trim_start().strip_prefix(')')?;
+    Some((source, after))
+}
+
+/// From `rest` (which starts with `{`) and the lines after line `at`:
+/// what is between that brace and its partner, what follows the partner
+/// on its line, and how many lines it took.
+fn braced(lines: &[&str], at: usize, rest: &str) -> Option<(String, String, usize)> {
+    let mut inside = String::new();
+    let mut depth = 0usize;
+    let pieces = std::iter::once(rest).chain(lines[at + 1..].iter().copied());
+    for (n, piece) in pieces.take(MAX_STATEMENT_LINES).enumerate() {
+        let piece = code_of(piece);
+        for (i, c) in piece.char_indices() {
+            match c {
+                '{' => {
+                    depth += 1;
+                    if depth == 1 {
+                        continue; // the opening brace itself
+                    }
+                }
+                '}' => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        return Some((inside, piece[i + 1..].to_owned(), n + 1));
+                    }
+                }
+                _ => {}
+            }
+            if depth >= 1 {
+                inside.push(c);
+            }
+        }
+        inside.push('\n');
+    }
+    None
+}
+
+/// `text` split at the commas that are not inside brackets of its own.
+fn top_level_items(text: &str) -> Vec<String> {
+    let mut items = vec![String::new()];
+    let mut depth = 0i32;
+    for c in text.chars() {
+        match c {
+            '{' | '(' | '[' => depth += 1,
+            '}' | ')' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                items.push(String::new());
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(last) = items.last_mut() {
+            last.push(c);
+        }
+    }
+    items
+        .into_iter()
+        .map(|i| i.trim().to_owned())
+        .filter(|i| !i.is_empty())
+        .collect()
+}
+
+/// Every `require('x')` in `text`, each as an import of the whole file
+/// (no name for it is written where it is). Whether there was one.
+fn requires_in(text: &str, module: &mut Module) -> bool {
+    let mut found = false;
+    for (i, _) in text.match_indices("require") {
+        let before = text[..i].chars().next_back();
+        if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$' || c == '.') {
+            continue; // `myrequire(…)`, `this.require(…)`
+        }
+        if let Some((source, _)) = require_call(&text[i..]) {
+            module.imports.push(Import {
+                source,
+                names: Vec::new(),
+                whole: true,
+                reexport: false,
+                target: None,
+                optional: false,
+            });
+            found = true;
+        }
+    }
+    found
+}
+
+fn commonjs_statement(lines: &[&str], at: usize, module: &mut Module) -> Option<Cjs> {
+    let line = code_of(lines[at]).trim();
+    // `const store = require('./store')`, `const { load } = require(…)`,
+    // and TypeScript's `import store = require('./store')`.
+    let declared = ["const", "let", "var", "import"]
+        .iter()
+        .find_map(|k| after_keyword(line, k))
+        .map(str::trim_start);
+    if let Some(rest) = declared {
+        if !rest.contains("require") && !rest.starts_with('{') {
+            return None;
+        }
+        let (pattern, tail, taken) = if rest.starts_with('{') {
+            let (inside, tail, taken) = braced(lines, at, rest)?;
+            (Some(inside), tail, taken)
+        } else {
+            let name = js_name(rest);
+            (None, rest[name.len()..].to_owned(), 1)
+        };
+        let value = tail.trim_start().strip_prefix('=')?.trim_start();
+        let (source, after) = require_call(value)?;
+        let (names, whole) = match pattern {
+            // `{ load, save: store, ...rest }`
+            Some(inside) => {
+                let mut whole = false;
+                let mut names = Vec::new();
+                for item in top_level_items(&inside) {
+                    if item.starts_with("...") {
+                        whole = true;
+                        continue;
+                    }
+                    // `load = fallback` gives a default; the name is `load`.
+                    let item = item.split('=').next().unwrap_or("").trim();
+                    let (theirs, ours) = match item.split_once(':') {
+                        Some((t, o)) => (t.trim(), o.trim()),
+                        None => (item, item),
+                    };
+                    if !theirs.is_empty() && js_name(ours) == ours {
+                        names.push((theirs.to_owned(), ours.to_owned()));
+                    }
+                }
+                (names, whole)
+            }
+            None => {
+                let name = js_name(rest).to_owned();
+                match after.strip_prefix('.').map(js_name) {
+                    // `const load = require('./store').load`
+                    Some(prop) if !prop.is_empty() => (vec![(prop.to_owned(), name)], false),
+                    // The whole of what the file exports, under one name:
+                    // its default (a function, a class) or an object of
+                    // its functions, reached as `store.load()`.
+                    _ => (vec![("default".to_owned(), name)], true),
+                }
+            }
+        };
+        module.imports.push(Import {
+            source,
+            names,
+            whole,
+            reexport: false,
+            target: None,
+            optional: false,
+        });
+        module.lists.push((at + 1, at + taken));
+        return Some(Cjs::Read(taken));
+    }
+    // `require('./setup')` for what it does when loaded, or a `require`
+    // inside other code: `app.use(require('./routes'))`. (`module.exports`
+    // lines are read below.)
+    if !line.starts_with("module.exports") && requires_in(line, module) {
+        return Some(Cjs::Read(1));
+    }
+    // `module.exports.load = …` and `exports.load = …`
+    let one = line
+        .strip_prefix("module.exports.")
+        .or_else(|| line.strip_prefix("exports."));
+    if let Some(rest) = one {
+        let name = js_name(rest);
+        let value = rest[name.len()..].trim_start().strip_prefix('=')?;
+        if value.starts_with('=') || name.is_empty() {
+            return None; // `==`: a comparison
+        }
+        let value = value.trim().trim_end_matches(';').trim();
+        requires_in(value, module); // `exports.db = require('./db')`
+        // `exports.load = load` names this file's `load`; anything else
+        // (`= function () {…}`) defines it right there.
+        let local = if !value.is_empty() && js_name(value) == value {
+            module.lists.push((at + 1, at + 1));
+            value
+        } else {
+            name
+        };
+        module.exports.push((name.to_owned(), local.to_owned()));
+        return Some(Cjs::Read(1));
+    }
+    let rest = line.strip_prefix("module.exports")?.trim_start();
+    let value = rest.strip_prefix('=')?;
+    if value.starts_with('=') {
+        return None;
+    }
+    let value = value.trim_start();
+    if value.starts_with('{') {
+        // `module.exports = { load, save: store, check() { … } }`
+        let (inside, _, taken) = braced(lines, at, value)?;
+        requires_in(&inside, module); // `{ db: require('./db') }`
+        let mut only_names = true;
+        for item in top_level_items(&inside) {
+            if item.starts_with("...") {
+                return Some(Cjs::Unclear); // another object's things, unlisted
+            }
+            let mut item = item.as_str();
+            for word in ["async", "get", "set", "static"] {
+                if let Some(after) = after_keyword(item, word) {
+                    item = after.trim_start();
+                }
+            }
+            let item = item.trim_start_matches('*').trim_start();
+            let key = match quoted(item) {
+                Some(k) => k,
+                None => js_name(item).to_owned(),
+            };
+            if key.is_empty() {
+                return Some(Cjs::Unclear);
+            }
+            let after_key = item[item.find(&key).unwrap_or(0) + key.len()..].trim_start();
+            let after_key = after_key.trim_start_matches(['"', '\'']).trim_start();
+            let local = match after_key.strip_prefix(':').map(str::trim) {
+                Some(v) if !v.is_empty() && js_name(v) == v => v.to_owned(),
+                Some(_) => {
+                    only_names = false;
+                    key.clone()
+                }
+                None if after_key.is_empty() => key.clone(), // shorthand
+                None => {
+                    only_names = false; // a method with its body
+                    key.clone()
+                }
+            };
+            module.exports.push((key, local));
+        }
+        // What `require` returns is the object itself, with no name.
+        module.exports.push(("default".to_owned(), String::new()));
+        // A list of names only: none of them is a use here. (With bodies
+        // in it, the lines hold real code and stay counted.)
+        if only_names {
+            module.lists.push((at + 1, at + taken));
+        }
+        return Some(Cjs::Read(taken));
+    }
+    // `module.exports = require('./other')`: hands that file on.
+    if let Some((source, _)) = require_call(value) {
+        module.imports.push(Import {
+            source,
+            names: Vec::new(),
+            whole: true,
+            reexport: true,
+            target: None,
+            optional: false,
+        });
+        return Some(Cjs::Read(1));
+    }
+    let mut decl = value;
+    if let Some(after) = after_keyword(decl, "async") {
+        decl = after.trim_start();
+    }
+    for keyword in ["function", "class"] {
+        if let Some(after) = after_keyword(decl, keyword) {
+            // `module.exports = function load(…)`: named or not. With no
+            // name, the Outline lists it as `exports`, so that is its name.
+            let name = js_name(after.trim_start().trim_start_matches('*').trim_start());
+            let name = if name.is_empty() { "exports" } else { name };
+            module.exports.push(("default".to_owned(), name.to_owned()));
+            return Some(Cjs::Read(1));
+        }
+    }
+    let word = value.trim_end().trim_end_matches(';');
+    if !word.is_empty() && js_name(word) == word {
+        // `module.exports = load;`
+        module.exports.push(("default".to_owned(), word.to_owned()));
+        module.lists.push((at + 1, at + 1));
+        return Some(Cjs::Read(1));
+    }
+    if value.starts_with('(') || value.contains("=>") {
+        // An arrow function: no name of its own. The Outline lists it as
+        // `exports`, so that is the name it is found by.
+        module.exports.push(("default".to_owned(), "exports".to_owned()));
+        return Some(Cjs::Read(1));
+    }
+    Some(Cjs::Unclear) // `= makeRouter(…)`: what it holds is not written here
+}
+
+// ---- Vue and Svelte -------------------------------------------------------
+
+/// A component's `<script>` blocks, with every other line left empty, so
+/// line numbers stay those of the file. Its lines are taken from their
+/// left edge (Svelte's are usually indented) for the import reader.
+pub fn script_part(text: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let lower = trimmed.to_ascii_lowercase();
+        if !inside && lower.starts_with("<script") {
+            inside = !lower.contains("</script");
+        } else if inside && lower.starts_with("</script") {
+            inside = false;
+        } else if inside {
+            out.push_str(trimmed);
+        }
+        out.push('\n');
+    }
+    out
+}
+
+// ---- Python ---------------------------------------------------------------
+
+/// `line` up to a `#` comment (one after a quote is left alone).
+fn python_code(line: &str) -> &str {
+    match (line.find('#'), line.find(['"', '\''])) {
+        (Some(comment), Some(quote)) if quote < comment => line,
+        (Some(comment), _) => &line[..comment],
+        (None, _) => line,
+    }
+}
+
+/// `a.b.c`, `.`, `..models`: a module path as Python writes one.
+fn is_dotted(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+}
+
+/// Read a Python file's `import` and `from … import` statements. They
+/// tie files together; the import rule is not applied (see the top).
+pub fn scan_python(text: &str) -> Module {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut module = Module::default();
+    let mut at = 0;
+    while at < lines.len() {
+        at += python_statement(&lines, at, &mut module).max(1);
+    }
+    module
+}
+
+/// The statement starting on line `at`, gathered over the lines a `(`
+/// or a closing `\` carries it to. Returns it and how many lines it took.
+fn python_lines(lines: &[&str], at: usize) -> (String, usize) {
+    let mut text = String::new();
+    let mut open = 0i32;
+    for (n, line) in lines[at..].iter().take(MAX_STATEMENT_LINES).enumerate() {
+        let code = python_code(line).trim();
+        open += code.matches('(').count() as i32 - code.matches(')').count() as i32;
+        let (code, more) = match code.strip_suffix('\\') {
+            Some(c) => (c, true),
+            None => (code, open > 0),
+        };
+        text.push_str(code);
+        text.push(' ');
+        if !more {
+            return (text, n + 1);
+        }
+    }
+    (text, 1)
+}
+
+fn python_statement(lines: &[&str], at: usize, module: &mut Module) -> usize {
+    let first = python_code(lines[at]).trim_start();
+    let is_import = after_keyword(first, "import").is_some();
+    let is_from = after_keyword(first, "from").is_some();
+    if !is_import && !is_from {
+        return 0;
+    }
+    let (text, taken) = python_lines(lines, at);
+    let text = text.trim();
+    let add = |module: &mut Module, source: String, names, whole, optional| {
+        module.imports.push(Import {
+            source,
+            names,
+            whole,
+            reexport: false,
+            target: None,
+            optional,
+        });
+    };
+    if let Some(rest) = after_keyword(text, "import") {
+        // `import os, app.models as m`
+        let mut read = Vec::new();
+        for part in rest.split(',') {
+            let path = part.split(" as ").next().unwrap_or("").trim();
+            if !is_dotted(path) {
+                return 0; // a sentence, not a statement
+            }
+            read.push(path.to_owned());
+        }
+        for path in read {
+            add(module, path, Vec::new(), true, false);
+        }
+    } else if let Some(rest) = after_keyword(text, "from") {
+        // `from .models import (Note, Tag as Label)`
+        let Some((source, names)) = rest.split_once(" import ") else {
+            return 0;
+        };
+        let source = source.trim();
+        if !is_dotted(source) {
+            return 0;
+        }
+        let names = names.trim().trim_start_matches('(').trim_end_matches(')');
+        if names.trim() == "*" {
+            add(module, source.to_owned(), Vec::new(), true, false);
+        } else {
+            let mut listed = Vec::new();
+            for item in names.split(',').map(str::trim).filter(|i| !i.is_empty()) {
+                let (theirs, ours) = match item.split_once(" as ") {
+                    Some((t, o)) => (t.trim(), o.trim()),
+                    None => (item, item),
+                };
+                if !is_dotted(theirs) || !is_dotted(ours) {
+                    return 0;
+                }
+                listed.push((theirs.to_owned(), ours.to_owned()));
+            }
+            // Each name may be a module of its own: `from app import
+            // models` is the file `app/models.py`, if there is one.
+            for (theirs, _) in &listed {
+                let joined = if source.chars().all(|c| c == '.') {
+                    format!("{source}{theirs}")
+                } else {
+                    format!("{source}.{theirs}")
+                };
+                add(module, joined, Vec::new(), true, true);
+            }
+            add(module, source.to_owned(), listed, false, false);
+        }
+    }
+    // The lines are not marked as lists of names (as JavaScript's are):
+    // a Python module hands on what it imports to whoever imports it
+    // (a package's `__init__.py` is often only that), so a name imported
+    // there still counts as named.
+    taken
+}
+
+/// The project's file a Python import names: `app.models` as
+/// `app/models.py` or `app/models/__init__.py`, from the project folder,
+/// a `src` folder, or beside the importing file; `.models` and `..` from
+/// the importing file's package.
+pub fn resolve_python(from: &str, source: &str, files: &HashMap<&str, usize>) -> Option<usize> {
+    let dots = source.chars().take_while(|c| *c == '.').count();
+    let path = source[dots..].replace('.', "/");
+    let folder = from.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let bases: Vec<String> = if dots > 0 {
+        // One dot is the file's own package; each more is one up.
+        let mut base = folder.to_owned();
+        for _ in 1..dots {
+            base = base.rsplit_once('/').map_or(String::new(), |(up, _)| up.to_owned());
+        }
+        vec![base]
+    } else {
+        vec![String::new(), "src".to_owned(), folder.to_owned()]
+    };
+    for base in bases {
+        let joined = format!("{base}/{path}");
+        let Some(joined) = tidy(&joined) else {
+            continue;
+        };
+        let tries = if path.is_empty() {
+            vec![format!("{joined}/__init__.py")]
+        } else {
+            vec![format!("{joined}.py"), format!("{joined}/__init__.py")]
+        };
+        for t in tries {
+            let t = tidy(&t).unwrap_or(t);
+            if let Some(&index) = files.get(t.as_str()) {
+                return Some(index);
+            }
+        }
+    }
+    None
 }
 
 /// The endings a module's file may have, where the import leaves it off.
@@ -662,5 +1209,200 @@ const url = import.meta.url;
         assert_eq!(resolve("js/app.js", "lit", &files), None);
         assert_eq!(resolve("js/app.js", "./gone.js", &files), None);
         assert_eq!(resolve("js/app.js", "../../etc/passwd", &files), None);
+    }
+
+    #[test]
+    fn commonjs_is_read_like_import_and_export() {
+        let module = scan(
+            "\
+const fs = require('fs');
+const store = require('./store');
+const { load, save: keep, ...rest } = require('./io');
+const {
+  check,
+} = require(\"./check.js\");
+const one = require('./tools').one;
+import legacy = require('./legacy');
+require('./setup');
+app.use(require('./routes'));
+function later() { return myrequire('./not'); }
+
+module.exports = {
+  load,
+  saved: keep,
+  start() { return 1; },
+};
+exports.version = version;
+module.exports.extra = function () {};
+",
+        );
+        assert!(module.is_module);
+        type Read<'a> = (&'a str, Vec<(String, String)>, bool);
+        let got: Vec<Read> = module
+            .imports
+            .iter()
+            .map(|i| (i.source.as_str(), i.names.clone(), i.whole))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("fs", pairs(&[("default", "fs")]), true),
+                ("./store", pairs(&[("default", "store")]), true),
+                ("./io", pairs(&[("load", "load"), ("save", "keep")]), true),
+                ("./check.js", pairs(&[("check", "check")]), false),
+                ("./tools", pairs(&[("one", "one")]), false),
+                ("./legacy", pairs(&[("default", "legacy")]), true),
+                ("./setup", vec![], true),
+                ("./routes", vec![], true),
+            ]
+        );
+        assert_eq!(
+            module.exports,
+            pairs(&[
+                ("load", "load"),
+                ("saved", "keep"),
+                ("start", "start"),
+                ("default", ""),
+                ("version", "version"),
+                ("extra", "extra"),
+            ])
+        );
+        // The require lines list names; the exports object has a body in
+        // it, so its lines stay counted.
+        assert!(module.lists_names_at(3));
+        assert!(module.lists_names_at(5));
+        assert!(!module.lists_names_at(16));
+        assert!(module.lists_names_at(18));
+    }
+
+    #[test]
+    fn commonjs_exports_in_their_other_forms() {
+        let default_of = |text: &str| {
+            let module = scan(text);
+            (module.is_module, module.exports)
+        };
+        assert_eq!(
+            default_of("function load() {}\nmodule.exports = load;\n"),
+            (true, pairs(&[("default", "load")]))
+        );
+        assert_eq!(
+            default_of("module.exports = class Store {};\n"),
+            (true, pairs(&[("default", "Store")]))
+        );
+        assert_eq!(
+            default_of("module.exports = (a) => a;\n"),
+            (true, pairs(&[("default", "exports")]))
+        );
+        assert_eq!(
+            default_of("module.exports = async function () {};\n"),
+            (true, pairs(&[("default", "exports")]))
+        );
+        // What it holds is not written here: not a module, so nothing in
+        // it is hidden by the import rule.
+        assert!(!scan("module.exports = makeRouter();\n").is_module);
+        assert!(!scan("module.exports = { ...base, extra };\n").is_module);
+        assert!(!scan("Object.assign(module.exports, more);\n").is_module);
+        // Handing another file on.
+        let module = scan("module.exports = require('./real');\n");
+        assert!(module.is_module);
+        assert!(module.imports[0].reexport && module.imports[0].whole);
+        // A comparison is not an export.
+        assert!(!scan("if (module.exports == null) {}\n").is_module);
+    }
+
+    #[test]
+    fn python_imports_are_read() {
+        let module = scan_python(
+            "\
+import os, app.models as m
+from . import views
+from ..core.db import (
+    connect,   # opens it
+    Session as S,
+)
+from app.util import *
+from helpers import fmt, \\
+    parse
+    import json
+\"\"\"from the start, import nothing\"\"\"
+",
+        );
+        assert!(!module.is_module);
+        // (source, names, whole, optional)
+        type Read<'a> = (&'a str, Vec<(String, String)>, bool, bool);
+        let got: Vec<Read> = module
+            .imports
+            .iter()
+            .map(|i| (i.source.as_str(), i.names.clone(), i.whole, i.optional))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("os", vec![], true, false),
+                ("app.models", vec![], true, false),
+                (".views", vec![], true, true),
+                (".", pairs(&[("views", "views")]), false, false),
+                ("..core.db.connect", vec![], true, true),
+                ("..core.db.Session", vec![], true, true),
+                (
+                    "..core.db",
+                    pairs(&[("connect", "connect"), ("Session", "S")]),
+                    false,
+                    false
+                ),
+                ("app.util", vec![], true, false),
+                ("helpers.fmt", vec![], true, true),
+                ("helpers.parse", vec![], true, true),
+                ("helpers", pairs(&[("fmt", "fmt"), ("parse", "parse")]), false, false),
+                ("json", vec![], true, false),
+            ]
+        );
+        assert!(!module.lists_names_at(1) && !module.lists_names_at(4));
+    }
+
+    #[test]
+    fn python_imports_lead_to_files() {
+        let names = [
+            "app/__init__.py",
+            "app/models.py",
+            "app/core/db/__init__.py",
+            "app/web/views.py",
+            "src/tools/fmt.py",
+        ];
+        let files: HashMap<&str, usize> = names.iter().enumerate().map(|(i, n)| (*n, i)).collect();
+        let r = |from, source| resolve_python(from, source, &files);
+        assert_eq!(r("main.py", "app.models"), Some(1));
+        assert_eq!(r("main.py", "app"), Some(0));
+        assert_eq!(r("main.py", "tools.fmt"), Some(4)); // from `src/`
+        assert_eq!(r("app/web/views.py", "..models"), Some(1));
+        assert_eq!(r("app/web/views.py", "..core.db"), Some(2));
+        assert_eq!(r("app/models.py", "."), Some(0));
+        assert_eq!(r("app/web/x.py", ".views"), Some(3));
+        assert_eq!(r("app/models.py", "os"), None);
+        assert_eq!(r("app/models.py", "....way.up"), None);
+    }
+
+    #[test]
+    fn a_component_keeps_its_script_lines_in_place() {
+        let text = "\
+<template>
+  <Card :item=\"item\" />
+</template>
+<script setup lang=\"ts\">
+  import Card from './Card.vue'
+  import { fmt } from '../util/fmt'
+</script>
+<style>p { color: red }</style>
+";
+        let part = script_part(text);
+        let lines: Vec<&str> = part.lines().collect();
+        assert_eq!(lines.len(), 8);
+        assert_eq!(lines[4], "import Card from './Card.vue'");
+        assert_eq!(lines[1], "");
+        assert_eq!(lines[7], "");
+        let module = scan(&part);
+        let sources: Vec<&str> = module.imports.iter().map(|i| i.source.as_str()).collect();
+        assert_eq!(sources, ["./Card.vue", "../util/fmt"]);
+        assert!(module.lists_names_at(6));
     }
 }

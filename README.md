@@ -456,8 +456,11 @@ asks about the word at the cursor; a search box finds anything by name.
 It is the same map the agent's `code_map` tool reads, kept in memory:
 read in the background when a folder opens, and again only when a file
 has changed. It matches names with no compiler (see the tool's notes
-above), follows `import` and `export` between JavaScript modules, and
-leaves third-party folders out of the lists unless searched for.
+above), follows `import` and `export` between JavaScript modules (and
+Node's `require`), ties files by Python's imports and those in `.vue`
+and `.svelte` components, and leaves third-party folders out of the
+lists unless searched for. The **Unused?** tab ends with the files
+nothing imports: entry points, or files nobody needs any more.
 
 ### The window
 

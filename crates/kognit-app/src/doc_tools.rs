@@ -3022,14 +3022,18 @@ impl ToolExecutor for WorkspaceTools {
                  markup are read for mentions): things sharing a name are counted \
                  together, and 'unused' must be checked before anything is removed. \
                  Between JavaScript and TypeScript modules it follows `import` and \
-                 `export`: a use is counted only where the name is imported, and \
-                 something exported that no file imports and uses is a suspect.",
+                 `export` (and CommonJS `require` and `module.exports`): a use is \
+                 counted only where the name is imported, and something exported \
+                 that no file imports and uses is a suspect. Python's imports and \
+                 those in `.vue` and `.svelte` files tie files together too. \
+                 `unused` also lists the module files nothing imports: entry points, \
+                 or dead files.",
                 json!({
                     "type": "object",
                     "properties": {
                         "name": { "type": "string", "description": "A function, type or class name, exactly as defined (e.g. \"load_config\"), or Owner::name for a method (e.g. \"Tree::new\")." },
                         "file": { "type": "string", "description": "A file, by its path from the project folder." },
-                        "unused": { "type": "boolean", "description": "List the definitions nothing else mentions." },
+                        "unused": { "type": "boolean", "description": "List the definitions nothing else mentions, and the module files nothing imports." },
                         "under": { "type": "string", "description": "With unused: only files whose path starts with this (e.g. \"src/ui\")." }
                     },
                     "additionalProperties": false

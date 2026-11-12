@@ -9,7 +9,44 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-11
 
-### A web server for web pages, with live reload - commit: pending
+### code_map reads more imports: CommonJS, Python, Vue and Svelte; files nothing imports - commit: pending
+- **CommonJS** (Node's older modules) is read like `import` and
+  `export`: `const store = require('./store')`, `const { load, save:
+  keep } = require(…)`, `require('./x').name`, a `require` anywhere in
+  a line (`app.use(require('./routes'))`), and `module.exports = { … }`,
+  `= name`, `= function …`, `= (…) => …`, `= require('./other')`,
+  `exports.x = …`. A file whose every `module.exports` could be read is
+  ruled as a module, so a use there counts only where the file is
+  `require`d; one with `module.exports = makeThing()` keeps the loose
+  name matching, so nothing in it is wrongly called unused.
+- **Python**: `import a.b as c` and `from .x import (y, z as w)`, over
+  brackets and `\` lines, looked up as `a/b.py` or `a/b/__init__.py`
+  from the project folder, `src/` or beside the file, and with dots for
+  the package and its parents. `from app import views` finds
+  `app/views.py`. A file that imports a whole module counts
+  `views.show()` as a use of `show`.
+- **Vue and Svelte**: the imports in a component's `<script>` tie it to
+  the files it names.
+- Python's and the components' imports tie files only (a file's "uses
+  code from" and "used by"); names in them are still matched as before,
+  since Nuxt hands a component things unasked and Python reaches code
+  in ways the text does not show.
+- **Files nothing imports**: `code_map` with `unused: true`, and the
+  Code map pane's Unused? tab, end with the module files that no file
+  imports: entry points or dead files. Left out: tests, `__init__.py`,
+  `__main__.py`, `.d.ts`, old-style scripts, third-party folders, and a
+  language with no imports between its files at all.
+- Two older misses fixed on the way, found by trying npm's own source:
+  a spread call `...lines(x)` was taken for a method `.lines(x)`, and
+  `module.exports = async (…) => {` is now the file's function that a
+  `require` reaches.
+- Tried on copies of npm's `lib` (CommonJS: suspects down from 3 to 2,
+  both callbacks in an object), `semver` and Python's `requests` (the
+  same suspects as before, `help.py` listed as nothing imports it).
+- Files: `imports.rs`, `codemap.rs`, `codemap_pane.rs`, `doc_tools.rs`,
+  docs.
+
+### A web server for web pages, with live reload - commit: 12993ec
 - Asked for David, who writes HTML, TypeScript and JavaScript in VS Code
   and will try Kognit for a week. In a folder with HTML in it (looked for
   two folders deep), **Tools** gains **Web server (built in)**, which can
@@ -37,7 +74,7 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 - New `web_server.rs`; `desktop::open_url`. Files: `web_server.rs`
   (new), `app.rs`, `desktop.rs`, `main.rs`, docs.
 
-### Editor tabs - commit: pending
+### Editor tabs - commit: 12993ec
 - Gabe's ask, the last of the four niceties. **View ▸ Editor tabs** (and
   the palette's Toggle Editor Tabs) puts a tab strip along the top of
   the editor: a tab per open file, the active one on the editor's colour
@@ -52,7 +89,7 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
   shared (`TabAct`, `tab_menu`, `apply_tab_act`), so both behave alike.
 - Files: `app.rs`, `config.rs`, `palette.rs`, docs.
 
-### The Files pane's right-click menu - commit: pending
+### The Files pane's right-click menu - commit: 12993ec
 - The third of Brad and Gabe's niceties. Right-click a file or folder:
   **New file…** (opens it), **New folder…**, **Rename…** (the name is
   selected up to its extension; an open tab follows, every tab inside a
@@ -74,7 +111,7 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 - Files: `files_menu.rs` (new), `file_tree.rs`, `app.rs`, `main.rs`,
   `Cargo.toml`, docs.
 
-### Close all files, and buttons on the picture viewer - commit: pending
+### Close all files, and buttons on the picture viewer - commit: 12993ec
 - Asked by Brad and Gabe, the first two of four niceties (the Files
   pane's right-click menu and editor tabs come next).
 - **Close all.** Buttons at the top of the Open pane, **Close all** and
@@ -96,7 +133,7 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 - Files: `desktop.rs` (new), `chat.rs`, `app.rs`, `tabs.rs`,
   `palette.rs`, `main.rs`, docs.
 
-### Usage as bars: the status bar, its hover card and the Usage pane - commit: pending
+### Usage as bars: the status bar, its hover card and the Usage pane - commit: 12993ec
 - Brad asked for the usage display to look less like text, with a
   claude.ai-style "Account & usage" card as the model: each limit a name,
   its percentage at the right, a bar, and when it resets under it.
@@ -2331,7 +2368,7 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
   unchanged. The active tab is remembered. View ▸ Show Panel, Ctrl+`.
 - Files: `crates/kognit-app/src/{bottom,app,doc_tools,chat,config,palette,main}.rs`.
 
-### Resume Claude Code sessions from the History menu - commit: pending
+### Resume Claude Code sessions from the History menu - commit: 3bb1d04
 - The History menu lists Claude Code's own sessions for the open folder
   (the `claude` CLI and the VS Code extension share one store under
   `~/.claude/projects/`). From the agent via ACP `session/list` when it is

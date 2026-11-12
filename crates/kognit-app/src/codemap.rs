@@ -18,9 +18,14 @@
 //!   Rust the compiler's own dead-code warnings are exact; this is not.
 //!
 //! One tie between files is read, not guessed: in JavaScript and
-//! TypeScript written as modules, a top-level name is counted in another
+//! TypeScript written as modules (`import`/`export`, or CommonJS's
+//! `require`/`module.exports`), a top-level name is counted in another
 //! file only where that file imports it (`imports.rs`), and the files a
-//! file leans on are the ones it imports from.
+//! file leans on are the ones it imports from. The imports of Python
+//! files and of Vue and Svelte components are read too, but only as ties
+//! between files: names in them are still matched as they are. Files
+//! that nothing imports are listed with the suspects (entry points, or
+//! dead files).
 //!
 //! The map is read from the files on disk, which takes milliseconds for
 //! a project of ordinary size. [`shared`] keeps the last one, for the
@@ -292,7 +297,7 @@ impl FileEntry {
     fn new(rel: String, text: String) -> FileEntry {
         FileEntry {
             comment: crate::outline::code_comment(Some(Path::new(&rel))),
-            module: is_script(&rel).then(|| crate::imports::scan(&text)),
+            module: imports_of(&rel, &text),
             third_party: is_third_party(&rel),
             sight: Sight::default(),
             words: HashMap::new(),
@@ -307,6 +312,35 @@ impl FileEntry {
     /// global.
     fn as_module(&self) -> Option<&Module> {
         self.module.as_ref().filter(|m| m.is_module)
+    }
+
+    /// Whether the import rule applies to the names this file uses: a
+    /// JavaScript or TypeScript file, which brings in another module's
+    /// things only by importing them. A component (`.vue`, `.svelte`) or
+    /// a Python file has its imports read, but they only tie files: Nuxt
+    /// hands components things unasked, and Python reaches code in ways
+    /// the text does not show.
+    fn imports_rule(&self) -> bool {
+        self.module.is_some() && is_script(&self.rel)
+    }
+}
+
+/// The imports of the file at `rel`, read from `text`, for the languages
+/// whose imports are read: JavaScript and TypeScript, the `<script>` of a
+/// Vue or Svelte component, and Python.
+fn imports_of(rel: &str, text: &str) -> Option<Module> {
+    if is_script(rel) {
+        Some(crate::imports::scan(text))
+    } else if rel.ends_with(".vue") || rel.ends_with(".svelte") {
+        let mut module = crate::imports::scan(&crate::imports::script_part(text));
+        // What a component exports is the component itself; the import
+        // rule is not applied to what it uses either (see `imports_rule`).
+        module.is_module = false;
+        Some(module)
+    } else if rel.ends_with(".py") {
+        Some(crate::imports::scan_python(text))
+    } else {
+        None
     }
 }
 
@@ -625,7 +659,13 @@ impl CodeMap {
             .map(|f| {
                 let imports = f.module.iter().flat_map(|m| &m.imports);
                 imports
-                    .map(|i| crate::imports::resolve(&f.rel, &i.source, &by_path))
+                    .map(|i| {
+                        if f.rel.ends_with(".py") {
+                            crate::imports::resolve_python(&f.rel, &i.source, &by_path)
+                        } else {
+                            crate::imports::resolve(&f.rel, &i.source, &by_path)
+                        }
+                    })
                     .collect()
             })
             .collect();
@@ -747,7 +787,7 @@ impl CodeMap {
     /// How file `user` can reach `def`: see [`Reach`].
     fn reach(&self, def: &Def, user: usize) -> Reach<'_> {
         let file = &self.files[user];
-        if !def.in_module || user == def.file || file.module.is_none() {
+        if !def.in_module || user == def.file || !file.imports_rule() {
             return Reach::Unruled;
         }
         let by_name = file.sight.named.get(&def.file);
@@ -780,7 +820,7 @@ impl CodeMap {
         let sight = &self.files[user].sight;
         home == user
             || self.files[home].as_module().is_none()
-            || self.files[user].module.is_none()
+            || !self.files[user].imports_rule()
             || sight.named.contains_key(&home)
             || sight.whole.contains(&home)
     }
@@ -801,6 +841,16 @@ impl CodeMap {
     /// and its form. `None` when the file cannot reach it.
     fn written_as<'a>(&'a self, def: &'a Def, file: usize) -> Option<(&'a str, Form)> {
         match self.reach(def, file) {
+            // Python's `import app.views` (or `from app import views`)
+            // and then `views.show()`: with the whole file imported, a use
+            // after a `.` counts, as it does for a JavaScript module.
+            Reach::Unruled
+                if def.depth == 0
+                    && file != def.file
+                    && self.files[file].sight.whole.contains(&def.file) =>
+            {
+                Some((&def.name, def.form.through_a_name()))
+            }
             Reach::Unruled => Some((&def.name, def.form)),
             Reach::No => None,
             Reach::Named(local) => Some((local, def.form)),
@@ -860,6 +910,38 @@ impl CodeMap {
     /// count: `list.push(x)` says nothing about the project's own `push`.
     fn mentioned_at_all(&self, def: &Def) -> bool {
         self.named_elsewhere(def) > 0
+    }
+
+    /// The files nothing here imports, in path order: entry points (a
+    /// page, a script a command runs, a configuration file) or dead files.
+    /// Only among files whose imports are read (JavaScript and TypeScript
+    /// modules, components, Python), and for each of those languages only
+    /// once some file in it is imported: a project of loose scripts has no
+    /// such ties to miss. Tests, `__init__.py` and `__main__.py`, type
+    /// declarations (`.d.ts`) and third-party code are left out.
+    pub fn not_imported(&self) -> Vec<usize> {
+        // Two families: a JavaScript file may import a component and the
+        // other way round; Python stands alone.
+        let python = |f: usize| self.files[f].rel.ends_with(".py");
+        let mut imported = vec![false; self.files.len()];
+        let mut family_tied = [false, false]; // [JavaScript's, Python's]
+        for (f, file) in self.files.iter().enumerate() {
+            let targets = file.module.iter().flat_map(|m| &m.imports);
+            for target in targets.filter_map(|i| i.target).filter(|t| *t != f) {
+                imported[target] = true;
+                family_tied[python(target) as usize] = true;
+            }
+        }
+        (0..self.files.len())
+            .filter(|&f| !imported[f] && family_tied[python(f) as usize])
+            .filter(|&f| {
+                let file = &self.files[f];
+                // An old-style script (no import, no export) is loaded by
+                // a page, not imported.
+                let counted = file.as_module().is_some() || !is_script(&file.rel);
+                counted && file.module.is_some() && !file.third_party && !is_left_out(&file.rel)
+            })
+            .collect()
     }
 
     /// The definitions nothing else mentions and nothing else is known to
@@ -1450,7 +1532,8 @@ impl CodeMap {
                     Some(target) if target == index && f != index => {
                         &mut used_by.entry(f).or_default().1
                     }
-                    None if f == index => {
+                    // (A guess that led to no file is not a package.)
+                    None if f == index && !import.optional => {
                         outside.push(import.source.clone());
                         continue;
                     }
@@ -1624,9 +1707,35 @@ impl CodeMap {
             .iter()
             .filter(|d| under.is_none_or(|u| self.files[d.file].rel.starts_with(u)))
             .collect();
+        let lone_files: Vec<&str> = self
+            .not_imported()
+            .into_iter()
+            .map(|f| self.files[f].rel.as_str())
+            .filter(|rel| under.is_none_or(|u| rel.starts_with(u)))
+            .collect();
+        let lone_part = || {
+            if lone_files.is_empty() {
+                return String::new();
+            }
+            const MAX_FILES: usize = 60;
+            let mut part = format!(
+                "\nFiles nothing here imports ({}): entry points (a page, a script a \
+                 command runs, a configuration file, a component a framework finds by \
+                 itself) or dead files.\n",
+                lone_files.len()
+            );
+            for rel in lone_files.iter().take(MAX_FILES) {
+                part.push_str(&format!("- {rel}\n"));
+            }
+            if lone_files.len() > MAX_FILES {
+                part.push_str(&format!("(and {} more)\n", lone_files.len() - MAX_FILES));
+            }
+            part
+        };
         if shown.is_empty() {
             return format!(
-                "Nothing looks unused: every definition's name appears somewhere else.\n{CAVEAT}"
+                "Nothing looks unused: every definition's name appears somewhere else.\n{}{CAVEAT}",
+                lone_part()
             );
         }
         const MAX: usize = 150;
@@ -1661,6 +1770,7 @@ impl CodeMap {
              code (`vendor/`), and what a JavaScript file that nothing imports exports (a \
              page, a configuration file, a library's front door).\n",
         );
+        out.push_str(&lone_part());
         out.push_str(CAVEAT);
         out
     }
@@ -1766,6 +1876,24 @@ fn is_third_party(rel: &str) -> bool {
     THIRD_PARTY_FOLDERS
         .iter()
         .any(|folder| in_folder(rel, folder))
+}
+
+/// Whether a file is one no other file is expected to import: a test
+/// (`tests/`, `test_x.py`, `x.test.ts`), a Python package's own files,
+/// a TypeScript declaration file.
+fn is_left_out(rel: &str) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    ["test", "tests", "__tests__", "spec", "__mocks__"]
+        .iter()
+        .any(|folder| in_folder(rel, folder))
+        || name.starts_with("test_")
+        || name.ends_with("_test.py")
+        || name.contains(".test.")
+        || name.contains(".spec.")
+        || name.ends_with(".d.ts")
+        || name == "__init__.py"
+        || name == "__main__.py"
+        || name == "conftest.py"
 }
 
 /// Whether a file is JavaScript or TypeScript.
@@ -1876,6 +2004,9 @@ fn definitions(index: usize, file: &FileEntry, defs: &mut Vec<Def>) {
             .unwrap_or(rest)
             .trim_end_matches("()");
         let (qualifier, name) = match last.rsplit_once(['.', ':']) {
+            // `module.exports = (…) => {`: the file's own function, which
+            // a file that `require`s it calls by the name it gives it.
+            Some(("module", "exports")) if is_script => (None, "exports"),
             Some((q, n)) => (Some(q.trim_end_matches(':')), n),
             None => (None, last),
         };
@@ -2253,7 +2384,10 @@ fn each_word(text: &str, comment: Option<&str>, mut seen: impl FnMut(&str, usize
             while i < bytes.len() && is_word(bytes[i]) {
                 i += 1;
             }
-            let dotted = start > 0 && bytes[start - 1] == b'.';
+            // After a `.`, but not after JavaScript's spread `...`:
+            // `...lines(x)` is a call of `lines`, not a method.
+            let spread = start >= 3 && &bytes[start - 3..start] == b"...";
+            let dotted = start > 0 && bytes[start - 1] == b'.' && !spread;
             // What follows the word, spaces skipped.
             let rest = line[i..].trim_start();
             let follow = if rest.starts_with('(') || rest.starts_with("::<") {
@@ -2944,5 +3078,169 @@ fn helper() -> bool {
         // and the call that writes the type out is.
         let make = map.about_name("make");
         assert!(make.contains("- src/lib.rs: 1 (in helper: 15)"), "{make}");
+    }
+
+    /// CommonJS, Python and Vue, side by side.
+    fn mixed() -> CodeMap {
+        CodeMap::of(&[
+            (
+                "lib/store.js",
+                "\
+function load() {}
+function save() {}
+function unusedCjs() {}
+module.exports = { load, save, unusedCjs };
+",
+            ),
+            (
+                "server.js",
+                "\
+const store = require('./lib/store');
+const { save } = require('./lib/store');
+store.load();
+save();
+",
+            ),
+            // An old-style script: it requires nothing, so its call is of
+            // some other `unusedCjs`.
+            ("old.js", "function old() { unusedCjs(); }\nold();\n"),
+            ("app/__init__.py", ""),
+            (
+                "app/models.py",
+                "class Note:\n    pass\n\n\ndef orphan():\n    pass\n",
+            ),
+            (
+                "app/views.py",
+                "from .models import Note\n\n\ndef show():\n    return Note()\n",
+            ),
+            ("main.py", "from app import views\n\nviews.show()\n"),
+            ("tests/test_views.py", "from app.views import show\n"),
+            ("scripts/dead.py", "import os\n"),
+            (
+                "lib/fmt.js",
+                "export function fmt(x) { return x; }\nexport function nobody() {}\n",
+            ),
+            (
+                "components/Card.vue",
+                "\
+<template>
+  <p>{{ fmt(item) }}</p>
+</template>
+<script setup>
+import { fmt } from '../lib/fmt.js'
+</script>
+",
+            ),
+            // Nuxt brings `useAuto` in unasked: no import, and still a use.
+            (
+                "pages/index.vue",
+                "<template><Card :x=\"useAuto()\" /></template>\n",
+            ),
+            ("lib/auto.js", "export function useAuto() {}\n"),
+        ])
+    }
+
+    #[test]
+    fn commonjs_python_and_components_tie_files_by_their_imports() {
+        let map = mixed();
+        // `require` and `module.exports` follow the import rule.
+        let load = map.about_name("load");
+        assert!(load.contains("- server.js: 1"), "{load}");
+        let server = map.about_file("server.js");
+        assert!(
+            server.contains("- lib/store.js: 2 uses (imports default, everything, save)"),
+            "{server}"
+        );
+        let mut suspects: Vec<(&str, &str)> = map
+            .possibly_unused()
+            .iter()
+            .map(|d| (map.files[d.file].rel.as_str(), d.name.as_str()))
+            .collect();
+        suspects.sort();
+        assert_eq!(
+            suspects,
+            [
+                ("app/models.py", "orphan"),
+                ("lib/fmt.js", "nobody"),
+                ("lib/store.js", "unusedCjs"),
+            ]
+        );
+        // Python: `from .models import Note`, and the module `views` of
+        // the package `app`. A guess that led nowhere is not a package.
+        let views = map.about_file("app/views.py");
+        // (In Python the import line itself counts: see `scan_python`.)
+        assert!(
+            views.contains("- app/models.py: 2 uses (imports Note)"),
+            "{views}"
+        );
+        assert!(views.contains("- main.py: 1 use"), "{views}");
+        assert!(!views.contains("packages"), "{views}");
+        assert!(map
+            .about_file("scripts/dead.py")
+            .contains("(packages): os."));
+        // A component's import ties it to the file it names.
+        let card = map.about_file("components/Card.vue");
+        assert!(
+            card.contains("- lib/fmt.js: 1 use (imports fmt)"),
+            "{card}"
+        );
+    }
+
+    #[test]
+    fn files_nothing_imports_are_listed() {
+        let map = mixed();
+        let lone: Vec<&str> = map
+            .not_imported()
+            .into_iter()
+            .map(|f| map.rel(f))
+            .collect();
+        // Not the old-style script, the package's `__init__.py`, or a test.
+        assert_eq!(
+            lone,
+            [
+                "server.js",
+                "main.py",
+                "scripts/dead.py",
+                "components/Card.vue",
+                "pages/index.vue",
+                "lib/auto.js",
+            ]
+        );
+        let report = map.unused_report(None);
+        assert!(report.contains("Files nothing here imports (6)"), "{report}");
+        assert!(report.contains("- scripts/dead.py\n"), "{report}");
+        let under = map.unused_report(Some("scripts"));
+        assert!(under.contains("Files nothing here imports (1)"), "{under}");
+        // A project with no ties of that kind has no such list.
+        let loose = CodeMap::of(&[("a.py", "def a():\n    b()\n"), ("b.py", "def b():\n    a()\n")]);
+        assert!(loose.not_imported().is_empty());
+    }
+
+    #[test]
+    fn a_function_given_to_module_exports_is_reached_by_require() {
+        let map = CodeMap::of(&[
+            (
+                "utils/ping.js",
+                "module.exports = async (opts) => {\n  return opts;\n};\n",
+            ),
+            (
+                "utils/flags.js",
+                "const relax = (c) => ({ ...c });\nmodule.exports.relax = relax;\n",
+            ),
+            (
+                "cmd.js",
+                "\
+const ping = require('./utils/ping');
+const { relax } = require('./utils/flags');
+const all = { ...relax(1) };
+ping(all);
+",
+            ),
+        ]);
+        let ping = map.about_file("utils/ping.js");
+        assert!(ping.contains("function exports (1 use)"), "{ping}");
+        // A spread, `...relax(1)`, is a call of `relax`, not a method.
+        assert!(map.about_name("relax").contains("- cmd.js: 1"));
+        assert!(map.possibly_unused().is_empty());
     }
 }

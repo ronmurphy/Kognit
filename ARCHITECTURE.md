@@ -332,6 +332,26 @@ imports (a page, a configuration file, a library's front door: its
 exports are for whoever loads it). A file without these statements is
 an old-style script and keeps the name matching. A name on its own
 definition line and in an import list is never counted as a use.
+
+CommonJS is read the same way: `const x = require('…')` (the whole
+file under one name), `const { a, b: c } = require('…')`, and
+`module.exports = { … }`, `= name`, `= function`, `exports.x = …`. A
+CommonJS file is ruled as a module only when every `module.exports` in
+it could be listed (`= makeRouter()` cannot), since a missed export
+would make its code look unused. Python's imports (`import a.b`,
+`from .x import y`, looked up as `a/b.py` or `a/b/__init__.py` from the
+project folder, `src/` or beside the file) and the imports in a Vue or
+Svelte component's `<script>` are read as ties only: they show in a
+file's "uses code from" and "used by", and they decide which files
+nothing imports, but the names those files use are still matched
+loosely, because Nuxt hands components things unasked and Python
+reaches code by `getattr` and decorators. A Python import line counts
+as a mention, as `__init__.py` often only hands names on. A Python file
+that imports a whole module (`from app import views`) counts
+`views.show()` as a use of `show`. The files nothing imports are listed
+after the suspects: per family (JavaScript with components, Python),
+only once that family has any import between files, and leaving out
+tests, `__init__.py`, `.d.ts` and old-style scripts.
 Folders named `vendor`, `node_modules` and the like are mapped but
 kept out of the rankings and the suspects.
 

@@ -212,12 +212,20 @@ The code map:
   whose name appears nowhere else (`under` narrows it to a folder). With
   nothing: an overview and the most used names. Read-only, no approval,
   read from the files on disk each time. Between JavaScript and
-  TypeScript modules it follows `import` and `export`: a use is counted
-  only in a file that imports the name (also under an `as` name, as the
-  default export, or through a file that hands it on), a file's rows
-  list the names it imports from each other file, and something
-  exported that no file imports and uses is a suspect. Code under
-  `vendor/` or `node_modules/` is mapped but not ranked or suspected.
+  TypeScript modules it follows `import` and `export`, and CommonJS's
+  `require` and `module.exports`: a use is counted only in a file that
+  imports the name (also under an `as` name, as the default export, or
+  through a file that hands it on), a file's rows list the names it
+  imports from each other file, and something exported that no file
+  imports and uses is a suspect. Python's `import` and `from … import`,
+  and the imports in a `.vue` or `.svelte` file's `<script>`, tie files
+  together the same way, but names there are still matched loosely
+  (Nuxt and Python reach code in ways the text does not show). With
+  `unused: true` it also lists the module files nothing imports: entry
+  points (a page, a script a command runs, a configuration file, a
+  component a framework finds by itself) or dead files; tests and
+  `__init__.py` are left out. Code under `vendor/` or `node_modules/` is
+  mapped but not ranked or suspected.
 - It matches names in the text, with no compiler, for Rust, Python,
   GDScript, JavaScript, TypeScript, C#, Java, C, C++, Visual Basic, Go,
   Kotlin, Swift, PHP, Ruby, Lua and shell. Scenes, pages and markup
@@ -458,7 +466,9 @@ is the client. What it does around you:
     so same-named things are counted together and "unused" is a suspect
     to check, never proof (for Rust, the compiler's dead-code warnings
     are exact). Between JavaScript modules it follows `import` and
-    `export`, so there a use is one the file really imported.
+    `export` (and `require`), so there a use is one the file really
+    imported; Python's and components' imports tie files too, and
+    `unused` lists the files nothing imports.
   - `go_to_definition(path, line, name)` and `find_references(path,
     line, name)`: the exact answer from the project's language server,
     when `kognit.toml` names one (`[language_servers.rust]`, ...): where
