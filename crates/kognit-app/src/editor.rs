@@ -1023,6 +1023,20 @@ impl EditorPane {
         }
         self.end_flash();
         self.context_menu(ui, &shown.response);
+        // While the right-click menu is open, egui-pop's hover box (what
+        // the language server says of the word under the pointer) would
+        // sit over it, as the pointer still rests on the word. An empty
+        // layer over the editor, above it and below the menu, takes the
+        // pointer: to egui-pop it has left, so the box closes.
+        if shown.response.context_menu_opened() {
+            let rect = shown.response.rect;
+            egui::Area::new(shown.response.id.with("hover-shield"))
+                .order(egui::Order::Middle)
+                .fixed_pos(rect.min)
+                .show(ui.ctx(), |ui| {
+                    ui.allocate_exact_size(rect.size(), egui::Sense::hover());
+                });
+        }
         // As the old editor does: a pause in typing closes the undo group.
         if self
             .last_change
@@ -1698,5 +1712,37 @@ mod pane_tests {
             }
             assert_eq!(h.state().caret.cursor, text.find("line 40").unwrap());
         }
+    }
+
+    #[test]
+    fn the_right_click_menu_hides_the_new_editors_hover() {
+        // egui-pop closes its hover box when the pointer leaves the editor;
+        // while the menu is open, a layer over the editor takes the pointer.
+        let mut h = pane("print('hi')\n", true);
+        let editor = h
+            .get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .rect();
+        let corner = editor.max - egui::vec2(10.0, 10.0);
+        let layer_at = |h: &Harness<'_, EditorPane>| h.ctx.layer_id_at(corner).map(|l| l.order);
+        assert_eq!(
+            layer_at(&h),
+            Some(egui::Order::Background),
+            "the editor's own"
+        );
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .click_secondary();
+        h.run_steps(3);
+        assert_eq!(
+            layer_at(&h),
+            Some(egui::Order::Middle),
+            "covered while the menu is open"
+        );
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert_eq!(
+            layer_at(&h),
+            Some(egui::Order::Background),
+            "uncovered after"
+        );
     }
 }

@@ -9,7 +9,23 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-13
 
-### Completion and hovers in the new code editor, from the project's language server; the checker's problems underlined - commit: pending
+### The new editor's hover box no longer covers the right-click menu, and reads as plain text - commit: pending
+- Found by Brad on Kognit itself with rust-analyzer: resting on a name
+  and right-clicking showed the hover box over the menu (the pointer
+  still rested on the name, so egui-pop kept it). While the menu is
+  open, an empty layer now covers the editor, above it and below the
+  menu: to egui-pop the pointer has left, so the box closes and no new
+  one opens.
+- The hover box does not draw Markdown, so a link showed as
+  `[`Counterpart`](https://docs.rs/...)`. Links are now their text,
+  links to names the name, backticks gone, and the documentation cut at
+  twelve lines with "…" (a type's can run to pages). `v[0]` keeps its
+  brackets.
+- Tests: the editor's area is covered while the menu is open and not
+  after (checked to fail without the cover); links, names and brackets
+  in hover documentation, and the cut.
+
+### Completion and hovers in the new code editor, from the project's language server; the checker's problems underlined - commit: d939695
 - Stage four. The new editor completes as you type and shows what is
   under the pointer when it rests (`lsp_assist.rs`): from the language
   server `kognit.toml` names for the file, when it is running; else the

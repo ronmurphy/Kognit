@@ -261,6 +261,7 @@ pub fn hover_of(result: &Value, at_line: usize, line: &str) -> Option<Hover> {
         None => piece(contents),
     };
     let (code, text) = split_hover(&markdown);
+    let text = tidy_docs(&text);
     if code.is_none() && text.is_empty() {
         return None;
     }
@@ -311,6 +312,56 @@ fn split_hover(markdown: &str) -> (Option<String>, String) {
     (code, text.join("\n").trim().to_owned())
 }
 
+/// The most lines of documentation a hover shows; the rest is cut, with
+/// "…" (a type's whole documentation can run to pages).
+const MOST_DOC_LINES: usize = 12;
+
+/// Documentation as plain text for the hover box, which does not draw
+/// Markdown: a link `[text](address)` is its text, a link to a name
+/// (`[`Name`]`) the name, and the backticks around code go. Cut at
+/// `MOST_DOC_LINES`.
+fn tidy_docs(markdown: &str) -> String {
+    let chars: Vec<char> = markdown.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '[' {
+            // The text up to the matching `]`.
+            if let Some(close) = chars[i + 1..].iter().position(|&c| c == ']') {
+                let close = i + 1 + close;
+                let text: String = chars[i + 1..close].iter().collect();
+                let mut next = close + 1;
+                // A link has an address after it, in `(...)`, which is
+                // dropped; or names code, in backticks. Anything else
+                // (`v[0]`) is not a link and stays as it is.
+                let address = (chars.get(next) == Some(&'('))
+                    .then(|| chars[next..].iter().position(|&c| c == ')'))
+                    .flatten();
+                let names_code = text.starts_with('`') && text.ends_with('`');
+                if address.is_some() || names_code {
+                    if let Some(end) = address {
+                        next += end + 1;
+                    }
+                    out.push_str(&text);
+                    i = next;
+                    continue;
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    let out = out.replace('`', "");
+    let lines: Vec<&str> = out.lines().collect();
+    if lines.len() > MOST_DOC_LINES {
+        let mut cut = lines[..MOST_DOC_LINES].join("\n");
+        cut.push_str("\n…");
+        cut
+    } else {
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,6 +389,21 @@ mod tests {
         }]);
         assert_eq!(completion_items(&edited)[0].text(), "push(value)");
         assert!(completion_items(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn hover_docs_are_plain_text() {
+        let docs = "The base theme's counterpart\n([`Counterpart`](https://docs.rs/x/enum.Counterpart.html)), \
+                    see [`Themes`] and `resolve`.";
+        assert_eq!(
+            tidy_docs(docs),
+            "The base theme's counterpart\n(Counterpart), see Themes and resolve."
+        );
+        // A `[` that is not a link stays.
+        assert_eq!(tidy_docs("let a = v[0];"), "let a = v[0];");
+        let long: String = (1..=20).map(|n| format!("line {n}\n")).collect();
+        let cut = tidy_docs(&long);
+        assert!(cut.ends_with("line 12\n…"), "{cut}");
     }
 
     #[test]
