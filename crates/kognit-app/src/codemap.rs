@@ -1766,7 +1766,10 @@ impl CodeMap {
              built at run time). Left out already: tests, trait methods and overrides, \
              constructors, `main`, modules, generated code (a form designer's files), event \
              handlers with a `Handles` clause, code under an annotation a framework reads, \
-             names an engine calls (GDScript's `_ready`, Python's `__init__`), third-party \
+             names an engine calls (GDScript's `_ready`, Python's `__init__`, Unity's \
+             `Update`), a test runner's set-up and hooks (`setUp`, `pytest_…`, Go's \
+             benchmarks), Django's hooks (`get_queryset`, `clean_<field>`, `Meta`), the \
+             lifecycle methods of web components, React, Vue, Angular and Lit, third-party \
              code (`vendor/`), and what a JavaScript file that nothing imports exports (a \
              page, a configuration file, a library's front door).\n",
         );
@@ -2092,8 +2095,15 @@ fn definitions(index: usize, file: &FileEntry, defs: &mut Vec<Def>) {
         {
             // `reader.onload = () => {…}`, `request.onsuccess = …`.
             Some("an event handler, called by the browser")
-        } else if is_script && item.depth > 0 && SCRIPT_LIFECYCLE.contains(&name) {
-            Some("a lifecycle method, called by the browser or the framework")
+        } else if let Some(why) = crate::called_for_you::reason(&crate::called_for_you::Spot {
+            rel: &file.rel,
+            text: &file.text,
+            keyword,
+            name,
+            in_class: item.depth > 0,
+        }) {
+            // A name a framework, an engine or a test runner calls for you.
+            Some(why)
         } else if is_go && name.starts_with(|c: char| c.is_uppercase()) {
             Some("exported from its package")
         } else {
@@ -2192,41 +2202,6 @@ fn definitions(index: usize, file: &FileEntry, defs: &mut Vec<Def>) {
     // Back into line order, which the rest relies on.
     defs[first..].sort_by_key(|d| d.line);
 }
-
-/// Methods a JavaScript class or component has for its surroundings to
-/// call, at set moments: a web component's, React's, Vue's, and the ones
-/// the language itself calls. Only names that mean nothing else.
-const SCRIPT_LIFECYCLE: &[&str] = &[
-    // Web components.
-    "connectedCallback",
-    "disconnectedCallback",
-    "attributeChangedCallback",
-    "adoptedCallback",
-    // React.
-    "componentDidMount",
-    "componentDidUpdate",
-    "componentWillUnmount",
-    "componentDidCatch",
-    "shouldComponentUpdate",
-    "getDerivedStateFromError",
-    "getDerivedStateFromProps",
-    "getSnapshotBeforeUpdate",
-    // Vue.
-    "beforeCreate",
-    "created",
-    "beforeMount",
-    "mounted",
-    "beforeUpdate",
-    "updated",
-    "beforeUnmount",
-    "unmounted",
-    "beforeDestroy",
-    "destroyed",
-    // The language.
-    "toString",
-    "toJSON",
-    "valueOf",
-];
 
 /// The objects a JavaScript function is hung on to make it global.
 const GLOBAL_OBJECTS: &[&str] = &[
@@ -2765,6 +2740,28 @@ namespace Shop
             .map(|d| d.name.as_str())
             .collect();
         assert_eq!(suspects, ["Orphan"]);
+    }
+
+    #[test]
+    fn names_a_framework_or_test_runner_calls_are_not_suspects() {
+        let views = "from django.views.generic import ListView\n\nclass Shop(ListView):\n    def get_queryset(self):\n        return []\n\n    def tidy(self):\n        pass\n\n    class Meta:\n        ordering = []\n";
+        let tests = "import unittest\n\nclass TestShop(unittest.TestCase):\n    def setUp(self):\n        pass\n\n    def test_open(self):\n        pass\n";
+        let unity = "using UnityEngine;\n\npublic class Player : MonoBehaviour\n{\n    void Update()\n    {\n    }\n\n    void Jump()\n    {\n    }\n}\n";
+        let bench = "package sort\n\nfunc BenchmarkSort(b *testing.B) {\n}\n\nfunc helper() {\n}\n";
+        let map = CodeMap::of(&[
+            ("shop/views.py", views),
+            ("shop/test_shop.py", tests),
+            ("Assets/Player.cs", unity),
+            ("sort/sort_test.go", bench),
+        ]);
+        let suspects: Vec<&str> = map
+            .possibly_unused()
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
+        // Only the project's own unused names; `Shop` and `Player` are
+        // classes nothing names, as before.
+        assert_eq!(suspects, ["Shop", "tidy", "Player", "Jump", "helper"]);
     }
 
     #[test]

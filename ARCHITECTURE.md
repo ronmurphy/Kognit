@@ -179,7 +179,14 @@ file name) and is only looked for in files that say one of them.
 "Possibly unused" is "no appearance beyond its definitions" (for a
 function that stands alone, no appearance not after a `.`), minus what
 is reached without being named: tests, trait methods, `main`, modules,
-an engine's callbacks. Files come from `git ls-files` when there is a
+an engine's callbacks. The names a framework, an engine or a test runner
+calls by name (unittest's `setUp`, pytest's hooks, Go's benchmarks,
+Django's view and form hooks, Unity's messages, the lifecycle methods of
+web components, React, Vue, Angular and Lit) are lists in
+`called_for_you.rs`, each with the documentation it was read from and
+used only where it applies (Django's in a file that imports Django,
+Unity's in one that uses `UnityEngine`, a script's only on a method), so
+a project's own `get` or `update` elsewhere is still checked. Files come from `git ls-files` when there is a
 repository, so ignored copies and build output are not taken for the
 project; a file too large to read is named in the answer, since what it
 uses then looks unused. `main.rs` has `--code-map` to print the same

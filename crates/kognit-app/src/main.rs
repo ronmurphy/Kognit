@@ -12,6 +12,7 @@ mod chat;
 mod chats;
 mod claude_sessions;
 mod code_theme;
+mod called_for_you;
 mod codemap;
 mod codemap_pane;
 mod config;

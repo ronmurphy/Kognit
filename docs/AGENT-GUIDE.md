@@ -237,7 +237,13 @@ The code map:
   points (a page, a script a command runs, a configuration file, a
   component a framework finds by itself) or dead files; tests and
   `__init__.py` are left out. Code under `vendor/` or `node_modules/` is
-  mapped but not ranked or suspected.
+  mapped but not ranked or suspected. Names a framework, an engine or a
+  test runner calls for you are not suspects either: Godot's `_ready`,
+  Python's `__init__`, unittest's and pytest's set-up and `pytest_` hooks,
+  Go's benchmarks, fuzz tests and examples, Django's view, form, model,
+  command and middleware hooks (in files that import Django), Unity's
+  messages (in files that use `UnityEngine`), and the lifecycle methods
+  of web components, React, Vue, Angular and Lit.
 - It matches names in the text, with no compiler, for Rust, Python,
   GDScript, JavaScript, TypeScript, C#, Java, C, C++, Visual Basic, Go,
   Kotlin, Swift, PHP, Ruby, Lua and shell. Scenes, pages and markup

@@ -7,9 +7,38 @@ Because a commit's hash is only known after it is made, the newest entry says
 
 To find the commit for a feature by words instead: `git log --oneline --grep="search_files"`.
 
+## 2026-11-13
+
+### `code_map` knows the names frameworks and test runners call for you - commit: pending
+- From TASKLIST.md: names a language, framework or test runner calls by
+  name showed as "possibly unused", since nothing in the project names
+  them.
+- New `called_for_you.rs`, a list per source, each with the page it was
+  read from: unittest's set-up and tear-down and `load_tests`, pytest's
+  xunit set-up (in the files pytest collects), its `pytest_` hooks and
+  `Test…` classes; Go's `Benchmark…`, `Fuzz…` and `Example…` in
+  `_test.go` files; Django's class-based view methods, form `clean_<field>`,
+  model, command, app and middleware hooks and `class Meta` (in files that
+  import Django); Unity's MonoBehaviour messages (in files that use
+  `UnityEngine`); and on a JavaScript or TypeScript method, the lifecycle
+  callbacks of web components (with the form-associated ones), React
+  (with `render` and the `UNSAFE_` ones), Vue, Angular and Lit.
+  `SCRIPT_LIFECYCLE` moved there from `codemap.rs`.
+- Each list applies only where it can, so a project's own `get`,
+  `update` or `render` elsewhere is still checked; Lit's `update` is left
+  out for that reason.
+- Flask's routes and pytest's fixtures were already covered (code under a
+  decorator), as were Godot's callbacks and Python's special methods.
+  Svelte's `onMount` and Vue's `onMounted` are calls, not definitions.
+- Tested: a test per family in `called_for_you.rs`, and one through
+  `code_map` with a Django view, a unittest case, a Unity script and a Go
+  benchmark, where only the project's own unused names are suspects.
+  Brad's projects' unused lists are unchanged (none uses these
+  frameworks).
+
 ## 2026-11-12
 
-### A Welcome pane, File ▸ New Project and Clone Repository, and No attribution - commit: pending
+### A Welcome pane, File ▸ New Project and Clone Repository, and No attribution - commit: fdfc55b
 - Brad asked for File ▸ New Project and a start page like VS Code's
   Welcome, with a way back into old projects, as its own pane.
 - **Welcome** is a pane beside Editor and Web (File ▸ Welcome, View ▸

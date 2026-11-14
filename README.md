@@ -136,7 +136,10 @@ use it from the phone). In the app it is **Help ▸ How to…**.
   in Rust, GDScript, Kotlin, Visual Basic and JavaScript; between
   JavaScript modules it follows `import` and `export`), so it is quick and works on
   any of them, and it is approximate: same-named things are counted together and "unused" is
-  something to check, not a verdict. From a terminal:
+  something to check, not a verdict. Names a framework, an engine or a
+  test runner calls for you (Godot's `_ready`, unittest's `setUp`,
+  Django's `get_queryset`, Unity's `Update`, React's `componentDidMount`
+  and the like) are not counted as unused. From a terminal:
   `kognit --code-map <folder> [unused | name <name> | file <path>]`.
 - Exact answers from a language server, when the project names one.
   `go_to_definition` and `find_references` ask the same kind of program
