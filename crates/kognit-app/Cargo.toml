@@ -99,3 +99,10 @@ trash = "5"
 # One syscall: killing a command's whole process group when the user
 # presses Stop in the Tasks pane (or the timeout hits).
 libc = "0.2"
+
+[dev-dependencies]
+# Tests for the new code editor (pop_editor.rs): egui_kittest harnesses
+# themed as egui-pop draws, and clicks that register on its editor (the
+# egui MCP's do not). Pinned with the editor; only the tests build it.
+egui-pop-test = "=0.10.1"
+egui_kittest = "0.37"

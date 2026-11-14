@@ -9,7 +9,31 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-13
 
-### A new code editor with folding, as an option (View ▸ New code editor) - commit: pending
+### The right-click menu in the new code editor, and tests that drive both editors as a user does - commit: pending
+- Stage two of the new editor: the right-click menu is now one function
+  (`EditorPane::context_menu`) drawn on either editor, so the new one has
+  Cut, Copy, Paste, Select All and Ask Claude about selection too. Both
+  menus gain the look-ups, **Look Up in the Web Pane** (F1) and **Who
+  Uses This?** (Shift+F12), for the word at the cursor; the editor sets
+  `lookup` and the app runs it.
+- Tests first, as Brad asked: egui_kittest and egui-pop-test (pinned
+  `=0.10.1`, dev-dependencies only) run real frames with no window and
+  give a press and its release frames of their own, so clicks reach the
+  new editor (the egui MCP's do not). `pop_editor.rs`: a click puts the
+  cursor there and typing follows; the gutter's arrow folds and unfolds
+  a block, the text unchanged; Find's Enter selects without typing over
+  the match; an outside change is loaded with the cursor kept; the
+  editor has a name for screen readers. `editor.rs`: the right-click
+  menu in both editors (greyed items, Select All, Ask Claude, Cut, the
+  look-ups).
+- Found by the tests: in the old editor a right-click dropped the
+  selection before the menu opened (egui's `TextEdit` moves its cursor
+  on any button's press), so Cut, Copy and Ask Claude in the menu had
+  nothing to work on; the selection is put back after a right-press now.
+  And the old text area had no name for screen readers; it is "Code",
+  as the new one is.
+
+### A new code editor with folding, as an option (View ▸ New code editor) - commit: 438d7db
 - Brad asked for folding in the editor. egui's `TextEdit` cannot hide
   lines; a trial put egui-pop-editors' `CodeEditor` in its place (in a
   worktree, since removed), and it folded, kept Kognit's colours and

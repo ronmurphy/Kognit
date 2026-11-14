@@ -20,7 +20,9 @@ use it from the phone). In the app it is **Help ▸ How to…**.
   manager, Open a terminal here, and Add to .gitignore. Right-click the
   empty space below the tree for the same about the workspace folder.
 - Edit files with syntax highlighting (Rust, JS, TS, Python, Markdown, TOML, JSON, HTML, CSS, and more),
-  with an Edit menu, right-click menu, find (Ctrl+F), and go to line (Ctrl+G).
+  with an Edit menu, right-click menu (Cut, Copy, Paste, Select All, Ask
+  Claude about the selection, and the look-ups: Look Up in the Web Pane
+  and Who Uses This?), find (Ctrl+F), and go to line (Ctrl+G).
 - Several files open at once. Open documents are listed at the top of the
   side bar (a vertical tab list, with a dot for unsaved changes); the header
   line above the text shows the file, the git branch, and the cursor
@@ -388,9 +390,9 @@ cursor is), and a folded block shows `…`. Matching brackets are marked,
 and only the lines on screen are drawn, so long files stay quick. It
 uses your theme's colours. It is being tried out, so it is off by
 default: Find, Go to line, the Ln/Col display and the selection (for
-"Attach selection" and the agent) work with it; the right-click menu and
-the minimap do not yet, and Ctrl+Z inside it undoes in its own history
-(Edit ▸ Undo is Kognit's).
+"Attach selection" and the agent) and the right-click menu work with
+it; the minimap does not yet, and Ctrl+Z inside it undoes in its own
+history (Edit ▸ Undo is Kognit's).
 
 ### Outline
 

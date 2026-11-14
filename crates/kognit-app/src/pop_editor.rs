@@ -22,6 +22,13 @@ use serde_json::json;
 use crate::editor::Caret;
 use crate::theme::Palette;
 
+/// What a frame of the editor gave: whether the user changed the text,
+/// and the text area's response (for the right-click menu).
+pub struct Shown {
+    pub changed: bool,
+    pub response: egui::Response,
+}
+
 /// One tab's editor, and the text it last agreed with Kognit on.
 pub struct PopEditor {
     state: EditorState,
@@ -53,8 +60,8 @@ impl PopEditor {
 
     /// Draws the editor over `text`. A change from outside is loaded
     /// first, keeping the cursor where it was; a change typed here is
-    /// written back to `text`. Returns whether the user changed it.
-    pub fn show(&mut self, ui: &mut egui::Ui, text: &mut String, read_only: bool) -> bool {
+    /// written back to `text`.
+    pub fn show(&mut self, ui: &mut egui::Ui, text: &mut String, read_only: bool) -> Shown {
         if *text != self.synced {
             // `load` starts afresh (its undo history and folds go too),
             // so the cursor is put back by hand.
@@ -93,7 +100,10 @@ impl PopEditor {
             *text = self.state.text();
             self.synced = text.clone();
         }
-        changed
+        Shown {
+            changed,
+            response: out.response,
+        }
     }
 
     /// Kognit's cursor and selection, in characters from the start.
@@ -273,7 +283,10 @@ mod tests {
                 }
             }
         }
-        assert!(painted.contains(&p.syntax.keyword), "`fn` in the keyword colour");
+        assert!(
+            painted.contains(&p.syntax.keyword),
+            "`fn` in the keyword colour"
+        );
         assert!(painted.contains(&p.text), "the rest in the text colour");
     }
 
@@ -297,5 +310,178 @@ mod tests {
                 selection: None
             }
         );
+    }
+
+    // ---- Driving the editor as a user does, with egui_kittest ----
+    //
+    // A `Harness` runs real egui frames with no window. Each queued event
+    // gets a frame of its own, so a press and its release land in
+    // different frames, as they do with a mouse (the editor acts on a
+    // press only while the button is down).
+
+    use egui::{pos2, Event, Key, Modifiers, PointerButton, Pos2, Rect};
+    use egui_kittest::kittest::Queryable;
+    use egui_kittest::Harness;
+
+    /// What the test harness keeps between frames.
+    struct Bench {
+        editor: PopEditor,
+        text: String,
+        /// The editor's area on screen, as of the last frame.
+        rect: Rect,
+        /// The user changed the text at some frame.
+        changed: bool,
+        /// Enter selects `0..3` before the editor is drawn, as Enter in
+        /// Find does when it selects a match.
+        enter_selects: bool,
+    }
+
+    fn bench(text: &str) -> Harness<'static, Bench> {
+        let state = Bench {
+            editor: PopEditor::new("a.py", "py", text),
+            text: text.to_owned(),
+            rect: Rect::NOTHING,
+            changed: false,
+            enter_selects: false,
+        };
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(500.0, 300.0))
+            .build_ui_state(
+                |ui, b: &mut Bench| {
+                    if b.enter_selects && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        b.editor.select(0, 3);
+                    }
+                    let shown = b.editor.show(ui, &mut b.text, false);
+                    b.rect = shown.response.rect;
+                    b.changed |= shown.changed;
+                },
+                state,
+            );
+        h.run_steps(3);
+        h
+    }
+
+    /// A row's height and the gutter's fold column, measured as egui-pop
+    /// measures them (its `geometry`), for this file's number of lines.
+    fn row_height(h: &Harness<'_, Bench>) -> f32 {
+        let font = egui::TextStyle::Monospace.resolve(&h.ctx.global_style());
+        h.ctx.fonts_mut(|f| f.row_height(&font).ceil() + 2.0)
+    }
+
+    fn fold_arrow(h: &Harness<'_, Bench>, line: usize) -> Pos2 {
+        let font = egui::TextStyle::Monospace.resolve(&h.ctx.global_style());
+        let digit = h.ctx.fonts_mut(|f| f.glyph_width(&font, '0'));
+        // Kognit's theme changes colours only, so the spacing is egui-pop's.
+        let pad = Tokens::new(Themes::default().resolve(&ThemeSpec::new("pop-dark")))
+            .space
+            .s;
+        let row = row_height(h);
+        let column = (row * 0.9).round();
+        let numbers = 2.0 * digit + pad; // two digits at least
+        let r = h.state().rect;
+        pos2(
+            r.min.x + numbers + column / 2.0,
+            r.min.y + row * (line as f32 + 0.5),
+        )
+    }
+
+    /// The middle of `line`, `x` points into the text area's right side.
+    fn on_line(h: &Harness<'_, Bench>, line: usize) -> Pos2 {
+        let r = h.state().rect;
+        pos2(
+            r.max.x - 20.0,
+            r.min.y + row_height(h) * (line as f32 + 0.5),
+        )
+    }
+
+    /// Press, then release, in frames of their own.
+    fn click(h: &mut Harness<'_, Bench>, pos: Pos2) {
+        h.event(Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.event(Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        h.run_steps(2);
+    }
+
+    const CODE: &str = "def a():\n    one()\n    two()\n\nb = 1\n";
+
+    #[test]
+    fn the_editor_is_named_for_screen_readers() {
+        let h = bench(CODE);
+        let code = h.get_by_label("Code");
+        assert_eq!(code.value().as_deref(), Some(CODE));
+        egui_pop_test::assert_all_named(&h);
+    }
+
+    #[test]
+    fn a_click_in_the_text_puts_the_cursor_there() {
+        let mut h = bench(CODE);
+        // Past the end of line 1 ("    one()"): the cursor goes to its end.
+        let pos = on_line(&h, 1);
+        click(&mut h, pos);
+        let end_of_one = "def a():\n    one()".chars().count();
+        assert_eq!(h.state().editor.caret().cursor, end_of_one);
+        // The keyboard is the editor's now: typing goes there.
+        h.event(Event::Text("!".into()));
+        h.run_steps(2);
+        assert_eq!(h.state().text, "def a():\n    one()!\n    two()\n\nb = 1\n");
+        assert!(h.state().changed);
+    }
+
+    #[test]
+    fn the_gutters_arrow_folds_and_unfolds_a_block() {
+        let mut h = bench(CODE);
+        let arrow = fold_arrow(&h, 0);
+        click(&mut h, arrow);
+        assert_eq!(h.state().editor.state.folded(), vec![0], "def a() folded");
+        // Lines 1 and 2 are hidden: the blank line 3 is the second row on
+        // screen, and line 4 ("b = 1") the third.
+        let pos = on_line(&h, 2);
+        click(&mut h, pos);
+        assert_eq!(h.state().editor.caret().cursor, CODE.len() - 1);
+        // Folding hides lines but keeps them: the text is unchanged.
+        assert_eq!(h.state().text, CODE);
+        let arrow = fold_arrow(&h, 0);
+        click(&mut h, arrow);
+        assert!(h.state().editor.state.folded().is_empty(), "unfolded");
+        assert!(!h.state().changed);
+    }
+
+    #[test]
+    fn enter_that_selects_a_match_does_not_type_over_it() {
+        // Find's Enter selects a match and hands the editor the keyboard;
+        // that same Enter must not reach the editor.
+        let mut h = bench(CODE);
+        h.state_mut().enter_selects = true;
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().text, CODE, "Enter typed nothing");
+        assert_eq!(h.state().editor.caret().selection, Some((0, 3)));
+        // The editor has the keyboard a frame later: typing replaces "def".
+        h.state_mut().enter_selects = false;
+        h.event(Event::Text("fn".into()));
+        h.run_steps(2);
+        assert!(h.state().text.starts_with("fn a():"), "{}", h.state().text);
+    }
+
+    #[test]
+    fn a_change_from_outside_is_loaded_and_the_cursor_kept() {
+        let mut h = bench(CODE);
+        h.state_mut().editor.select(5, 5);
+        h.run_steps(2);
+        // As a reload or the agent's edit would.
+        h.state_mut().text = "def b():\n    pass\n".into();
+        h.run_steps(2);
+        assert_eq!(
+            h.get_by_label("Code").value().as_deref(),
+            Some("def b():\n    pass\n")
+        );
+        assert_eq!(h.state().editor.caret().cursor, 5);
+        assert!(!h.state().changed, "not the user's change");
     }
 }

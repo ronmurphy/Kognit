@@ -13,7 +13,6 @@ Finished items are taken off this list; `CHANGELOG.md` keeps what was done and w
 
 ## New code editor (egui-pop, View ▸ New code editor)
 
-- [ ] stage 2: the right-click menu (Cut, Copy, Paste, Ask Claude about selection, look-ups) on the new editor
 - [ ] stage 3: the minimap and the jump flash beside the new editor; Kognit's Quiet code colours in it
 - [ ] stage 4: completion from the language servers through egui-pop's assist provider; diagnostics from the checker in its gutter
 - [ ] stage 5: make it the default once it has been used day to day, and keep the old editor as the fallback

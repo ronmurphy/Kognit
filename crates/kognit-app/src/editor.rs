@@ -49,6 +49,15 @@ pub struct GotoState {
     pub input: String,
 }
 
+/// A look-up asked for from the editor's right-click menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lookup {
+    /// Search the web for the word (F1).
+    Web,
+    /// Who uses the name (the Code map, Shift+F12).
+    WhoUses,
+}
+
 pub struct EditorPane {
     /// Which tab this is, for widget ids.
     uid: u64,
@@ -89,6 +98,9 @@ pub struct EditorPane {
     /// Set when the user picks "Ask Claude about selection"; the app moves
     /// it into the chat box.
     pub ask_claude: Option<String>,
+    /// Set when the user picks a look-up in the right-click menu; the app
+    /// runs it (the Web and Code map panes are the app's).
+    pub lookup: Option<Lookup>,
     /// Go to line was used: the line the cursor was on before, for the
     /// app's back and forward history (`nav.rs`). The app takes it.
     pub jumped_from: Option<usize>,
@@ -132,6 +144,7 @@ impl EditorPane {
             find: FindState::default(),
             goto: GotoState::default(),
             ask_claude: None,
+            lookup: None,
             jumped_from: None,
             nav_enabled: (false, false),
             nav_clicked: None,
@@ -734,6 +747,12 @@ impl EditorPane {
             .scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
                 scroll.show(ui, |ui| {
                     let avail = ui.available_size();
+                    // egui's text box moves its cursor on any button's
+                    // press, so a right-click would drop the selection the
+                    // menu is for. Its state from before is put back below.
+                    let right_press =
+                        ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary));
+                    let before = egui::TextEdit::load_state(ui.ctx(), id);
                     let output = ui
                         .horizontal_top(|ui| {
                             ui.add_space(gutter);
@@ -749,6 +768,13 @@ impl EditorPane {
                         })
                         .inner;
                     let response = output.response.response.clone();
+                    if let Some(before) = before.filter(|_| right_press && response.hovered()) {
+                        egui::TextEdit::store_state(ui.ctx(), id, before);
+                    }
+                    // A name for screen readers (egui's text box has none
+                    // without a hint), the same as the new editor's.
+                    ui.ctx()
+                        .accesskit_node_builder(id, |node| node.set_label("Code"));
 
                     // Line numbers, right-aligned in the gutter, one per
                     // paragraph (a wrapped line keeps its number on its first
@@ -850,60 +876,8 @@ impl EditorPane {
                         self.last_change = Some(Instant::now());
                     }
 
-                    // Right-click menu. Actions are deferred to after the closure
-                    // because they need `&mut self` and the context.
-                    let mut action: Option<&str> = None;
-                    let has_selection = self.caret.selection.is_some();
-                    response.context_menu(|ui| {
-                        if ui
-                            .add_enabled(has_selection, egui::Button::new("Cut"))
-                            .clicked()
-                        {
-                            action = Some("cut");
-                            ui.close();
-                        }
-                        if ui
-                            .add_enabled(has_selection, egui::Button::new("Copy"))
-                            .clicked()
-                        {
-                            action = Some("copy");
-                            ui.close();
-                        }
-                        if ui.button("Paste").clicked() {
-                            action = Some("paste");
-                            ui.close();
-                        }
-                        if ui.button("Select All").clicked() {
-                            action = Some("select_all");
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui
-                            .add_enabled(
-                                has_selection,
-                                egui::Button::new("Ask Claude about selection"),
-                            )
-                            .clicked()
-                        {
-                            action = Some("ask");
-                            ui.close();
-                        }
-                    });
-                    if let Some(a) = action {
-                        let ctx = ui.ctx().clone();
-                        match a {
-                            "cut" => {
-                                self.cut(&ctx);
-                            }
-                            "copy" => {
-                                self.copy(&ctx);
-                            }
-                            "paste" => self.paste(&ctx),
-                            "select_all" => self.select_all(&ctx),
-                            "ask" => self.ask_claude = self.selected_text(),
-                            _ => {}
-                        }
-                    }
+                    // Right-click menu (shared with the new editor).
+                    self.context_menu(ui, &response);
 
                     // Read the cursor/selection back out of the widget's state.
                     // egui keeps it even when the widget loses focus, so a
@@ -983,11 +957,13 @@ impl EditorPane {
         let Some(pop) = self.pop.as_mut() else {
             return;
         };
-        if pop.show(ui, &mut self.text, read_only) {
+        let shown = pop.show(ui, &mut self.text, read_only);
+        if shown.changed {
             self.doc.set_text(&self.text);
             self.last_change = Some(Instant::now());
         }
         self.caret = pop.caret();
+        self.context_menu(ui, &shown.response);
         // As the old editor does: a pause in typing closes the undo group.
         if self
             .last_change
@@ -995,6 +971,79 @@ impl EditorPane {
         {
             self.doc.end_edit_group();
             self.last_change = None;
+        }
+    }
+
+    /// The editor's right-click menu: Cut, Copy, Paste, Select All, Ask
+    /// Claude about the selection, and the look-ups of the word at the
+    /// cursor (as F1 and Shift+F12). Shared by both editors. Actions are
+    /// run after the menu closes, since they need `&mut self`.
+    fn context_menu(&mut self, ui: &egui::Ui, response: &egui::Response) {
+        let mut action: Option<&str> = None;
+        let has_selection = self.caret.selection.is_some();
+        let has_word = self.lookup_text().is_some();
+        response.context_menu(|ui| {
+            if ui
+                .add_enabled(has_selection, egui::Button::new("Cut"))
+                .clicked()
+            {
+                action = Some("cut");
+                ui.close();
+            }
+            if ui
+                .add_enabled(has_selection, egui::Button::new("Copy"))
+                .clicked()
+            {
+                action = Some("copy");
+                ui.close();
+            }
+            if ui.button("Paste").clicked() {
+                action = Some("paste");
+                ui.close();
+            }
+            if ui.button("Select All").clicked() {
+                action = Some("select_all");
+                ui.close();
+            }
+            ui.separator();
+            if ui
+                .add_enabled(
+                    has_selection,
+                    egui::Button::new("Ask Claude about selection"),
+                )
+                .clicked()
+            {
+                action = Some("ask");
+                ui.close();
+            }
+            ui.separator();
+            let web = egui::Button::new("Look Up in the Web Pane").shortcut_text("F1");
+            if ui.add_enabled(has_word, web).clicked() {
+                action = Some("web");
+                ui.close();
+            }
+            let uses = egui::Button::new("Who Uses This?").shortcut_text("Shift+F12");
+            if ui.add_enabled(has_word, uses).clicked() {
+                action = Some("who_uses");
+                ui.close();
+            }
+        });
+        if let Some(a) = action {
+            let ctx = ui.ctx().clone();
+            match a {
+                "cut" => {
+                    self.cut(&ctx);
+                }
+                "copy" => {
+                    self.copy(&ctx);
+                }
+                "paste" => self.paste(&ctx),
+                "select_all" => self.select_all(&ctx),
+                "ask" => self.ask_claude = self.selected_text(),
+                "web" => self.lookup = Some(Lookup::Web),
+                "who_uses" => self.lookup = Some(Lookup::WhoUses),
+                _ => {}
+            }
         }
     }
 
@@ -1436,5 +1485,96 @@ mod op_tests {
         assert_eq!(p.find_matches(), vec![(4, 7)]);
         p.find.query = "zebra".into();
         assert!(!p.find_next(&ctx, false));
+    }
+}
+
+/// The right-click menu, driven as a user would (egui_kittest), in both
+/// the old editor and the new one.
+#[cfg(test)]
+mod menu_tests {
+    use super::*;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::Harness;
+
+    fn pane(text: &str, new_editor: bool) -> Harness<'static, EditorPane> {
+        let mut p = EditorPane::new();
+        p.set_document(Document::from_text(text));
+        p.new_editor = new_editor;
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(600.0, 400.0))
+            // Kognit's fonts, for the symbols its header line draws.
+            .with_context_setup(|ctx| {
+                crate::fonts::install_fonts(ctx);
+            })
+            .build_ui_state(|ui, p: &mut EditorPane| p.ui(ui, false, None), p);
+        h.run_steps(3);
+        h
+    }
+
+    /// Right-click the text area, then pick `item` from the menu.
+    fn pick(h: &mut Harness<'_, EditorPane>, item: &str) {
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .click_secondary();
+        h.run_steps(3);
+        h.get_by_label_contains(item).click();
+        h.run_steps(3);
+    }
+
+    #[test]
+    fn the_right_click_menu_works_in_both_editors() {
+        for new_editor in [false, true] {
+            let mut h = pane("print('hi')\n", new_editor);
+            // With nothing selected, what needs a selection is greyed out.
+            h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+                .click_secondary();
+            h.run_steps(3);
+            for item in ["Cut", "Copy", "Ask Claude about selection"] {
+                assert!(
+                    h.get_by_label(item).accesskit_node().is_disabled(),
+                    "{item}"
+                );
+            }
+            assert!(!h.get_by_label("Paste").accesskit_node().is_disabled());
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+
+            pick(&mut h, "Select All");
+            assert_eq!(
+                h.state().caret.selection,
+                Some((0, 12)),
+                "new: {new_editor}"
+            );
+            pick(&mut h, "Ask Claude about selection");
+            assert_eq!(
+                h.state_mut().ask_claude.take().as_deref(),
+                Some("print('hi')\n")
+            );
+            // Cut takes the selection out of the document. (egui's text box
+            // lets its selection go when it loses the keyboard, as it does
+            // to the menu, so the old editor's is made again first.)
+            pick(&mut h, "Select All");
+            pick(&mut h, "Cut");
+            assert_eq!(h.state().doc.text(), "", "new: {new_editor}");
+            // Nothing left to look up; paste the code back and there is.
+            h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+                .click_secondary();
+            h.run_steps(3);
+            assert!(h
+                .get_by_label_contains("Look Up in the Web Pane")
+                .accesskit_node()
+                .is_disabled());
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+            // (A copy of the context first: `state_mut` borrows the harness.)
+            let ctx = h.ctx.clone();
+            h.state_mut().replace_selection(&ctx, "print('hi')\n");
+            h.state_mut().set_selection(&ctx, 2, 2);
+            h.run_steps(3);
+            pick(&mut h, "Look Up in the Web Pane");
+            assert_eq!(h.state_mut().lookup.take(), Some(Lookup::Web));
+            pick(&mut h, "Who Uses This?");
+            assert_eq!(h.state_mut().lookup.take(), Some(Lookup::WhoUses));
+            assert_eq!(h.state().lookup_text().as_deref(), Some("print"));
+        }
     }
 }

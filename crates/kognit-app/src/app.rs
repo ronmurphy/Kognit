@@ -5611,6 +5611,12 @@ impl eframe::App for KognitApp {
         if self.editor.ask_claude.take().is_some() {
             self.chat.prefill("About the selected text: ");
         }
+        // The look-ups picked in the editor's right-click menu.
+        match self.editor.lookup.take() {
+            Some(crate::editor::Lookup::Web) => self.look_up(ctx),
+            Some(crate::editor::Lookup::WhoUses) => self.who_uses(),
+            None => {}
+        }
 
         // Remember the window size (saved on exit) so it comes back as left.
         ctx.input(|i| {

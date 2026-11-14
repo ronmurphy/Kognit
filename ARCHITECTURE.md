@@ -1532,8 +1532,26 @@ speed, at the cost of 17 crates (egui-pop's framework comes with it).
   reach it in the same frame and type over the selection.
 - **Pinned.** Cargo.toml asks for exact versions (`=0.9.0`): egui-pop is
   weeks old and changes quickly. TASKLIST.md has the item to watch its
-  releases and the stages still to wire (the right-click menu, the
-  minimap, the Quiet colours, completion from the language servers).
+  releases and the stages still to wire (the minimap, the Quiet
+  colours, completion from the language servers).
+- **Right-click menu.** `EditorPane::context_menu` is drawn on either
+  editor's response, so the two have the same menu. Its look-ups are
+  the app's (the Web and Code map panes), so it sets `lookup` and the
+  app runs it, as `ask_claude` hands over to the chat box. egui's
+  `TextEdit` moves its cursor on any button's press, which dropped the
+  selection a right-click was for; the old editor puts its state back
+  after a right-press (found by the tests below).
+- **Tests.** egui_kittest (with egui-pop-test, dev-dependencies only)
+  runs real egui frames with no window and queues each event in a frame
+  of its own, so a press and its release land apart as with a mouse
+  (the new editor acts on a press only while the button is down, which
+  is why the egui MCP's clicks miss it). `pop_editor.rs` clicks in the
+  text and on the gutter's fold arrow (placed as egui-pop's `geometry`
+  measures it), types, checks Find's Enter does not type over the
+  match, and loads an outside change; `editor.rs` drives the right-click
+  menu in both editors. Both check every control has a name for screen
+  readers, which found the old text area had none (it is "Code" now,
+  as the new one is).
 
 ## Theme
 

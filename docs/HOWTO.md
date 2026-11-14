@@ -348,7 +348,8 @@ ones the agent types into its own shell.
 
 ### Look something up
 
-Put the cursor on a word in your code and press **F1**. Kognit searches
+Put the cursor on a word in your code and press **F1** (or right-click
+it, **Look Up in the Web Pane**). Kognit searches
 the web for it, with the file's language in front ("rust retain"), and
 shows the results in the **Web** tab. Click the **Editor** tab to return
 to your file.
@@ -380,8 +381,8 @@ with nothing unsaved. Right-click a file in the list for Close others.
 
 Tick **View ▸ New code editor**. An arrow by a line number folds the
 block under it (Ctrl+Shift+[ folds where the cursor is, Ctrl+Shift+]
-unfolds); a folded block shows `…`. It is new, so the right-click menu
-and the minimap are not there yet; untick it to go back.
+unfolds); a folded block shows `…`. It is new, so the minimap is not
+there yet; untick it to go back.
 
 ### Find a function or a heading in a file
 
@@ -413,7 +414,8 @@ refresh button to search again after files have changed.
 
 ### See who uses a function, and what looks unused
 
-Put the cursor on a function's or a type's name and press **Shift+F12**.
+Put the cursor on a function's or a type's name and press **Shift+F12**
+(or right-click it, **Who Uses This?**).
 The **Code map** tab (with Terminal, Problems and the others) shows where
 it is defined, every file that uses it, and what it calls. Each line
 number is a link that opens the editor there; click a name or a file to
