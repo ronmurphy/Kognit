@@ -49,6 +49,29 @@ pub struct GotoState {
     pub input: String,
 }
 
+/// How long the line jumped to (Go to line) is tinted for.
+const FLASH_SECS: f32 = 1.5;
+
+/// The tint on the line jumped to: a translucent band across the editor
+/// over `row` (the line's, or its cursor's, rectangle) that fades out
+/// over `FLASH_SECS`.
+fn paint_flash(ui: &egui::Ui, row: egui::Rect, since: Instant, accent: egui::Color32) {
+    let t = since.elapsed().as_secs_f32();
+    if t >= FLASH_SECS {
+        return;
+    }
+    let clip = ui.clip_rect();
+    let band = egui::Rect::from_min_max(
+        egui::pos2(clip.left(), row.top() - 1.0),
+        egui::pos2(clip.right(), row.bottom() + 1.0),
+    );
+    let alpha = 70.0 * (1.0 - t / FLASH_SECS);
+    ui.painter()
+        .rect_filled(band, 2.0, accent.gamma_multiply(alpha / 255.0));
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(40));
+}
+
 /// A look-up asked for from the editor's right-click menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lookup {
@@ -849,26 +872,11 @@ impl EditorPane {
                     // The tint: a translucent band over the jumped-to row that
                     // fades out over a second and a half.
                     if let Some((idx, since)) = flash {
-                        const FLASH_SECS: f32 = 1.5;
-                        let t = since.elapsed().as_secs_f32();
-                        if t < FLASH_SECS {
-                            let row = output
-                                .galley
-                                .pos_from_cursor(egui::text::CCursor::new(idx))
-                                .translate(output.galley_pos.to_vec2());
-                            let band = egui::Rect::from_min_max(
-                                egui::pos2(ui.clip_rect().left(), row.top() - 1.0),
-                                egui::pos2(ui.clip_rect().right(), row.bottom() + 1.0),
-                            );
-                            let alpha = (70.0 * (1.0 - t / FLASH_SECS)) as u8;
-                            ui.painter().rect_filled(
-                                band,
-                                2.0,
-                                palette.accent.gamma_multiply(alpha as f32 / 255.0),
-                            );
-                            ui.ctx()
-                                .request_repaint_after(std::time::Duration::from_millis(40));
-                        }
+                        let row = output
+                            .galley
+                            .pos_from_cursor(egui::text::CCursor::new(idx))
+                            .translate(output.galley_pos.to_vec2());
+                        paint_flash(ui, row, since, palette.accent);
                     }
 
                     if response.changed() {
@@ -918,9 +926,14 @@ impl EditorPane {
                 egui::Rect::from_min_max(egui::pos2(text_rect.max.x, full.min.y), full.max);
             self.minimap_ui(ui, map_rect, &palette, &scrolled);
         }
+        self.end_flash();
+    }
+
+    /// The flash is over: forget it.
+    fn end_flash(&mut self) {
         if self
             .flash
-            .is_some_and(|(_, since)| since.elapsed().as_secs_f32() >= 1.5)
+            .is_some_and(|(_, since)| since.elapsed().as_secs_f32() >= FLASH_SECS)
         {
             self.flash = None;
         }
@@ -952,8 +965,11 @@ impl EditorPane {
             pop.select(self.caret.cursor, self.caret.cursor);
             self.pop = Some(pop);
         }
-        // `set_selection` has told the new editor already; it scrolls there.
-        self.pending_scroll = None;
+        // `set_selection` has told the new editor already; it scrolls
+        // there. The line still flashes, as in the old editor.
+        if let Some(idx) = self.pending_scroll.take() {
+            self.flash = Some((idx, Instant::now()));
+        }
         let Some(pop) = self.pop.as_mut() else {
             return;
         };
@@ -963,6 +979,18 @@ impl EditorPane {
             self.last_change = Some(Instant::now());
         }
         self.caret = pop.caret();
+        // The flash, on the cursor's row (a jump puts the cursor on the
+        // line). The editor reports its cursor once it has the keyboard
+        // and the line is in view, which can take a moment (it scrolls
+        // there smoothly); the flash's clock starts then.
+        match (&mut self.flash, shown.cursor) {
+            (Some((_, since)), Some(cursor)) => {
+                paint_flash(ui, cursor, *since, crate::theme::palette(ui.ctx()).accent);
+            }
+            (Some((_, since)), None) => *since = Instant::now(),
+            _ => {}
+        }
+        self.end_flash();
         self.context_menu(ui, &shown.response);
         // As the old editor does: a pause in typing closes the undo group.
         if self
@@ -1488,10 +1516,10 @@ mod op_tests {
     }
 }
 
-/// The right-click menu, driven as a user would (egui_kittest), in both
-/// the old editor and the new one.
+/// The editor pane driven as a user would (egui_kittest), with the old
+/// editor and the new one: the right-click menu, Go to line's flash.
 #[cfg(test)]
-mod menu_tests {
+mod pane_tests {
     use super::*;
     use egui_kittest::kittest::{NodeT, Queryable};
     use egui_kittest::Harness;
@@ -1575,6 +1603,69 @@ mod menu_tests {
             pick(&mut h, "Who Uses This?");
             assert_eq!(h.state_mut().lookup.take(), Some(Lookup::WhoUses));
             assert_eq!(h.state().lookup_text().as_deref(), Some("print"));
+        }
+    }
+
+    /// Every shape painted in the last frame, nested ones too.
+    fn painted(h: &Harness<'_, EditorPane>) -> Vec<egui::Shape> {
+        fn flatten(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| flatten(s, out)),
+                other => out.push(other.clone()),
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in &h.output().shapes {
+            flatten(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn go_to_line_flashes_the_line_in_both_editors() {
+        let text: String = (1..=80).map(|n| format!("line {n}\n")).collect();
+        for new_editor in [false, true] {
+            let mut h = pane(&text, new_editor);
+            let ctx = h.ctx.clone();
+            h.state_mut().goto_line(&ctx, 40);
+            let accent = crate::theme::palette(&ctx).accent;
+            // The flash: a band tinted with the accent, see-through.
+            let is_flash = |c: egui::Color32| {
+                let f = c.a() as f32 / 255.0;
+                c.a() > 0
+                    && c.a() < 80
+                    && (c.r() as f32 - accent.r() as f32 * f).abs() <= 2.0
+                    && (c.b() as f32 - accent.b() as f32 * f).abs() <= 2.0
+            };
+            // The new editor scrolls there smoothly and takes the keyboard
+            // a frame later, so give it some frames.
+            let mut band = None;
+            for _ in 0..40 {
+                h.step();
+                band = painted(&h).iter().find_map(|s| match s {
+                    egui::Shape::Rect(r) if is_flash(r.fill) => Some(r.rect),
+                    _ => None,
+                });
+                if band.is_some() {
+                    break;
+                }
+            }
+            let band = band.unwrap_or_else(|| panic!("no flash (new editor: {new_editor})"));
+            if new_editor {
+                // On line 40's row: egui-pop draws each line by itself.
+                let row = painted(&h)
+                    .iter()
+                    .find_map(|s| match s {
+                        egui::Shape::Text(t) if t.galley.text() == "line 40" => Some(t.pos.y),
+                        _ => None,
+                    })
+                    .expect("line 40 on screen");
+                assert!(
+                    band.top() <= row && row < band.bottom(),
+                    "{band:?} at {row}"
+                );
+            }
+            assert_eq!(h.state().caret.cursor, text.find("line 40").unwrap());
         }
     }
 }

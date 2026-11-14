@@ -9,7 +9,30 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-13
 
-### The right-click menu in the new code editor, and tests that drive both editors as a user does - commit: pending
+### The new code editor in the Quiet code colours, and Go to line's flash in it - commit: pending
+- Stage three, less the minimap: Brad would rather switch to the new
+  editor sooner than wait for it, so the minimap is left for later (it
+  needs the editor's scroll position all the time, which egui-pop does
+  not give).
+- **Settings ▸ Code colours** now reaches the new editor: Quiet (the
+  default) colours as `code_theme.rs` does, names in the text colour,
+  strings in the accent, numbers in the warning colour, comments faded;
+  Full spreads the theme's six code colours as before. egui-pop colours
+  code but cannot make it bold or italic, so Quiet's bold keywords and
+  italic comments are plain in the new editor. A change of either shows
+  at the next frame (the scoped theme is kept per palette and mode).
+- **Go to line's flash** in the new editor: the band is drawn on the row
+  of the cursor, which egui-pop reports to the system's input method
+  once it has the keyboard; read back, that is where it drew it. It
+  scrolls to a far line smoothly, so the flash's clock starts when the
+  line is in view. The flash is one function for both editors now.
+- Tests: the editor reports its cursor in the row it drew it in; Go to
+  line's band is painted, in both editors, and in the new one on line
+  40's row (checked to fail with the flash switched off); the code is
+  painted in Quiet's and in Full's colours. Live in the test copy: Quiet
+  colours, and Go to line 160 scrolling smoothly to the line.
+
+### The right-click menu in the new code editor, and tests that drive both editors as a user does - commit: 1fd5bfb
 - Stage two of the new editor: the right-click menu is now one function
   (`EditorPane::context_menu`) drawn on either editor, so the new one has
   Cut, Copy, Paste, Select All and Ask Claude about selection too. Both

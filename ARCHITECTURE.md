@@ -1532,8 +1532,18 @@ speed, at the cost of 17 crates (egui-pop's framework comes with it).
   reach it in the same frame and type over the selection.
 - **Pinned.** Cargo.toml asks for exact versions (`=0.9.0`): egui-pop is
   weeks old and changes quickly. TASKLIST.md has the item to watch its
-  releases and the stages still to wire (the minimap, the Quiet
-  colours, completion from the language servers).
+  releases and the stages still to wire (completion from the language
+  servers; the minimap, which waits on the editor's scroll position).
+- **Code colours.** The scoped theme is made per palette and per
+  Settings ▸ Code colours: Full spreads the six code colours over
+  egui-pop's fourteen kinds, Quiet colours as `code_theme.rs` does. Its
+  tokens are colours only, so Quiet's bold and italic are lost here.
+- **The flash.** Go to line's band needs the line's place on screen,
+  which egui-pop does not give; but it tells the system's input method
+  where it drew its cursor (`PlatformOutput::ime`) while it has the
+  keyboard, and a jump puts the cursor on the line. So `Shown::cursor`
+  is that rectangle, and the band is drawn there; its clock starts when
+  the line is in view, as the editor scrolls there smoothly.
 - **Right-click menu.** `EditorPane::context_menu` is drawn on either
   editor's response, so the two have the same menu. Its look-ups are
   the app's (the Web and Code map panes), so it sets `lookup` and the
@@ -1549,7 +1559,8 @@ speed, at the cost of 17 crates (egui-pop's framework comes with it).
   text and on the gutter's fold arrow (placed as egui-pop's `geometry`
   measures it), types, checks Find's Enter does not type over the
   match, and loads an outside change; `editor.rs` drives the right-click
-  menu in both editors. Both check every control has a name for screen
+  menu and Go to line's flash in both editors (the band is looked for
+  among the frame's shapes). Both check every control has a name for screen
   readers, which found the old text area had none (it is "Code" now,
   as the new one is).
 

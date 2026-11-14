@@ -19,14 +19,18 @@ use egui_pop_editors::selection::Selection;
 use egui_pop_editors::{CodeEditor, EditorState, Signal};
 use serde_json::json;
 
+use crate::code_theme::CodeColors;
 use crate::editor::Caret;
 use crate::theme::Palette;
 
 /// What a frame of the editor gave: whether the user changed the text,
-/// and the text area's response (for the right-click menu).
+/// the text area's response (for the right-click menu), and where the
+/// cursor was drawn, when the editor has the keyboard (for the flash on
+/// the line jumped to).
 pub struct Shown {
     pub changed: bool,
     pub response: egui::Response,
+    pub cursor: Option<egui::Rect>,
 }
 
 /// One tab's editor, and the text it last agreed with Kognit on.
@@ -79,7 +83,7 @@ impl PopEditor {
             None => {}
         }
         let palette = crate::theme::palette(ui.ctx());
-        let theme = theme_for(ui.ctx(), &palette);
+        let theme = theme_for(ui.ctx(), &palette, crate::theme::code_colors());
         let state = self.state.clone().read_only(read_only);
         let out = theme.show(ui, |ui| {
             CodeEditor::new()
@@ -100,9 +104,25 @@ impl PopEditor {
             *text = self.state.text();
             self.synced = text.clone();
         }
+        // egui-pop tells the system's input method (for typing accents and
+        // the like) where its cursor is, in window coordinates; read back,
+        // that is where the cursor was drawn. Only while it has the
+        // keyboard: otherwise the input method is another widget's.
+        let cursor = if out.response.has_focus() {
+            let global = ui.ctx().output(|o| o.ime.map(|i| i.cursor_rect));
+            let to_layer = ui
+                .ctx()
+                .layer_transform_to_global(ui.layer_id())
+                .map(|t| t.inverse())
+                .unwrap_or_default();
+            global.map(|r| to_layer * r)
+        } else {
+            None
+        };
         Shown {
             changed,
             response: out.response,
+            cursor,
         }
     }
 
@@ -168,11 +188,11 @@ fn hex(c: egui::Color32) -> serde_json::Value {
 
 /// egui-pop's theme with Kognit's palette written over it: the editor's
 /// own tokens (`editor.*`, `syntax.*`) and the general ones they fall
-/// back to. Kognit's six code colours cover egui-pop's fourteen kinds.
-fn scoped_theme(ctx: &egui::Context, p: &Palette) -> ScopedTheme {
+/// back to. The code is coloured as Settings ▸ Code colours says (see
+/// `code_colours`).
+fn scoped_theme(ctx: &egui::Context, p: &Palette, mode: CodeColors) -> ScopedTheme {
     let dark = p.base.r() as u32 + p.base.g() as u32 + p.base.b() as u32 <= 3 * 128;
     let mut spec = ThemeSpec::new(if dark { "pop-dark" } else { "pop-light" });
-    let s = &p.syntax;
     let colours = [
         // The general tokens the editor and its frame fall back to.
         ("surface.panel", p.base),
@@ -202,41 +222,72 @@ fn scoped_theme(ctx: &egui::Context, p: &Palette) -> ScopedTheme {
         ("editor.diff-added", p.ok),
         ("editor.diff-modified", p.accent),
         ("editor.diff-removed", p.err),
-        // Code, from the theme's `[syntax]` colours.
-        ("syntax.plain", p.text),
-        ("syntax.keyword", s.keyword),
-        ("syntax.string", s.string),
-        ("syntax.number", s.number),
-        ("syntax.constant", s.number),
-        ("syntax.escape", s.string),
-        ("syntax.comment", s.comment),
-        ("syntax.function", s.function),
-        ("syntax.type", s.type_),
-        ("syntax.macro", s.function),
-        ("syntax.tag", s.keyword),
-        ("syntax.operator", p.text),
-        ("syntax.punctuation", p.text),
-        ("syntax.invalid", p.err),
     ];
-    for (path, colour) in colours {
+    for (path, colour) in colours.into_iter().chain(code_colours(p, mode)) {
         spec = spec.override_token(path, hex(colour));
     }
     let resolved = Themes::default().resolve(&spec);
     ScopedTheme::new(ctx, Tokens::new(resolved))
 }
 
-/// The scoped theme for `p`, made once per palette (making one compiles
-/// egui-pop's widget kit, which costs) and kept in egui's memory, so a
-/// theme change is picked up at the next frame.
-fn theme_for(ctx: &egui::Context, p: &Palette) -> ScopedTheme {
+/// egui-pop's fourteen kinds of code, coloured for `mode`. Full spreads
+/// the theme's six code colours over them; Quiet colours as
+/// `code_theme.rs` does: names in the text colour, strings in the accent,
+/// numbers in the warning colour, comments (and attributes and macros)
+/// faded. egui-pop colours code but cannot make it bold or italic, so
+/// Quiet's bold keywords and italic comments are plain here.
+fn code_colours(p: &Palette, mode: CodeColors) -> [(&'static str, egui::Color32); 14] {
+    let s = &p.syntax;
+    match mode {
+        CodeColors::Full => [
+            ("syntax.plain", p.text),
+            ("syntax.keyword", s.keyword),
+            ("syntax.string", s.string),
+            ("syntax.number", s.number),
+            ("syntax.constant", s.number),
+            ("syntax.escape", s.string),
+            ("syntax.comment", s.comment),
+            ("syntax.function", s.function),
+            ("syntax.type", s.type_),
+            ("syntax.macro", s.function),
+            ("syntax.tag", s.keyword),
+            ("syntax.operator", p.text),
+            ("syntax.punctuation", p.text),
+            ("syntax.invalid", p.err),
+        ],
+        CodeColors::Quiet => [
+            ("syntax.plain", p.text),
+            ("syntax.keyword", p.text),
+            ("syntax.string", p.accent),
+            ("syntax.number", p.warn),
+            ("syntax.constant", p.warn),
+            ("syntax.escape", p.accent),
+            ("syntax.comment", p.muted),
+            ("syntax.function", p.text),
+            ("syntax.type", p.text),
+            ("syntax.macro", p.muted),
+            ("syntax.tag", p.text),
+            ("syntax.operator", p.text),
+            ("syntax.punctuation", p.text),
+            ("syntax.invalid", p.err),
+        ],
+    }
+}
+
+/// The scoped theme for `p` and `mode`, made once for each (making one
+/// compiles egui-pop's widget kit, which costs) and kept in egui's
+/// memory, so a change of theme or of code colours shows at the next
+/// frame.
+fn theme_for(ctx: &egui::Context, p: &Palette, mode: CodeColors) -> ScopedTheme {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     format!("{p:?}").hash(&mut h);
+    mode.hash(&mut h);
     let key = egui::Id::unique(("kognit-pop-theme", h.finish()));
     if let Some(t) = ctx.data(|d| d.get_temp::<ScopedTheme>(key)) {
         return t;
     }
-    let t = scoped_theme(ctx, p);
+    let t = scoped_theme(ctx, p, mode);
     ctx.data_mut(|d| d.insert_temp(key, t.clone()));
     t
 }
@@ -266,28 +317,44 @@ mod tests {
     fn the_editor_is_drawn_in_kognits_colours() {
         let ctx = egui::Context::default();
         let p = Palette::dark();
-        let theme = scoped_theme(&ctx, &p);
-        let state = EditorState::new("a.rs", "fn main() {}\n").language("rs");
-        let mut painted = Vec::new();
-        // The highlighter catches up over a frame or two.
-        for _ in 0..3 {
-            let mut out = ctx.run_ui(Default::default(), |ui| {
-                theme.show(ui, |ui| {
-                    CodeEditor::new().status(false).show(ui, &state);
+        // The colours painted for a line of Rust, in a code colour mode.
+        let painted = |mode| {
+            let theme = scoped_theme(&ctx, &p, mode);
+            let code = "fn main() { \"hi\"; } // x\n";
+            let state = EditorState::new("a.rs", code).language("rs");
+            let mut painted = Vec::new();
+            // The highlighter catches up over a frame or two.
+            for _ in 0..3 {
+                let mut out = ctx.run_ui(Default::default(), |ui| {
+                    theme.show(ui, |ui| {
+                        CodeEditor::new().status(false).show(ui, &state);
+                    });
                 });
-            });
-            out.textures_delta.clear();
-            for clipped in &out.shapes {
-                if let egui::Shape::Text(t) = &clipped.shape {
-                    painted.extend(t.galley.job.sections.iter().map(|s| s.format.color));
+                out.textures_delta.clear();
+                for clipped in &out.shapes {
+                    if let egui::Shape::Text(t) = &clipped.shape {
+                        painted.extend(t.galley.job.sections.iter().map(|s| s.format.color));
+                    }
                 }
             }
-        }
+            painted
+        };
+        let full = painted(CodeColors::Full);
         assert!(
-            painted.contains(&p.syntax.keyword),
+            full.contains(&p.syntax.keyword),
             "`fn` in the keyword colour"
         );
-        assert!(painted.contains(&p.text), "the rest in the text colour");
+        assert!(
+            full.contains(&p.syntax.string),
+            "the string in the string colour"
+        );
+        assert!(full.contains(&p.text), "the rest in the text colour");
+        let quiet = painted(CodeColors::Quiet);
+        // (The dark palette's keyword colour is its accent, so the
+        // string's colour tells the two apart.)
+        assert!(!quiet.contains(&p.syntax.string), "Quiet: no string colour");
+        assert!(quiet.contains(&p.accent), "Quiet: the string in the accent");
+        assert!(quiet.contains(&p.muted), "Quiet: the comment faded");
     }
 
     #[test]
@@ -331,6 +398,13 @@ mod tests {
         rect: Rect,
         /// The user changed the text at some frame.
         changed: bool,
+        /// Where the cursor was drawn, as of the last frame.
+        cursor: Option<Rect>,
+        /// A row's height, a digit's width and the gutter's padding, as
+        /// the editor measures them (in its theme's font and spacing).
+        row: f32,
+        digit: f32,
+        pad: f32,
         /// Enter selects `0..3` before the editor is drawn, as Enter in
         /// Find does when it selects a match.
         enter_selects: bool,
@@ -342,6 +416,10 @@ mod tests {
             text: text.to_owned(),
             rect: Rect::NOTHING,
             changed: false,
+            cursor: None,
+            row: 0.0,
+            digit: 0.0,
+            pad: 0.0,
             enter_selects: false,
         };
         let mut h = Harness::builder()
@@ -354,6 +432,18 @@ mod tests {
                     let shown = b.editor.show(ui, &mut b.text, false);
                     b.rect = shown.response.rect;
                     b.changed |= shown.changed;
+                    b.cursor = shown.cursor;
+                    // A row as egui-pop's `geometry` measures it, in the
+                    // theme the editor is drawn in.
+                    let palette = crate::theme::palette(ui.ctx());
+                    let theme = theme_for(ui.ctx(), &palette, crate::theme::code_colors());
+                    (b.row, b.digit, b.pad) = theme.show(ui, |ui| {
+                        let font = egui::TextStyle::Monospace.resolve(ui.style());
+                        let (row, digit) = ui.fonts_mut(|f| {
+                            (f.row_height(&font).ceil() + 2.0, f.glyph_width(&font, '0'))
+                        });
+                        (row, digit, Tokens::of(ui.ctx()).space.s)
+                    });
                 },
                 state,
             );
@@ -361,20 +451,15 @@ mod tests {
         h
     }
 
-    /// A row's height and the gutter's fold column, measured as egui-pop
-    /// measures them (its `geometry`), for this file's number of lines.
+    /// A row's height, and the middle of the gutter's fold arrow on
+    /// `line`, placed as egui-pop places them (its `geometry`), for a file
+    /// of under a hundred lines.
     fn row_height(h: &Harness<'_, Bench>) -> f32 {
-        let font = egui::TextStyle::Monospace.resolve(&h.ctx.global_style());
-        h.ctx.fonts_mut(|f| f.row_height(&font).ceil() + 2.0)
+        h.state().row
     }
 
     fn fold_arrow(h: &Harness<'_, Bench>, line: usize) -> Pos2 {
-        let font = egui::TextStyle::Monospace.resolve(&h.ctx.global_style());
-        let digit = h.ctx.fonts_mut(|f| f.glyph_width(&font, '0'));
-        // Kognit's theme changes colours only, so the spacing is egui-pop's.
-        let pad = Tokens::new(Themes::default().resolve(&ThemeSpec::new("pop-dark")))
-            .space
-            .s;
+        let (digit, pad) = (h.state().digit, h.state().pad);
         let row = row_height(h);
         let column = (row * 0.9).round();
         let numbers = 2.0 * digit + pad; // two digits at least
@@ -483,5 +568,25 @@ mod tests {
         );
         assert_eq!(h.state().editor.caret().cursor, 5);
         assert!(!h.state().changed, "not the user's change");
+    }
+
+    #[test]
+    fn the_cursor_is_reported_where_it_is_drawn() {
+        // Go to line's flash is drawn on the row the editor reports.
+        let mut h = bench(CODE);
+        assert_eq!(h.state().cursor, None, "no keyboard, no cursor");
+        let b_line = CODE.find("b = 1").unwrap();
+        h.state_mut().editor.select(b_line, b_line);
+        h.run_steps(3);
+        let cursor = h
+            .state()
+            .cursor
+            .expect("the cursor, once it has the keyboard");
+        let row = row_height(&h);
+        let top = h.state().rect.min.y + 4.0 * row;
+        assert!(
+            cursor.top() >= top && cursor.bottom() <= top + row,
+            "{cursor:?} in line 4's row from {top}"
+        );
     }
 }

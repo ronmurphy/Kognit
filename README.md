@@ -388,7 +388,8 @@ built on egui-pop's code editor. Blocks fold: click the arrow by a line
 number (or Ctrl+Shift+[ to fold and Ctrl+Shift+] to unfold where the
 cursor is), and a folded block shows `…`. Matching brackets are marked,
 and only the lines on screen are drawn, so long files stay quick. It
-uses your theme's colours. It is being tried out, so it is off by
+uses your theme's colours and Settings ▸ Code colours (Quiet without its
+bold and italic: the new editor colours code but has no bold). It is being tried out, so it is off by
 default: Find, Go to line, the Ln/Col display and the selection (for
 "Attach selection" and the agent) and the right-click menu work with
 it; the minimap does not yet, and Ctrl+Z inside it undoes in its own
