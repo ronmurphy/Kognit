@@ -1,0 +1,471 @@
+//! Completion and hover in the new code editor (`pop_editor.rs`), from
+//! the project's language server (`lsp.rs`).
+//!
+//! egui-pop's editor asks an "assist provider" while code is typed: for
+//! completions as a word grows or after `.` and `::`, and for what is
+//! under the pointer when it rests. This one asks the language server the
+//! project names for the file in `kognit.toml`, when that server is
+//! running. It never starts one: starting runs a program the project
+//! names, which Kognit asks the user about first (the agent's card, or
+//! Tools ▸ Start Language Server). With no server, or when it has no
+//! answer in time, completion offers the file's own words, as egui-pop
+//! does by itself.
+//!
+//! The editor's requests come on the interface thread and must not wait
+//! there, so each is sent to the server and its answer awaited on the
+//! tokio runtime; egui-pop takes the reply from any thread and shows it
+//! at the next frame (dropping it if the text has moved on).
+
+use std::time::Duration;
+
+use egui_pop_editors::assist::{
+    self, AssistProvider, CompletionItem, Hover, ItemKind, Reply, Request, WordCompletion,
+};
+use egui_pop_editors::buffer::{Pos, Span};
+use serde_json::Value;
+
+use crate::lsp::{char_column, Live, QueryKind};
+
+/// How long a completion may take before the words are offered instead.
+/// A server still reading the project keeps questions until it is ready.
+const COMPLETION_WAIT: Duration = Duration::from_secs(3);
+/// How long a hover may take before nothing is shown.
+const HOVER_WAIT: Duration = Duration::from_secs(3);
+/// The most completions shown.
+const MOST_ITEMS: usize = 200;
+
+/// The editor's assist provider: the language server, else the words.
+pub struct LspAssist {
+    /// The server the project names for this file, if any.
+    live: Option<Live>,
+    /// Where the answers are awaited.
+    runtime: tokio::runtime::Handle,
+    words: WordCompletion,
+}
+
+impl LspAssist {
+    pub fn new(live: Option<Live>, runtime: tokio::runtime::Handle) -> Self {
+        LspAssist {
+            live,
+            runtime,
+            words: WordCompletion::default(),
+        }
+    }
+
+    /// The file's own words for `request`, worked out now.
+    fn words_for(&mut self, request: &Request) -> Vec<CompletionItem> {
+        // `reply_here` makes a reply that is kept here instead of going
+        // to the editor, so the words can be handed on later.
+        let (answer, reply) = assist::reply_here(request);
+        self.words.complete(request, reply);
+        answer.take().unwrap_or_default()
+    }
+}
+
+impl AssistProvider for LspAssist {
+    fn name(&self) -> String {
+        match &self.live {
+            Some(live) => format!("language server ({})", live.command()),
+            None => "words".into(),
+        }
+    }
+
+    fn trigger_characters(&self) -> Vec<char> {
+        // After `.` (a field, a method) and `::` (a path), a server has
+        // names to offer; the words alone have nothing to go on there.
+        if self.live.is_some() {
+            vec!['.', ':']
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn complete(&mut self, request: &Request, reply: Reply<Vec<CompletionItem>>) {
+        let words = self.words_for(request);
+        let asked = self.live.as_ref().and_then(|live| {
+            live.ask(
+                request.state.text(),
+                request.at.line,
+                request.at.col,
+                QueryKind::Completion,
+            )
+        });
+        let Some(answer) = asked else {
+            return reply.deliver(words);
+        };
+        self.runtime.spawn(async move {
+            let items = match tokio::time::timeout(COMPLETION_WAIT, answer).await {
+                Ok(Ok(Ok(result))) => completion_items(&result),
+                _ => Vec::new(),
+            };
+            // Nothing from the server (still loading, or nothing to say):
+            // the words, as without one.
+            reply.deliver(if items.is_empty() { words } else { items });
+        });
+    }
+
+    fn hover(&mut self, request: &Request, reply: Reply<Option<Hover>>) {
+        let line = request.state.lines(request.at.line, request.at.line + 1);
+        let asked = self.live.as_ref().and_then(|live| {
+            live.ask(
+                request.state.text(),
+                request.at.line,
+                request.at.col,
+                QueryKind::Hover,
+            )
+        });
+        let Some(answer) = asked else {
+            return reply.deliver(None);
+        };
+        let at_line = request.at.line;
+        self.runtime.spawn(async move {
+            let hover = match tokio::time::timeout(HOVER_WAIT, answer).await {
+                Ok(Ok(Ok(result))) => hover_of(&result, at_line, &line),
+                _ => None,
+            };
+            reply.deliver(hover);
+        });
+    }
+}
+
+/// The completions in a server's answer: a list, or `{ items: [...] }`.
+/// In the server's order (its `sortText`), at most `MOST_ITEMS`.
+pub fn completion_items(result: &Value) -> Vec<CompletionItem> {
+    let list = result
+        .as_array()
+        .or_else(|| result["items"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut items: Vec<(String, CompletionItem)> = list
+        .iter()
+        .filter_map(|item| {
+            let label = item["label"].as_str()?.trim().to_owned();
+            // What goes in: the edit's text, else the insert text, else
+            // the label. Format 2 is a snippet (`${1:name}`), which this
+            // editor cannot step through: its placeholders are kept as
+            // plain text.
+            let insert = item["textEdit"]["newText"]
+                .as_str()
+                .or_else(|| item["insertText"].as_str())
+                .unwrap_or(&label)
+                .to_owned();
+            let insert = if item["insertTextFormat"] == 2 {
+                plain_snippet(&insert)
+            } else {
+                insert
+            };
+            let sort = item["sortText"].as_str().unwrap_or(&label).to_owned();
+            let completion = CompletionItem::new(label)
+                .insert(insert)
+                .detail(item["detail"].as_str().unwrap_or("").trim())
+                .kind(item_kind(item["kind"].as_u64().unwrap_or(0)));
+            Some((sort, completion))
+        })
+        .collect();
+    // `sort_by` keeps the server's order among equal keys.
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    items
+        .into_iter()
+        .map(|(_, item)| item)
+        .take(MOST_ITEMS)
+        .collect()
+}
+
+/// The protocol's kinds of completion (numbers), in egui-pop's fewer.
+fn item_kind(kind: u64) -> ItemKind {
+    match kind {
+        2 => ItemKind::Method,
+        3 | 4 => ItemKind::Function, // function, constructor
+        5 | 10 => ItemKind::Field,   // field, property
+        6 => ItemKind::Variable,
+        7 | 8 | 13 | 22 | 25 => ItemKind::Type, // class, interface, enum, struct, type parameter
+        9 => ItemKind::Module,
+        14 => ItemKind::Keyword,
+        15 => ItemKind::Snippet,
+        20 | 21 => ItemKind::Constant, // enum member, constant
+        _ => ItemKind::Text,
+    }
+}
+
+/// A snippet as plain text: `${1:name}` becomes `name`, and the tab
+/// stops (`$0`, `$1`) go.
+fn plain_snippet(snippet: &str) -> String {
+    let mut out = String::new();
+    let mut chars = snippet.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            // An escaped character stands for itself.
+            '\\' => {
+                if let Some(next) = chars.next() {
+                    out.push(next);
+                }
+            }
+            '$' if chars.peek() == Some(&'{') => {
+                chars.next();
+                // Skip the number and the colon; keep the placeholder up
+                // to its closing brace.
+                while chars.peek().is_some_and(|c| c.is_ascii_digit()) {
+                    chars.next();
+                }
+                if chars.peek() == Some(&':') {
+                    chars.next();
+                }
+                let mut depth = 1;
+                let mut inner = String::new();
+                for c in chars.by_ref() {
+                    match c {
+                        '{' => depth += 1,
+                        '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    inner.push(c);
+                }
+                // A placeholder can hold another: made plain the same way.
+                out.push_str(&plain_snippet(&inner));
+            }
+            '$' if chars.peek().is_some_and(|c| c.is_ascii_digit()) => {
+                while chars.peek().is_some_and(|c| c.is_ascii_digit()) {
+                    chars.next();
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// What a hover answer says, for the editor's hover box: its first code
+/// block (a signature, a type) in the code font, the rest as text. `line`
+/// is the text of line `at_line`, to turn the answer's range (counted in
+/// UTF-16) into characters.
+pub fn hover_of(result: &Value, at_line: usize, line: &str) -> Option<Hover> {
+    let contents = &result["contents"];
+    // The answer is a `{kind, value}`, a plain string, a `{language,
+    // value}`, or a list of those.
+    let piece = |v: &Value| -> String {
+        if let Some(s) = v.as_str() {
+            s.to_owned()
+        } else if let Some(language) = v["language"].as_str() {
+            format!("```{language}\n{}\n```", v["value"].as_str().unwrap_or(""))
+        } else {
+            v["value"].as_str().unwrap_or("").to_owned()
+        }
+    };
+    let markdown = match contents.as_array() {
+        Some(list) => list.iter().map(piece).collect::<Vec<_>>().join("\n\n"),
+        None => piece(contents),
+    };
+    let (code, text) = split_hover(&markdown);
+    if code.is_none() && text.is_empty() {
+        return None;
+    }
+    // The range it is about, on the hovered line only.
+    let span = result["range"].as_object().and_then(|range| {
+        let start = &range["start"];
+        let end = &range["end"];
+        let on_line = |p: &Value| p["line"].as_u64() == Some(at_line as u64);
+        if !(on_line(start) && on_line(end)) {
+            return None;
+        }
+        let col = |p: &Value| char_column(line, p["character"].as_u64().unwrap_or(0) as usize);
+        Some(Span::new(
+            Pos::new(at_line, col(start)),
+            Pos::new(at_line, col(end)),
+        ))
+    });
+    Some(Hover { text, code, span })
+}
+
+/// A hover's Markdown cut in two: the code blocks before the first rule
+/// (`---`), which say what the thing is (its module, its signature), to
+/// be shown in the code font; and the rest (its documentation), with the
+/// rules and the fences dropped. With no code before a rule, all of it
+/// is text.
+fn split_hover(markdown: &str) -> (Option<String>, String) {
+    let mut code: Vec<&str> = Vec::new();
+    let mut text: Vec<&str> = Vec::new();
+    let mut in_fence = false;
+    let mut past_rule = false;
+    for line in markdown.lines() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if !in_fence && line.trim() == "---" {
+            past_rule = true;
+            continue;
+        }
+        if in_fence && !past_rule {
+            code.push(line);
+        } else {
+            text.push(line);
+        }
+    }
+    let code = code.join("\n").trim().to_owned();
+    let code = (!code.is_empty()).then_some(code);
+    (code, text.join("\n").trim().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn completions_are_read_from_either_form_of_answer() {
+        let item = |label: &str, sort: &str, kind: u64| json!({ "label": label, "sortText": sort, "kind": kind, "detail": " fn() " });
+        // A bare list, and a list in `items`; sorted by `sortText`.
+        let list = json!([item("len", "b", 2), item("is_empty", "a", 2)]);
+        let items = completion_items(&list);
+        assert_eq!(items[0].label, "is_empty");
+        assert_eq!(items[1].label, "len");
+        assert_eq!(items[0].kind, ItemKind::Method);
+        assert_eq!(items[0].detail, "fn()");
+        let wrapped = json!({ "isIncomplete": false, "items": [item("Vec", "a", 22)] });
+        let items = completion_items(&wrapped);
+        assert_eq!(items[0].kind, ItemKind::Type);
+        // What is inserted: the edit's text before the insert text.
+        let edited = json!([{
+            "label": "push(…)",
+            "insertText": "push",
+            "textEdit": { "newText": "push(${1:value})$0", "range": {} },
+            "insertTextFormat": 2
+        }]);
+        assert_eq!(completion_items(&edited)[0].text(), "push(value)");
+        assert!(completion_items(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn snippets_become_plain_text() {
+        assert_eq!(
+            plain_snippet("fn ${1:name}(${2}) {\n    $0\n}"),
+            "fn name() {\n    \n}"
+        );
+        assert_eq!(plain_snippet("vec![${1:${2:a}, b}]"), "vec![a, b]");
+        assert_eq!(plain_snippet("cost \\$5"), "cost $5");
+    }
+
+    #[test]
+    fn a_hover_shows_its_signature_as_code() {
+        // rust-analyzer's way: Markdown, a code block, a rule, the docs.
+        let answer = json!({
+            "contents": {
+                "kind": "markdown",
+                "value": "```rust\nkognit::lsp\n```\n\n```rust\npub fn utf16_column(line: &str, column: usize) -> usize\n```\n\n---\n\nA column in characters."
+            },
+            "range": { "start": { "line": 3, "character": 4 }, "end": { "line": 3, "character": 16 } }
+        });
+        let line = "    utf16_column(x, 1)";
+        let hover = hover_of(&answer, 3, line).expect("a hover");
+        assert_eq!(
+            hover.code.as_deref(),
+            Some("kognit::lsp\npub fn utf16_column(line: &str, column: usize) -> usize")
+        );
+        assert_eq!(hover.text, "A column in characters.");
+        assert_eq!(hover.span, Some(Span::new(Pos::new(3, 4), Pos::new(3, 16))));
+        // Plain strings, and nothing.
+        let plain = hover_of(&json!({ "contents": "i32" }), 0, "").unwrap();
+        assert_eq!((plain.code, plain.text.as_str()), (None, "i32"));
+        assert!(hover_of(&json!({ "contents": "" }), 0, "").is_none());
+        assert!(hover_of(&Value::Null, 0, "").is_none());
+    }
+
+    #[test]
+    fn columns_convert_between_characters_and_utf16() {
+        // `é` is one unit, `🦀` two.
+        let line = "é🦀x";
+        assert_eq!(crate::lsp::utf16_column(line, 2), 3);
+        assert_eq!(char_column(line, 3), 2);
+        assert_eq!(char_column(line, 99), 3);
+    }
+
+    /// A project whose kognit.toml names the fake server
+    /// (`tools/fake-lsp.py`) for `.rs` files, with one file in it.
+    fn fake_project(name: &str, code: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("kognit-lsp-assist-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let server =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/fake-lsp.py");
+        let toml = format!(
+            "[language_servers.rust]\ncommand = \"python3\"\nargs = [{:?}]\nextensions = [\"rs\"]\n",
+            server.canonicalize().unwrap().display().to_string()
+        );
+        std::fs::write(dir.join(crate::workspace::PROJECT_CONFIG), toml).unwrap();
+        let file = dir.join("main.rs");
+        std::fs::write(&file, code).unwrap();
+        (dir, file)
+    }
+
+    /// Ask `ask` with a reply kept here, and wait for the answer.
+    fn answer_of<T>(request: &Request, ask: impl FnOnce(Reply<T>)) -> Option<T> {
+        let (answer, reply) = assist::reply_here(request);
+        ask(reply);
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < until {
+            if let Some(value) = answer.take() {
+                return Some(value);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        None
+    }
+
+    #[test]
+    fn completion_and_hover_come_from_the_running_server() {
+        let code = "fn reload_all() {}\nfn main() {\n    rel\n}\n";
+        let (dir, file) = fake_project("live", code);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let live = crate::lsp::Live::for_file(&dir, &file).expect("the project names a server");
+        let state = egui_pop_editors::EditorState::new("main.rs", code);
+        let request = |line, col, trigger| Request {
+            id: assist::RequestId(1),
+            editor: "main.rs".into(),
+            state: state.clone(),
+            version: state.version(),
+            at: Pos::new(line, col),
+            trigger,
+        };
+        let typing = request(2, 7, assist::Trigger::Typing);
+
+        // Not running: the file's words, and no hover.
+        assert!(!live.is_running());
+        let mut provider = LspAssist::new(Some(live.clone()), runtime.handle().clone());
+        let words = answer_of(&typing, |r| provider.complete(&typing, r)).unwrap();
+        assert_eq!(
+            words.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
+            ["reload_all"]
+        );
+        let over_main = request(1, 4, assist::Trigger::Explicit);
+        assert_eq!(
+            answer_of(&over_main, |r| provider.hover(&over_main, r)),
+            Some(None)
+        );
+
+        // Started (as Tools ▸ Start Language Server does): its answers.
+        {
+            let _inside = runtime.enter();
+            crate::lsp::start_for_file(&live, None).unwrap();
+        }
+        assert!(live.is_running());
+        let items = answer_of(&typing, |r| provider.complete(&typing, r)).unwrap();
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, ["main", "reload_all", "answer_to_everything"]);
+        assert_eq!(items[2].kind, ItemKind::Constant);
+        let hover = answer_of(&over_main, |r| provider.hover(&over_main, r))
+            .flatten()
+            .expect("a hover over `main`");
+        assert_eq!(hover.code.as_deref(), Some("fn main()"));
+        assert_eq!(hover.text, "A fake hover.");
+        assert_eq!(hover.span, Some(Span::new(Pos::new(1, 3), Pos::new(1, 7))));
+
+        crate::lsp::stop_for_other_folders(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

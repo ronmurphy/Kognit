@@ -2246,6 +2246,7 @@ impl KognitApp {
                     ui.close();
                 }
                 ui.separator();
+                self.language_server_item(ui);
                 if ui
                     .add_enabled(has_folder, egui::Button::new("Add a tool…"))
                     .on_hover_text(
@@ -2557,8 +2558,18 @@ impl KognitApp {
         self.editor.indent_guides = self.settings.indent_guides;
         self.editor.minimap = self.settings.minimap;
         self.editor.new_editor = self.settings.new_code_editor;
-        // And its problem count: what the last check found in this file.
-        self.editor.problem_counts = self.problems_in_open_file();
+        // And its problems: what the last check found in this file (the
+        // count in the header; the new editor underlines them).
+        let problems = self.problems_in_open_file();
+        let count = |level: &str| problems.iter().filter(|d| d.level == level).count();
+        self.editor.problem_counts = (count("error"), count("warning"));
+        self.editor.problems = problems;
+        // The project and the runtime, for the new editor's completion
+        // from the language server.
+        self.editor.project = self
+            .files
+            .root()
+            .map(|root| (root.to_path_buf(), self.rt.handle().clone()));
         if std::mem::take(&mut self.editor.problems_clicked) {
             self.settings.terminal_open = true;
             crate::layout::activate(&mut self.layout, crate::layout::Pane::Problems);
@@ -2567,21 +2578,58 @@ impl KognitApp {
 
     /// How many errors and warnings the Problems tab holds for the file in
     /// the editor. A diagnostic names its file relative to the folder.
-    fn problems_in_open_file(&self) -> (usize, usize) {
-        let (Some(root), Some(path)) = (self.files.root(), self.editor.doc.path()) else {
-            return (0, 0);
+    /// Tools ▸ Start Language Server: start the server `kognit.toml`
+    /// names for the open file, so the new code editor completes and
+    /// shows hovers from it. Like a project tool, one click starts it
+    /// and the command is on hover (the agent's start asks on a card,
+    /// as the agent is the one asking).
+    fn language_server_item(&mut self, ui: &mut egui::Ui) {
+        let live = match (self.files.root(), self.editor.doc.path()) {
+            (Some(root), Some(path)) => crate::lsp::Live::for_file(root, path),
+            _ => None,
         };
-        let (mut errors, mut warnings) = (0, 0);
-        for d in &self.bottom.problems {
-            if root.join(&d.file) == path {
-                match d.level.as_str() {
-                    "error" => errors += 1,
-                    "warning" => warnings += 1,
-                    _ => {}
-                }
-            }
+        let Some(live) = live else {
+            ui.add_enabled(false, egui::Button::new("Start Language Server"))
+                .on_disabled_hover_text(
+                    "The project's kognit.toml names no language server for this file \
+                     ([language_servers.<name>] with a command and extensions)",
+                );
+            return;
+        };
+        if live.is_running() {
+            ui.add_enabled(false, egui::Button::new("Language Server Running"))
+                .on_disabled_hover_text(format!(
+                    "{} is running: the new code editor completes and shows hovers from it",
+                    live.command()
+                ));
+            return;
         }
-        (errors, warnings)
+        let hover = format!(
+            "Start {} for this project, for completion and hovers in the new code \
+             editor. It reads the project first (its row in the Tasks pane).",
+            live.command()
+        );
+        if ui.button("Start Language Server").on_hover_text(hover).clicked() {
+            // Its reading tasks run on the runtime: enter it to start them.
+            let _inside = self.rt.enter();
+            self.status = match crate::lsp::start_for_file(&live, Some(&self.tasks)) {
+                Ok(()) => format!("Started {}: it is reading the project", live.command()),
+                Err(why) => why,
+            };
+            ui.close();
+        }
+    }
+
+    fn problems_in_open_file(&self) -> Vec<crate::shell::Diagnostic> {
+        let (Some(root), Some(path)) = (self.files.root(), self.editor.doc.path()) else {
+            return Vec::new();
+        };
+        self.bottom
+            .problems
+            .iter()
+            .filter(|d| root.join(&d.file) == path)
+            .cloned()
+            .collect()
     }
 
     /// A jump within Kognit is about to move the cursor (a link, a row in

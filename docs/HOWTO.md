@@ -329,6 +329,18 @@ After that it keeps running and answers at once. It has a row in the
 **Tasks** tab, with **Stop**; it also stops by itself when you close
 Kognit, open another folder, or fifteen minutes pass without a question.
 
+### Get completions as you type
+
+Tick **View ▸ New code editor**. As you type a name, a list of
+completions opens: arrows to choose, Enter or Tab to take one, Escape to
+close it, Ctrl+Space to ask for it. Rest the pointer on a name to see
+what it is. With nothing more, the list offers the words already in the
+file. For real completions (methods after a `.`, a function's
+signature), name a language server in `kognit.toml` (see above) and
+pick **Tools ▸ Start Language Server**; it reads the project first
+(a while, the first time). Problems from the last check are underlined
+in red and yellow; rest the pointer on one for its message.
+
 ### Give a project's commands their own settings
 
 A project can ask for the same environment variables on every command

@@ -14,7 +14,9 @@
 //! changes quickly, so an update is a deliberate step (TASKLIST.md).
 
 use egui_pop_core::theme::{ScopedTheme, ThemeSpec, Themes, Tokens};
+use egui_pop_editors::assist::AssistProvider;
 use egui_pop_editors::buffer::Pos;
+use egui_pop_editors::markers::{Diagnostic, Severity};
 use egui_pop_editors::selection::Selection;
 use egui_pop_editors::{CodeEditor, EditorState, Signal};
 use serde_json::json;
@@ -44,17 +46,63 @@ pub struct PopEditor {
     /// that asked (Enter in Find or Go to line) would reach the editor in
     /// the same frame and type over the selection.
     focus: Option<bool>,
+    /// Whether it completes and shows hovers (it has a provider).
+    assisted: bool,
+    /// The problems it was last given, to give it new ones only when they
+    /// change.
+    problems: Vec<crate::shell::Diagnostic>,
 }
 
 impl PopEditor {
     /// An editor for the file `name` (its path, or "untitled"), coloured
-    /// as `language` (an extension or a file name).
-    pub fn new(name: &str, language: &str, text: &str) -> Self {
+    /// as `language` (an extension or a file name). `assist` answers its
+    /// completions and hovers (`lsp_assist.rs`); with none, it has neither.
+    pub fn new(
+        name: &str,
+        language: &str,
+        text: &str,
+        assist: Option<Box<dyn AssistProvider>>,
+    ) -> Self {
+        let mut state = EditorState::new(name, text).language(language);
+        let assisted = assist.is_some();
+        if let Some(provider) = assist {
+            state = state.assist(provider);
+        }
         PopEditor {
-            state: EditorState::new(name, text).language(language),
+            state,
             synced: text.to_owned(),
             focus: None,
+            assisted,
+            problems: Vec::new(),
         }
+    }
+
+    /// Underline the checker's problems in this file (`shell.rs`'s, with
+    /// lines and columns from 1; a column of 0 is the whole line), with
+    /// their messages shown on hover.
+    pub fn set_problems(&mut self, problems: &[crate::shell::Diagnostic]) {
+        if self.problems == problems {
+            return;
+        }
+        self.problems = problems.to_vec();
+        let text = &self.synced;
+        let marks = problems
+            .iter()
+            .filter(|p| p.line > 0)
+            .map(|p| {
+                let line = text.split('\n').nth(p.line - 1).unwrap_or("");
+                let severity = match p.level.as_str() {
+                    "error" => Severity::Error,
+                    "warning" => Severity::Warning,
+                    _ => Severity::Info,
+                };
+                let mut mark = Diagnostic::new(p.line - 1, severity, p.message.clone());
+                mark.columns = Some(underlined(line, p.col));
+                mark
+            })
+            .collect();
+        // No app handle: egui-pop's command runs here and now.
+        let _ = self.state.set_diagnostics(None, marks);
     }
 
     /// The file it was made for.
@@ -67,11 +115,13 @@ impl PopEditor {
     /// written back to `text`.
     pub fn show(&mut self, ui: &mut egui::Ui, text: &mut String, read_only: bool) -> Shown {
         if *text != self.synced {
-            // `load` starts afresh (its undo history and folds go too),
-            // so the cursor is put back by hand.
+            // `load` starts afresh (its undo history, folds and
+            // underlines go too), so the cursor is put back by hand.
             let caret = self.caret();
             self.state.load(text);
             self.synced = text.clone();
+            // `load` drops the underlines too: given again next frame.
+            self.problems.clear();
             self.select(caret.cursor, caret.cursor);
         }
         match self.focus {
@@ -92,8 +142,8 @@ impl PopEditor {
                 .status(false)
                 // No breakpoints in Kognit: its gutter shows numbers and folds.
                 .markers(false)
-                // Completion comes later, from the language servers.
-                .assist(false)
+                // Completion and hover, when it was given a provider.
+                .assist(self.assisted)
                 .show(ui, &state)
         });
         let changed = out
@@ -145,6 +195,25 @@ impl PopEditor {
         self.state.set_selection(Selection::new(anchor, head));
         self.focus = Some(false);
     }
+}
+
+/// The characters to underline for a problem at `col` (from 1) of `line`:
+/// the word or the symbol there, or the whole line (its text, without
+/// the indent) when the column is 0 or past the end.
+fn underlined(line: &str, col: usize) -> (usize, usize) {
+    let chars: Vec<char> = line.chars().collect();
+    let start = col.saturating_sub(1);
+    if col == 0 || start >= chars.len() {
+        let indent = chars.iter().take_while(|c| c.is_whitespace()).count();
+        return (indent.min(chars.len()), chars.len().max(indent + 1));
+    }
+    let word = |c: &char| c.is_alphanumeric() || *c == '_';
+    let length = if word(&chars[start]) {
+        chars[start..].iter().take_while(|c| word(c)).count()
+    } else {
+        1
+    };
+    (start, start + length)
 }
 
 /// The line and column (both from 0, in characters) of a character
@@ -360,7 +429,7 @@ mod tests {
     #[test]
     fn the_cursor_is_read_and_set_in_characters() {
         let text = "one\ntwo\nthree\n";
-        let mut editor = PopEditor::new("a.txt", "txt", text);
+        let mut editor = PopEditor::new("a.txt", "txt", text, None);
         editor.select(4, 7);
         assert_eq!(
             editor.caret(),
@@ -412,7 +481,7 @@ mod tests {
 
     fn bench(text: &str) -> Harness<'static, Bench> {
         let state = Bench {
-            editor: PopEditor::new("a.py", "py", text),
+            editor: PopEditor::new("a.py", "py", text, None),
             text: text.to_owned(),
             rect: Rect::NOTHING,
             changed: false,
@@ -588,5 +657,64 @@ mod tests {
             cursor.top() >= top && cursor.bottom() <= top + row,
             "{cursor:?} in line 4's row from {top}"
         );
+    }
+
+    #[test]
+    fn problems_are_underlined_where_the_checker_put_them() {
+        // A word at its column; a symbol alone; the whole line (without
+        // its indent) when there is no column or it is past the end.
+        assert_eq!(underlined("    let total_count = 1;", 9), (8, 19));
+        assert_eq!(underlined("a + b", 3), (2, 3));
+        assert_eq!(underlined("    x();", 0), (4, 8));
+        assert_eq!(underlined("    x();", 99), (4, 8));
+        assert_eq!(underlined("", 0), (0, 1));
+
+        let problem = |line, col, level: &str| crate::shell::Diagnostic {
+            file: "a.py".into(),
+            line,
+            col,
+            level: level.into(),
+            message: format!("{level} here"),
+        };
+        let mut editor = PopEditor::new("a.py", "py", CODE, None);
+        editor.set_problems(&[problem(2, 5, "error"), problem(5, 0, "warning")]);
+        let marks = editor.state.diagnostics();
+        assert_eq!(marks.len(), 2);
+        assert_eq!(
+            (marks[0].line, marks[0].columns),
+            (1, Some((4, 7))),
+            "`one`"
+        );
+        assert_eq!(marks[0].severity, Severity::Error);
+        assert_eq!(marks[0].message, "error here");
+        assert_eq!(
+            (marks[1].line, marks[1].columns),
+            (4, Some((0, 5))),
+            "`b = 1`"
+        );
+        assert_eq!(marks[1].severity, Severity::Warning);
+
+        // A change from outside starts the editor afresh; the problems
+        // are given to it again.
+        let mut h = bench(CODE);
+        h.state_mut().editor.set_problems(&[problem(1, 1, "error")]);
+        h.state_mut().text = format!("# new\n{CODE}");
+        h.run_steps(2);
+        assert!(
+            h.state().editor.state.diagnostics().is_empty(),
+            "load drops them"
+        );
+        h.state_mut().editor.set_problems(&[problem(1, 1, "error")]);
+        assert_eq!(h.state().editor.state.diagnostics().len(), 1);
+    }
+
+    #[test]
+    fn an_editor_given_a_provider_assists() {
+        let words = Box::new(egui_pop_editors::assist::WordCompletion::default());
+        let editor = PopEditor::new("a.rs", "rs", "fn main() {}\n", Some(words));
+        assert!(editor.assisted);
+        assert_eq!(editor.state.assist_name().as_deref(), Some("words"));
+        let plain = PopEditor::new("a.md", "md", "# notes\n", None);
+        assert!(!plain.assisted);
     }
 }

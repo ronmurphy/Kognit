@@ -1,6 +1,6 @@
 //! The editor pane: a syntax-highlighted text area, or a Markdown preview.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
@@ -136,6 +136,12 @@ pub struct EditorPane {
     /// (set by the app each frame), shown in the header line; and whether
     /// the count was clicked (the app then shows the Problems tab).
     pub problem_counts: (usize, usize),
+    /// Those problems (from the last check), for the new editor to
+    /// underline. Set by the app each frame.
+    pub problems: Vec<crate::shell::Diagnostic>,
+    /// The open folder and the async runtime, for the new editor's
+    /// completion from the project's language server. Set by the app.
+    pub project: Option<(PathBuf, tokio::runtime::Handle)>,
     pub problems_clicked: bool,
     /// Draw indent guides (the View menu's setting, passed in by the app).
     pub indent_guides: bool,
@@ -172,6 +178,8 @@ impl EditorPane {
             nav_enabled: (false, false),
             nav_clicked: None,
             problem_counts: (0, 0),
+            problems: Vec::new(),
+            project: None,
             problems_clicked: false,
             indent_guides: true,
             minimap: false,
@@ -960,7 +968,29 @@ impl EditorPane {
                 .and_then(|p| p.file_name())
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "txt".into());
-            let mut pop = crate::pop_editor::PopEditor::new(&name, &language, &self.text);
+            // Completion and hover: from the project's language server
+            // when one is running, else the file's words. Not in prose
+            // (Markdown, plain text), where a list popping up while you
+            // write is in the way.
+            let prose = matches!(
+                self.doc
+                    .path()
+                    .and_then(|p| p.extension())
+                    .and_then(|e| e.to_str()),
+                None | Some("md" | "markdown" | "txt")
+            );
+            let assist = match &self.project {
+                Some((root, runtime)) if !prose => {
+                    let live = self
+                        .doc
+                        .path()
+                        .and_then(|path| crate::lsp::Live::for_file(root, path));
+                    let assist = crate::lsp_assist::LspAssist::new(live, runtime.clone());
+                    Some(Box::new(assist) as Box<dyn egui_pop_editors::assist::AssistProvider>)
+                }
+                _ => None,
+            };
+            let mut pop = crate::pop_editor::PopEditor::new(&name, &language, &self.text, assist);
             // Start where the old editor's cursor was.
             pop.select(self.caret.cursor, self.caret.cursor);
             self.pop = Some(pop);
@@ -973,6 +1003,7 @@ impl EditorPane {
         let Some(pop) = self.pop.as_mut() else {
             return;
         };
+        pop.set_problems(&self.problems);
         let shown = pop.show(ui, &mut self.text, read_only);
         if shown.changed {
             self.doc.set_text(&self.text);

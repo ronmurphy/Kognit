@@ -185,11 +185,15 @@ impl LanguageServerConfig {
     }
 }
 
-/// An LSP definition or reference query, at a one-based editor position.
+/// An LSP definition or reference query, at a one-based editor position;
+/// or, from the new code editor while the user types, completion or
+/// hover (`Live`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueryKind {
     Definition,
     References,
+    Completion,
+    Hover,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,13 +207,24 @@ impl QueryKind {
         match self {
             Self::Definition => "textDocument/definition",
             Self::References => "textDocument/references",
+            Self::Completion => "textDocument/completion",
+            Self::Hover => "textDocument/hover",
         }
+    }
+
+    /// Asked while the user types: answered at once, without waiting for
+    /// the server to settle after the text changed (servers take a
+    /// change and then a question in order).
+    fn interactive(self) -> bool {
+        matches!(self, Self::Completion | Self::Hover)
     }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Definition => "definition",
             Self::References => "references",
+            Self::Completion => "completion",
+            Self::Hover => "hover",
         }
     }
 }
@@ -271,6 +286,109 @@ pub fn needs_start(root: &Path, rel: &str) -> bool {
         Ok((language_id, server)) => running(&root, language_id, server).is_none(),
         Err(_) => false,
     }
+}
+
+/// The language server the project names for one file, for the new code
+/// editor's completion and hover. It never starts the server (that asks
+/// the user first): it asks only while one is running, started by the
+/// agent's questions or by Tools ▸ Start Language Server.
+#[derive(Debug, Clone)]
+pub struct Live {
+    root: PathBuf,
+    uri: String,
+    language_id: String,
+    document_language: String,
+    config: LanguageServerConfig,
+}
+
+impl Live {
+    /// The server for `file` (a path inside the project `root`), if the
+    /// project's `kognit.toml` names one for it.
+    pub fn for_file(root: &Path, file: &Path) -> Option<Live> {
+        let root = root.canonicalize().ok()?;
+        let file = file.canonicalize().ok()?;
+        let rel = file.strip_prefix(&root).ok()?;
+        let config = crate::workspace::load_project_config(&root);
+        let (language_id, server) = server_for_file(&config.language_servers, rel).ok()?;
+        server.validate(language_id).ok()?;
+        Some(Live {
+            uri: file_uri(&file).ok()?,
+            document_language: document_language(&file, language_id).to_owned(),
+            language_id: language_id.to_owned(),
+            config: server.clone(),
+            root,
+        })
+    }
+
+    /// The server's command, for messages.
+    pub fn command(&self) -> &str {
+        &self.config.command
+    }
+
+    /// Whether the server is running now.
+    pub fn is_running(&self) -> bool {
+        running(&self.root, &self.language_id, &self.config).is_some()
+    }
+
+    /// Ask the running server `kind` at `line` (from 0) and `column` (in
+    /// characters, from 0) of `text`. `None` when no server is running;
+    /// else where its raw answer will come.
+    pub fn ask(
+        &self,
+        text: String,
+        line: usize,
+        column: usize,
+        kind: QueryKind,
+    ) -> Option<oneshot::Receiver<Result<Value, String>>> {
+        let asks = running(&self.root, &self.language_id, &self.config)?;
+        let line_text = text.split('\n').nth(line).unwrap_or("");
+        let (reply, answer) = oneshot::channel();
+        let ask = Ask {
+            uri: self.uri.clone(),
+            position: json!({ "line": line, "character": utf16_column(line_text, column) }),
+            text,
+            language_id: self.document_language.clone(),
+            kind,
+            reply,
+        };
+        asks.send(ask).ok()?;
+        Some(answer)
+    }
+}
+
+/// A column in characters as the protocol counts it: UTF-16 units (an
+/// emoji is two).
+pub fn utf16_column(line: &str, column: usize) -> usize {
+    line.chars().take(column).map(char::len_utf16).sum()
+}
+
+/// A protocol column (UTF-16 units) back in characters.
+pub fn char_column(line: &str, utf16: usize) -> usize {
+    let mut units = 0;
+    for (i, c) in line.chars().enumerate() {
+        if units >= utf16 {
+            return i;
+        }
+        units += c.len_utf16();
+    }
+    line.chars().count()
+}
+
+/// Start the project's server for `file` at the user's word (Tools ▸
+/// Start Language Server), so the editor can ask it while typing. The
+/// server reads the project first; its row in the Tasks pane shows it.
+pub fn start_for_file(live: &Live, tasks: Option<&Tasks>) -> Result<(), String> {
+    if live.is_running() {
+        return Ok(());
+    }
+    start(
+        &live.root,
+        &live.language_id,
+        &live.config,
+        tasks,
+        Source::User,
+    )
+    .map(|_| ())
 }
 
 /// Stop the servers of every folder but `keep` (all of them, for `None`):
@@ -335,7 +453,7 @@ pub async fn query(
     let position = lsp_position(text, source_position.line, source_position.column)?;
     let asks = match running(&root, language_id, config) {
         Some(asks) => asks,
-        None => start(&root, language_id, config, tasks)?,
+        None => start(&root, language_id, config, tasks, Source::Api)?,
     };
     let (reply, answer) = oneshot::channel();
     let ask = Ask {
@@ -383,12 +501,14 @@ fn document_language<'a>(file: &Path, configured: &'a str) -> &'a str {
 
 /// Start the server and put it on the list. The process is started
 /// directly, never through a shell, with the same clean environment every
-/// command of Kognit's gets.
+/// command of Kognit's gets. `source` says in the Tasks pane who started
+/// it: the agent's question, or the user (Tools ▸ Start Language Server).
 fn start(
     root: &Path,
     language_id: &str,
     config: &LanguageServerConfig,
     tasks: Option<&Tasks>,
+    source: Source,
 ) -> Result<mpsc::UnboundedSender<Ask>, String> {
     let mut command = Command::new(&config.command);
     command
@@ -420,7 +540,7 @@ fn start(
     // A row in the Tasks pane, with a Stop button.
     let shown = format!("{} (language server: {language_id})", config.command);
     let task = tasks.map(|tasks| {
-        let id = tasks.start(&shown, Source::Api);
+        let id = tasks.start(&shown, source);
         (tasks.clone(), id, tasks.stop_signal(id))
     });
 
@@ -651,7 +771,16 @@ impl Server {
                 "textDocument": {
                     "synchronization": { "dynamicRegistration": false },
                     "definition": { "dynamicRegistration": false, "linkSupport": true },
-                    "references": { "dynamicRegistration": false }
+                    "references": { "dynamicRegistration": false },
+                    // Plain insert text: the new editor has no snippets.
+                    "completion": {
+                        "dynamicRegistration": false,
+                        "completionItem": { "snippetSupport": false }
+                    },
+                    "hover": {
+                        "dynamicRegistration": false,
+                        "contentFormat": ["plaintext", "markdown"]
+                    }
                 },
                 // "Tell me when you are working": what readiness is read from.
                                 "window": { "workDoneProgress": true },
@@ -735,7 +864,7 @@ impl Server {
         if self.habits.open_files {
             told |= self.show_project_files(&ask.uri).await?;
         }
-        if told {
+        if told && !ask.kind.interactive() {
             // The server has reading to do: let `ready` say when.
             self.state.last_change = Instant::now();
             self.queue.push_front(ask);
@@ -1051,6 +1180,8 @@ fn format_result(result: &Value, root: &Path, kind: QueryKind) -> Result<String,
     let nothing = || match kind {
         QueryKind::Definition => "The language server found no definition.".to_owned(),
         QueryKind::References => "The language server found no references.".to_owned(),
+        // The editor reads these answers itself (`lsp_assist.rs`).
+        QueryKind::Completion | QueryKind::Hover => "The language server found nothing.".to_owned(),
     };
     if result.is_null() || result.as_array().is_some_and(Vec::is_empty) {
         return Ok(nothing());

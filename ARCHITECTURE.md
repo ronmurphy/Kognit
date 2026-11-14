@@ -299,6 +299,23 @@ refuse questions while it does. So the design is:
   a server; only then is there an approval card (the MCP server works
   this out per call, since `NEED_APPROVAL` is a fixed list). A running
   server answers without asking.
+- **The new editor's completion and hover** (`lsp_assist.rs`). egui-pop
+  asks an `AssistProvider` while code is typed; Kognit's sends the
+  question to the running server through `Live` (the file's server
+  from `kognit.toml`, resolved once per editor) and awaits the answer
+  on the tokio runtime, as the request comes on the interface thread.
+  `Live` never starts a server: that runs a program the project names,
+  which the user starts (Tools ▸ Start Language Server, like a project
+  tool) or approves for the agent. These questions are `interactive`:
+  after a `didChange` they go straight out instead of to the back of
+  the queue to wait half a second for the server to settle (a server
+  takes messages in order, so it answers about the new text); before
+  the server has finished loading they still wait, up to three seconds,
+  and then the file's words are offered instead. Columns are converted
+  between characters and UTF-16 units both ways. Kognit declares no
+  snippet support; a snippet sent anyway is made plain text.
+  `tools/fake-lsp.py` is a small server for the tests and for trying
+  it by hand.
 - **Answers** are `path:line:column: the line of code`, paths from the
   project folder, with a count first for references and a per-file
   tally when there are more than a hundred. A location outside the
@@ -1544,6 +1561,14 @@ speed, at the cost of 17 crates (egui-pop's framework comes with it).
   keyboard, and a jump puts the cursor on the line. So `Shown::cursor`
   is that rectangle, and the band is drawn there; its clock starts when
   the line is in view, as the editor scrolls there smoothly.
+- **Assist and problems.** An editor for a code file (not Markdown or
+  plain text) gets `lsp_assist::LspAssist` as its provider (see
+  Language servers). The checker's problems for the file, which the app
+  hands the pane each frame, become egui-pop diagnostics: underlined
+  (the word at the column, or the line) with the message on hover. Only
+  a changed list is given again, and after `load` (which drops them).
+  egui-pop's gutter icons for them come only with its breakpoint
+  column, so the gutter stays as it is.
 - **Right-click menu.** `EditorPane::context_menu` is drawn on either
   editor's response, so the two have the same menu. Its look-ups are
   the app's (the Web and Code map panes), so it sets `lookup` and the

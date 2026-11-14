@@ -4,7 +4,6 @@ Finished items are taken off this list; `CHANGELOG.md` keeps what was done and w
 
 ## Next (agreed 2026-11-10)
 
-- [ ] Brad: file the Remote Control issue at https://github.com/agentclientprotocol/claude-agent-acp/issues/new (title and text in `docs/issues/claude-agent-acp-remote-control-reattach.md`)
 
 ## Later
 
@@ -14,7 +13,7 @@ Finished items are taken off this list; `CHANGELOG.md` keeps what was done and w
 ## New code editor (egui-pop, View ▸ New code editor)
 
 - [ ] later, not needed to switch: the minimap beside the new editor (needs its scroll position: ask egui-pop for it, or work it out from the cursor)
-- [ ] stage 4: completion from the language servers through egui-pop's assist provider; diagnostics from the checker in its gutter
+- [ ] later: icons for problems in the new editor's gutter (egui-pop draws them only with its breakpoint column, which Kognit has no use for; ask egui-pop for the one without the other); go to definition (F12) and signature help from the language server, which egui-pop's assist provider also asks for
 - [ ] stage 5: make it the default once it has been used day to day, and keep the old editor as the fallback
 - [ ] watch egui-pop-editors' releases (https://crates.io/crates/egui-pop-editors/versions, pinned at 0.9.0 with egui-pop-core 0.9.3): read what changed, move the pins in a commit of its own, and check folding, colours and Find in the test copy
 

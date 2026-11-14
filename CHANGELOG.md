@@ -9,7 +9,39 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-13
 
-### The new code editor in the Quiet code colours, and Go to line's flash in it - commit: pending
+### Completion and hovers in the new code editor, from the project's language server; the checker's problems underlined - commit: pending
+- Stage four. The new editor completes as you type and shows what is
+  under the pointer when it rests (`lsp_assist.rs`): from the language
+  server `kognit.toml` names for the file, when it is running; else the
+  file's words (egui-pop's own fallback). Not in Markdown and plain
+  text, where a list popping up while you write is in the way.
+- **Tools ▸ Start Language Server** starts the open file's server at
+  the user's word, like a project tool (the command on hover); the
+  editor never starts one itself, as that runs a program the project
+  names. Its row in the Tasks pane says it was the user's
+  (`Source::User`), not the assistant's.
+- `lsp.rs`: completion and hover join definition and references as
+  kinds of question; `Live` asks the running server for a file without
+  ever starting it; these interactive questions go out right after the
+  text is sent instead of waiting half a second for the server to
+  settle; Kognit tells servers it takes completions (no snippets) and
+  hovers. Columns go between characters and UTF-16 both ways.
+- The checker's problems in the open file are underlined in the new
+  editor (the word at the problem's column, or the line), with the
+  message on hover. egui-pop draws problem icons in the gutter only
+  beside its breakpoint column, so they wait for an egui-pop change
+  (TASKLIST.md).
+- Tests: a fake language server (`tools/fake-lsp.py`) answers a test
+  that asks before and after the server is started (the words, then
+  its completions in its order, and a hover with its range); reading
+  completion lists, snippets and hovers (rust-analyzer's Markdown);
+  columns in UTF-16; problems underlined where the checker put them and
+  given again after the text is reloaded. Live in the test copy with
+  the fake server: Tools ▸ Start Language Server, its row in Tasks,
+  typing `sc` listed `scoped_theme fn()`, Enter took it, and a hover
+  showed over a name.
+
+### The new code editor in the Quiet code colours, and Go to line's flash in it - commit: 7fde05c
 - Stage three, less the minimap: Brad would rather switch to the new
   editor sooner than wait for it, so the minimap is left for later (it
   needs the editor's scroll position all the time, which egui-pop does

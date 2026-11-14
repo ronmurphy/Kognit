@@ -31,6 +31,7 @@ mod imports;
 mod keep_awake;
 mod layout;
 mod lsp;
+mod lsp_assist;
 mod mcp;
 mod mcp_pane;
 mod memory;

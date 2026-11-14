@@ -277,6 +277,9 @@ The language server (exact answers, when the project names one):
   `extensions = ["rs"]`; typescript-language-server, pyright, gopls and
   clangd fit the same way). With none named for the file's ending, the
   tool says so: offer to add it, and use `code_map` meanwhile.
+- The same server gives the new code editor its completions and
+  hovers; the user can start it with Tools ▸ Start Language Server, and
+  then your questions find it running and ask no card.
 - The first question starts the server, after the user's card, and
   waits until it has read the project: about 15 seconds for a Rust
   project of Kognit's size, a couple for a JavaScript one, more for a
