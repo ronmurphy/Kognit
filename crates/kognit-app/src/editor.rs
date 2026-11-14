@@ -60,6 +60,11 @@ pub struct EditorPane {
     /// Mirror of `doc.text()` that egui's TextEdit can mutate directly.
     /// After each frame we push changes back into `doc`.
     text: String,
+    /// Draw code with the new editor (View ▸ New code editor, passed in by
+    /// the app): egui-pop's, with folding. See `pop_editor.rs`.
+    pub new_editor: bool,
+    /// This tab's new editor, made when it is first drawn.
+    pop: Option<crate::pop_editor::PopEditor>,
     pub mode: ViewMode,
     last_change: Option<Instant>,
     md_cache: CommonMarkCache,
@@ -136,6 +141,8 @@ impl EditorPane {
             minimap: false,
             minimap_scroll: None,
             suppress_shortcuts: false,
+            new_editor: false,
+            pop: None,
         }
     }
 
@@ -161,6 +168,10 @@ impl EditorPane {
             )));
         egui::TextEdit::store_state(ctx, id, state);
         ctx.memory_mut(|m| m.request_focus(id));
+        // The new editor keeps its own cursor: tell it too.
+        if let Some(pop) = &mut self.pop {
+            pop.select(start, end);
+        }
         self.caret = Caret {
             cursor: end,
             selection: (start != end).then_some((start, end)),
@@ -655,6 +666,12 @@ impl EditorPane {
     }
 
     fn text_edit(&mut self, ui: &mut egui::Ui, read_only: bool) {
+        if self.new_editor {
+            self.new_editor_ui(ui, read_only);
+            return;
+        }
+        // Back to the old editor: the new one's cursor goes with it.
+        self.pop = None;
         let language = language_for(self.doc.path()).to_owned();
         let palette = crate::theme::palette(ui.ctx());
         let mode = crate::theme::code_colors();
@@ -932,6 +949,52 @@ impl EditorPane {
             .is_some_and(|(_, since)| since.elapsed().as_secs_f32() >= 1.5)
         {
             self.flash = None;
+        }
+    }
+
+    /// The new code editor (`pop_editor.rs`) in place of the text area.
+    /// Kognit's text and cursor are kept in step with it each frame.
+    fn new_editor_ui(&mut self, ui: &mut egui::Ui, read_only: bool) {
+        let name = self
+            .doc
+            .path()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "untitled".into());
+        // A tab that now shows another file (an untitled tab reused) gets
+        // a new editor, coloured for that file's language.
+        if self.pop.as_ref().is_some_and(|p| p.name() != name) {
+            self.pop = None;
+        }
+        if self.pop.is_none() {
+            // egui-pop's highlighter takes an extension or a file name.
+            let language = self
+                .doc
+                .path()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "txt".into());
+            let mut pop = crate::pop_editor::PopEditor::new(&name, &language, &self.text);
+            // Start where the old editor's cursor was.
+            pop.select(self.caret.cursor, self.caret.cursor);
+            self.pop = Some(pop);
+        }
+        // `set_selection` has told the new editor already; it scrolls there.
+        self.pending_scroll = None;
+        let Some(pop) = self.pop.as_mut() else {
+            return;
+        };
+        if pop.show(ui, &mut self.text, read_only) {
+            self.doc.set_text(&self.text);
+            self.last_change = Some(Instant::now());
+        }
+        self.caret = pop.caret();
+        // As the old editor does: a pause in typing closes the undo group.
+        if self
+            .last_change
+            .is_some_and(|t| t.elapsed() > TYPING_GROUP_IDLE)
+        {
+            self.doc.end_edit_group();
+            self.last_change = None;
         }
     }
 

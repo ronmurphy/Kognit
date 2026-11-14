@@ -1878,6 +1878,20 @@ impl KognitApp {
                     ui.close();
                 }
                 if ui
+                    .button(format!("{} New code editor", tick(self.settings.new_code_editor)))
+                    .on_hover_text(
+                        "Edit code with the new editor: blocks fold (the arrows by the \
+                         line numbers, or Ctrl+Shift+[ and ]), matching brackets show, \
+                         and long files stay quick. Being tried out: Find, Go to line \
+                         and the selection work with it; the right-click menu and the \
+                         minimap do not yet.",
+                    )
+                    .clicked()
+                {
+                    self.toggle_setting(|s| &mut s.new_code_editor);
+                    ui.close();
+                }
+                if ui
                     .button(format!("{} Open files", tick(self.settings.show_open)))
                     .on_hover_text(
                         "The list of open documents. A pane of its own: drag its tab to \
@@ -2542,6 +2556,7 @@ impl KognitApp {
         self.editor.nav_enabled = (self.nav.can_go_back(), self.nav.can_go_forward());
         self.editor.indent_guides = self.settings.indent_guides;
         self.editor.minimap = self.settings.minimap;
+        self.editor.new_editor = self.settings.new_code_editor;
         // And its problem count: what the last check found in this file.
         self.editor.problem_counts = self.problems_in_open_file();
         if std::mem::take(&mut self.editor.problems_clicked) {

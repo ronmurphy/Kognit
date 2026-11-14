@@ -9,7 +9,33 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-13
 
-### Remote Control's old claude.ai sessions are archived, not left in the list - commit: pending
+### A new code editor with folding, as an option (View ▸ New code editor) - commit: pending
+- Brad asked for folding in the editor. egui's `TextEdit` cannot hide
+  lines; a trial put egui-pop-editors' `CodeEditor` in its place (in a
+  worktree, since removed), and it folded, kept Kognit's colours and
+  edited the document. `egui_code_editor`, the popular one, was ruled out
+  (keyword lists, no folding).
+- **View ▸ New code editor** (`new_code_editor`, off by default) draws
+  code with it (`pop_editor.rs`): folding by indentation (the gutter's
+  arrows, Ctrl+Shift+[ and ]), matching brackets, only the lines on
+  screen laid out. Its colours come from Kognit's palette through a
+  `ScopedTheme` around the editor only.
+- Stage one of the wiring: typing reaches the document (●, Save, undo
+  groups); a change from outside is loaded with the cursor kept; the
+  cursor and selection are read back each frame (Ln/Col, `get_selection`,
+  "Attach selection", lookups) and set by Find, Go to line and Select all,
+  which scroll there. The keyboard goes to the editor a frame after a
+  selection is set, else the Enter that pressed Find's Next types over
+  the match (found in the live test).
+- Not yet: the right-click menu, the minimap, the Quiet code colours,
+  completion. Versions pinned (`=0.9.0`, `=0.9.3`); TASKLIST.md has the
+  stages and the item to watch egui-pop's releases.
+- Tested: conversions between characters and line/column, the cursor
+  set and read, and the editor drawn in the palette's colours, as unit
+  tests; live in the test copy, a Rust file coloured, a block folded,
+  typing, Go to line 150 and Find, with the file left unmodified.
+
+### Remote Control's old claude.ai sessions are archived, not left in the list - commit: 7c288db
 - Brad found four sessions of the same name in claude.ai's list, most of
   them offline, and asked why a reopened chat does not resume its own.
 - The cause is Claude Code's ACP adapter: it turns Remote Control on with

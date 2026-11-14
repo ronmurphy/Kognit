@@ -39,6 +39,7 @@ mod new_project;
 mod notify;
 mod outline;
 mod palette;
+mod pop_editor;
 mod phone;
 mod project_tools;
 mod restart;

@@ -45,6 +45,11 @@ pub struct Settings {
     /// by default: it takes width from the text.
     #[serde(default)]
     pub minimap: bool,
+    /// Edit code with the new editor (View ▸ New code editor):
+    /// egui-pop's, with folding (`pop_editor.rs`). Off by default while
+    /// it is tried out.
+    #[serde(default)]
+    pub new_code_editor: bool,
     /// Draw indent guides in code (View ▸ Indent guides).
     #[serde(default = "default_true")]
     pub indent_guides: bool,
@@ -235,6 +240,7 @@ impl Default for Settings {
             terminal_open: false,
             show_files: true,
             minimap: false,
+            new_code_editor: false,
             indent_guides: true,
             format_on_save: false,
             show_open: true,

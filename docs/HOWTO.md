@@ -376,6 +376,13 @@ All Files**). If any have unsaved changes, it asks once: save them all,
 close without saving, or cancel. **Close saved** closes only the files
 with nothing unsaved. Right-click a file in the list for Close others.
 
+### Fold blocks of code
+
+Tick **View ▸ New code editor**. An arrow by a line number folds the
+block under it (Ctrl+Shift+[ folds where the cursor is, Ctrl+Shift+]
+unfolds); a folded block shows `…`. It is new, so the right-click menu
+and the minimap are not there yet; untick it to go back.
+
 ### Find a function or a heading in a file
 
 Click the **Outline** tab beside Files and Git. It lists the functions

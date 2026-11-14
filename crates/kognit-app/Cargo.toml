@@ -28,6 +28,11 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # "links" makes clicked hyperlinks open in the browser.
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "clipboard", "links", "inspection"] }
 egui = "0.37"
+# The new code editor (pop_editor.rs). Pinned: egui-pop is young and
+# changes quickly, so moving to a new version is a deliberate step
+# (see TASKLIST.md). https://crates.io/crates/egui-pop-editors
+egui-pop-editors = "=0.9.0"
+egui-pop-core = "=0.9.3"
 # syntect: syntax highlighting. all_loaders: lets egui show PNG/JPEG/SVG images.
 egui_extras = { version = "0.37", features = ["syntect", "all_loaders"] }
 # Renders Markdown (headings, lists, code blocks, images) inside egui.

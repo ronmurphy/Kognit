@@ -379,6 +379,19 @@ the editor, a thin bar per line, with a box over the part on screen;
 click or drag in it to scroll. It is off by default because it takes
 width from the text, and Kognit's editor shares the window with the chat.
 
+### New code editor (folding)
+
+**View ▸ New code editor** swaps the editor's text area for a new one
+built on egui-pop's code editor. Blocks fold: click the arrow by a line
+number (or Ctrl+Shift+[ to fold and Ctrl+Shift+] to unfold where the
+cursor is), and a folded block shows `…`. Matching brackets are marked,
+and only the lines on screen are drawn, so long files stay quick. It
+uses your theme's colours. It is being tried out, so it is off by
+default: Find, Go to line, the Ln/Col display and the selection (for
+"Attach selection" and the agent) work with it; the right-click menu and
+the minimap do not yet, and Ctrl+Z inside it undoes in its own history
+(Edit ▸ Undo is Kognit's).
+
 ### Outline
 
 The **Outline** tab, beside Files and Git, lists what is in the open

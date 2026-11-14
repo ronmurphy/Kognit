@@ -9,9 +9,15 @@ Finished items are taken off this list; `CHANGELOG.md` keeps what was done and w
 ## Later
 
 - [ ] language servers, what is left: GDScript (Godot's server is inside the editor and listens on a network port, so `lsp.rs` needs a second way to connect beside starting a program); a try with pyright, gopls and clangd, none of which is installed here; rename; the user's own go-to-definition in the editor (F12) from the same servers
-- [x] `code_map`: the names a language or framework calls for you, read from their documentation (Python's special methods, Django and Flask, Vue's and Svelte's lifecycle hooks, React's class methods, Godot's callbacks, test runners), so they stop showing as "unused"; each list in the code with a test and the documentation it came from
 - [ ] a node graph of the files: a node per file, a line where one uses another's code, thicker for more uses
-- [ ] code folding (waits for Kognit's own text view: egui's TextEdit, which the editor is built on, cannot hide lines; the Outline pane covers finding your way meanwhile)
+
+## New code editor (egui-pop, View ▸ New code editor)
+
+- [ ] stage 2: the right-click menu (Cut, Copy, Paste, Ask Claude about selection, look-ups) on the new editor
+- [ ] stage 3: the minimap and the jump flash beside the new editor; Kognit's Quiet code colours in it
+- [ ] stage 4: completion from the language servers through egui-pop's assist provider; diagnostics from the checker in its gutter
+- [ ] stage 5: make it the default once it has been used day to day, and keep the old editor as the fallback
+- [ ] watch egui-pop-editors' releases (https://crates.io/crates/egui-pop-editors/versions, pinned at 0.9.0 with egui-pop-core 0.9.3): read what changed, move the pins in a commit of its own, and check folding, colours and Find in the test copy
 
 ## Next (Brad and Gabe, 2026-11-11)
 - [x] Open pane: a Close all button in its header (and in the right-click menu), asking once about unsaved files

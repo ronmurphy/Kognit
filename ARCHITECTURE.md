@@ -1501,6 +1501,40 @@ object, so `tm_theme_xml` writes the same mapping as a `.tmTheme` plist and
 blocks so they recolour. The flavour is in Settings (`code_colors`) and in
 the theme store so a change bumps the generation.
 
+## The new code editor
+
+egui's `TextEdit`, which the editor is built on, can colour text but not
+hide lines, so it cannot fold. **View ▸ New code editor**
+(`new_code_editor`, off by default) puts egui-pop-editors' `CodeEditor`
+in its place (`pop_editor.rs`): its own text view, which lays out only
+the lines on screen, folds by indentation, matches brackets and
+highlights with syntect. It was tried against `egui_code_editor` (keyword
+lists, no folding) and writing our own view; it won on folding and
+speed, at the cost of 17 crates (egui-pop's framework comes with it).
+
+- **Colours.** egui-pop reads its colours from theme tokens (`editor.*`,
+  `syntax.*` and the general ones they fall back to). A `ScopedTheme`,
+  egui-pop's theme for one part of the window, is made from Kognit's
+  palette and wraps only the editor, so the rest of Kognit keeps its
+  look; it is made once per palette and kept in egui's memory. Kognit's
+  six code colours cover egui-pop's fourteen kinds.
+- **Text.** `EditorPane::text` stays the source the rest of Kognit
+  reads. A change typed in the editor is written to it and to the
+  document; a change from outside (a reload, Edit ▸ Undo, an agent's
+  edit) is loaded into the editor, which then starts afresh (its undo
+  history and folds go), with the cursor put back.
+- **Cursor.** egui-pop counts lines and columns in characters, as
+  `Caret` counts characters, so `pos_of` and `index_of` convert. After
+  each frame the caret is read back (the Ln/Col display, the selection
+  tools, "Attach selection"); `set_selection` (Find, Go to line, Select
+  all) also selects in the editor, which scrolls there. It takes the
+  keyboard a frame later: given at once, the Enter that asked would
+  reach it in the same frame and type over the selection.
+- **Pinned.** Cargo.toml asks for exact versions (`=0.9.0`): egui-pop is
+  weeks old and changes quickly. TASKLIST.md has the item to watch its
+  releases and the stages still to wire (the right-click menu, the
+  minimap, the Quiet colours, completion from the language servers).
+
 ## Theme
 
 Which palette is in use is a `Choice` (Settings `theme_palette`): built-in,
