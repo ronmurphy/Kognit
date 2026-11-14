@@ -305,7 +305,8 @@ refuse questions while it does. So the design is:
   from `kognit.toml`, resolved once per editor) and awaits the answer
   on the tokio runtime, as the request comes on the interface thread.
   `Live` never starts a server: that runs a program the project names,
-  which the user starts (Tools ▸ Start Language Server, like a project
+  which the user starts (Tools ▸ Start rust-analyzer and the like, one
+  item per server the project names, like a project
   tool) or approves for the agent. These questions are `interactive`:
   after a `didChange` they go straight out instead of to the back of
   the queue to wait half a second for the server to settle (a server

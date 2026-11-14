@@ -9,7 +9,18 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-13
 
-### What keeps running is listed apart in Tasks: "Running in the background" - commit: pending
+### Tools menu: an item for each language server the project names, whatever file is open - commit: pending
+- Brad, after installing: "Start Language Server" was greyed out. It
+  depended on the open file: only a file whose ending a server is named
+  for (`.rs` for rust-analyzer) could start one, so with a Markdown file
+  or the Welcome pane in front it was disabled. (Checked: for Kognit's
+  own `main.rs` it finds rust-analyzer.)
+- Now the Tools menu lists every server in `kognit.toml` by its
+  command: **Start rust-analyzer**, or "rust-analyzer Running", greyed,
+  once it is. `lsp::project_servers` and `lsp::start_named` replace the
+  open-file version.
+
+### What keeps running is listed apart in Tasks: "Running in the background" - commit: b745427
 - Brad noticed that a language server, once started, sits in the Tasks
   pane and the status bar's "● 1 command running" for as long as it
   runs, among commands that come and go. Tasks now have a `background`

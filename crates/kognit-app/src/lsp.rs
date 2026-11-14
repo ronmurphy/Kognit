@@ -291,7 +291,7 @@ pub fn needs_start(root: &Path, rel: &str) -> bool {
 /// The language server the project names for one file, for the new code
 /// editor's completion and hover. It never starts the server (that asks
 /// the user first): it asks only while one is running, started by the
-/// agent's questions or by Tools ▸ Start Language Server.
+/// agent's questions or by the Tools menu (Start rust-analyzer and the like).
 #[derive(Debug, Clone)]
 pub struct Live {
     root: PathBuf,
@@ -323,11 +323,6 @@ impl Live {
     /// The server's command, for messages.
     pub fn command(&self) -> &str {
         &self.config.command
-    }
-
-    /// Whether the server is running now.
-    pub fn is_running(&self) -> bool {
-        running(&self.root, &self.language_id, &self.config).is_some()
     }
 
     /// Ask the running server `kind` at `line` (from 0) and `column` (in
@@ -374,21 +369,41 @@ pub fn char_column(line: &str, utf16: usize) -> usize {
     line.chars().count()
 }
 
-/// Start the project's server for `file` at the user's word (Tools ▸
-/// Start Language Server), so the editor can ask it while typing. The
-/// server reads the project first; its row in the Tasks pane shows it.
-pub fn start_for_file(live: &Live, tasks: Option<&Tasks>) -> Result<(), String> {
-    if live.is_running() {
+/// The servers the project's `kognit.toml` names, by the name it gives
+/// them (`[language_servers.rust]`: "rust"), with their command and
+/// whether each is running now: for Tools ▸ Language Servers.
+pub fn project_servers(root: &Path) -> Vec<(String, String, bool)> {
+    let Ok(root) = root.canonicalize() else {
+        return Vec::new();
+    };
+    let config = crate::workspace::load_project_config(&root);
+    config
+        .language_servers
+        .iter()
+        .map(|(name, server)| {
+            let up = running(&root, name, server).is_some();
+            (name.clone(), server.command.clone(), up)
+        })
+        .collect()
+}
+
+/// Start the project's server `name` (`[language_servers.<name>]`) at the
+/// user's word, so the new code editor can ask it while typing. It reads
+/// the project first; its row in the Tasks pane shows it.
+pub fn start_named(root: &Path, name: &str, tasks: Option<&Tasks>) -> Result<(), String> {
+    let root = root
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve the project folder: {e}"))?;
+    let config = crate::workspace::load_project_config(&root);
+    let server = config
+        .language_servers
+        .get(name)
+        .ok_or_else(|| format!("kognit.toml names no language server `{name}`"))?;
+    server.validate(name)?;
+    if running(&root, name, server).is_some() {
         return Ok(());
     }
-    start(
-        &live.root,
-        &live.language_id,
-        &live.config,
-        tasks,
-        Source::User,
-    )
-    .map(|_| ())
+    start(&root, name, server, tasks, Source::User).map(|_| ())
 }
 
 /// Stop the servers of every folder but `keep` (all of them, for `None`):
@@ -502,7 +517,7 @@ fn document_language<'a>(file: &Path, configured: &'a str) -> &'a str {
 /// Start the server and put it on the list. The process is started
 /// directly, never through a shell, with the same clean environment every
 /// command of Kognit's gets. `source` says in the Tasks pane who started
-/// it: the agent's question, or the user (Tools ▸ Start Language Server).
+/// it: the agent's question, or the user (the Tools menu).
 fn start(
     root: &Path,
     language_id: &str,

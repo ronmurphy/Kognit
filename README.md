@@ -392,7 +392,7 @@ uses your theme's colours and Settings ▸ Code colours (Quiet without its
 bold and italic: the new editor colours code but has no bold). It
 completes as you type (Enter or Tab takes the choice, Ctrl+Space asks)
 and shows what is under the pointer when it rests: from the project's
-language server when one is running (Tools ▸ Start Language Server, see
+language server when one is running (Tools ▸ Start rust-analyzer, say; see
 `[language_servers]` below), else from the words of the file. The
 checker's problems are underlined, with the message on hover. It is being tried out, so it is off by
 default: Find, Go to line, the Ln/Col display and the selection (for
@@ -672,9 +672,10 @@ project folder, the first time the assistant asks about one of its
 files, and asks you first on a card: a language server reads the whole
 project and may run its build scripts. It then stays, with a row in the
 Tasks pane and a Stop button, until Kognit closes, another folder is
-opened, or fifteen minutes pass without a question. **Tools ▸ Start
-Language Server** starts the open file's server yourself (one click, as
-a project tool: the command is on its hover), for the new editor's
+opened, or fifteen minutes pass without a question. The **Tools**
+menu has an item for each server named here (**Start rust-analyzer**),
+to start it yourself (one click, as a project tool: the command is on
+its hover; "rust-analyzer Running" once it is), for the new editor's
 completion before the assistant has asked anything; the editor never
 starts one by itself. Two more keys are
 there for a server that needs them: `initialization_options` (a table

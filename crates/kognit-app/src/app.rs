@@ -2578,45 +2578,51 @@ impl KognitApp {
 
     /// How many errors and warnings the Problems tab holds for the file in
     /// the editor. A diagnostic names its file relative to the folder.
-    /// Tools ▸ Start Language Server: start the server `kognit.toml`
-    /// names for the open file, so the new code editor completes and
-    /// shows hovers from it. Like a project tool, one click starts it
-    /// and the command is on hover (the agent's start asks on a card,
-    /// as the agent is the one asking).
+    /// Tools ▸ Start rust-analyzer (and the like): the servers `kognit.toml` names,
+    /// one item each, whatever file is open, so the new code editor
+    /// completes and shows hovers from them. Like a project tool, one
+    /// click starts one and the command is on hover (the agent's start
+    /// asks on a card, as the agent is the one asking).
     fn language_server_item(&mut self, ui: &mut egui::Ui) {
-        let live = match (self.files.root(), self.editor.doc.path()) {
-            (Some(root), Some(path)) => crate::lsp::Live::for_file(root, path),
-            _ => None,
+        let Some(root) = self.files.root().map(Path::to_path_buf) else {
+            return;
         };
-        let Some(live) = live else {
+        let servers = crate::lsp::project_servers(&root);
+        if servers.is_empty() {
             ui.add_enabled(false, egui::Button::new("Start Language Server"))
                 .on_disabled_hover_text(
-                    "The project's kognit.toml names no language server for this file \
+                    "The project's kognit.toml names no language server \
                      ([language_servers.<name>] with a command and extensions)",
                 );
             return;
-        };
-        if live.is_running() {
-            ui.add_enabled(false, egui::Button::new("Language Server Running"))
-                .on_disabled_hover_text(format!(
-                    "{} is running: the new code editor completes and shows hovers from it",
-                    live.command()
-                ));
-            return;
         }
-        let hover = format!(
-            "Start {} for this project, for completion and hovers in the new code \
-             editor. It reads the project first (its row in the Tasks pane).",
-            live.command()
-        );
-        if ui.button("Start Language Server").on_hover_text(hover).clicked() {
-            // Its reading tasks run on the runtime: enter it to start them.
-            let _inside = self.rt.enter();
-            self.status = match crate::lsp::start_for_file(&live, Some(&self.tasks)) {
-                Ok(()) => format!("Started {}: it is reading the project", live.command()),
-                Err(why) => why,
-            };
-            ui.close();
+        for (name, command, up) in servers {
+            if up {
+                ui.add_enabled(false, egui::Button::new(format!("{command} Running")))
+                    .on_disabled_hover_text(format!(
+                        "The {name} language server is running: the new code editor \
+                         completes and shows hovers from it. Stop it in the Tasks pane."
+                    ));
+                continue;
+            }
+            let hover = format!(
+                "Start {command} ({name}) for this project, for completion and hovers \
+                 in the new code editor. It reads the project first (its row in the \
+                 Tasks pane)."
+            );
+            if ui
+                .button(format!("Start {command}"))
+                .on_hover_text(hover)
+                .clicked()
+            {
+                // Its reading tasks run on the runtime: enter it to start them.
+                let _inside = self.rt.enter();
+                self.status = match crate::lsp::start_named(&root, &name, Some(&self.tasks)) {
+                    Ok(()) => format!("Started {command}: it is reading the project"),
+                    Err(why) => why,
+                };
+                ui.close();
+            }
         }
     }
 

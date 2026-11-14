@@ -7,7 +7,7 @@
 //! project names for the file in `kognit.toml`, when that server is
 //! running. It never starts one: starting runs a program the project
 //! names, which Kognit asks the user about first (the agent's card, or
-//! Tools ▸ Start Language Server). With no server, or when it has no
+//! Tools ▸ Start <server>, e.g. Start rust-analyzer). With no server, or when it has no
 //! answer in time, completion offers the file's own words, as egui-pop
 //! does by itself.
 //!
@@ -501,7 +501,8 @@ mod tests {
         let typing = request(2, 7, assist::Trigger::Typing);
 
         // Not running: the file's words, and no hover.
-        assert!(!live.is_running());
+        let up = || crate::lsp::project_servers(&dir)[0].2;
+        assert!(!up());
         let mut provider = LspAssist::new(Some(live.clone()), runtime.handle().clone());
         let words = answer_of(&typing, |r| provider.complete(&typing, r)).unwrap();
         assert_eq!(
@@ -514,12 +515,12 @@ mod tests {
             Some(None)
         );
 
-        // Started (as Tools ▸ Start Language Server does): its answers.
+        // Started (as Tools ▸ Start rust-analyzer does): its answers.
         {
             let _inside = runtime.enter();
-            crate::lsp::start_for_file(&live, None).unwrap();
+            crate::lsp::start_named(&dir, "rust", None).unwrap();
         }
-        assert!(live.is_running());
+        assert!(up());
         let items = answer_of(&typing, |r| provider.complete(&typing, r)).unwrap();
         let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
         assert_eq!(labels, ["main", "reload_all", "answer_to_everything"]);

@@ -278,7 +278,8 @@ The language server (exact answers, when the project names one):
   clangd fit the same way). With none named for the file's ending, the
   tool says so: offer to add it, and use `code_map` meanwhile.
 - The same server gives the new code editor its completions and
-  hovers; the user can start it with Tools ▸ Start Language Server, and
+  hovers; the user can start it from the Tools menu (Start rust-analyzer
+  and the like), and
   then your questions find it running and ask no card.
 - The first question starts the server, after the user's card, and
   waits until it has read the project: about 15 seconds for a Rust
