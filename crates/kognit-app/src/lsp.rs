@@ -541,6 +541,8 @@ fn start(
     let shown = format!("{} (language server: {language_id})", config.command);
     let task = tasks.map(|tasks| {
         let id = tasks.start(&shown, source);
+        // It keeps running until stopped: listed with the background ones.
+        tasks.mark_background(id);
         (tasks.clone(), id, tasks.stop_signal(id))
     });
 

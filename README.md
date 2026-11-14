@@ -552,8 +552,12 @@ listed there under Saved, to come back to with a click (× forgets it).
 (`run_command`, tests, checks, git), an ACP agent's, and whatever your own
 shell tabs have in the foreground, each with a live clock and, once done,
 its exit code. A running one has a Stop button (Ctrl+C for your shells);
-clicking a row shows its output. The status bar says "● 1 command running"
-whenever something is, and clicking that opens the pane.
+clicking a row shows its output. What is meant to keep running (a
+language server, a background command, a project's server or game) is
+listed apart at the top, under **Running in the background**, so it does
+not get lost among commands that come and go. The status bar says "● 1
+command running" whenever a command is, and "◆ 1 in the background" for
+those; clicking either opens the pane.
 
 **Usage.** With an ACP agent running, the status bar shows small bars:
 how full its context window is ("ctx ▬▬ 62%"; near the limit Claude Code

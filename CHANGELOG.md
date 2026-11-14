@@ -9,7 +9,23 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-13
 
-### The new editor's hover box no longer covers the right-click menu, and reads as plain text - commit: pending
+### What keeps running is listed apart in Tasks: "Running in the background" - commit: pending
+- Brad noticed that a language server, once started, sits in the Tasks
+  pane and the status bar's "● 1 command running" for as long as it
+  runs, among commands that come and go. Tasks now have a `background`
+  mark: language servers get it as they start, and named background
+  commands (the agent's `start_command`, project tools, the user's from
+  the Tools menu) as they are named.
+- The Tasks pane lists the running ones first, under **Running in the
+  background** (oldest first, so they stay put), then **Commands**
+  (newest first). One that ends joins the commands.
+- The status bar counts them apart: "● 2 commands running" in the
+  accent as before, and a quieter "◆ 1 in the background"; either opens
+  the pane.
+- Test: counted apart, drawn in that order (read back from the
+  accessibility tree), and an ended one counted with the rest.
+
+### The new editor's hover box no longer covers the right-click menu, and reads as plain text - commit: e7f1481
 - Found by Brad on Kognit itself with rust-analyzer: resting on a name
   and right-clicking showed the hover box over the menu (the pointer
   still rested on the name, so egui-pop kept it). While the menu is

@@ -107,6 +107,10 @@ pub struct Task {
     stop: Option<oneshot::Sender<()>>,
     /// The Terminal pane tab this task runs in, if it is one of those.
     pub terminal: Option<u64>,
+    /// Meant to keep running (a language server, a background command,
+    /// a project's server or game): listed apart in the pane, above the
+    /// commands that run and end, and counted apart in the status bar.
+    pub background: bool,
 }
 
 impl Task {
@@ -182,6 +186,7 @@ impl Tasks {
             output_cut: false,
             stop: None,
             terminal: None,
+            background: false,
         });
         // Forget old finished tasks so the list stays a list, not a log.
         let finished = inner.list.iter().filter(|t| !t.is_running()).count();
@@ -311,11 +316,31 @@ impl Tasks {
         self.lock().list.iter().filter(|t| t.is_running()).count()
     }
 
+    /// How many are running: commands that run and end, and those meant
+    /// to keep running (`background`), apart.
+    pub fn running_split(&self) -> (usize, usize) {
+        let inner = self.lock();
+        let running = inner.list.iter().filter(|t| t.is_running());
+        let background = running.clone().filter(|t| t.background).count();
+        (running.count() - background, background)
+    }
+
+    /// Mark a task as meant to keep running (see `Task::background`).
+    pub fn mark_background(&self, id: TaskId) {
+        if let Some(t) = self.lock().list.iter_mut().find(|t| t.id == id) {
+            t.background = true;
+        }
+    }
+
     /// Give a task the name an agent will refer to it by. A name used
     /// before now means the new task (the old one has ended: the caller
     /// checks), and its read count starts again.
     pub fn set_name(&self, id: TaskId, name: &str) {
         let mut inner = self.lock();
+        // A named command is a background one: it keeps running.
+        if let Some(t) = inner.list.iter_mut().find(|t| t.id == id) {
+            t.background = true;
+        }
         inner.named.retain(|n| n.name != name);
         inner.named.push(Named {
             name: name.to_owned(),
@@ -528,7 +553,26 @@ impl TasksView {
                 .auto_shrink([false, true])
                 .max_height(ui.available_height() * if self.selected.is_some() { 0.5 } else { 1.0 })
                 .show(ui, |ui| {
-                    for t in list.iter().rev() {
+                    // What keeps running (language servers, background
+                    // commands) first, in a group of its own, oldest
+                    // first: it stays put while commands come and go
+                    // below. Once ended, it joins the others.
+                    let kept = |t: &&Task| t.background && t.is_running();
+                    let has_kept = list.iter().any(|t| kept(&t));
+                    if has_kept {
+                        crate::theme::pane_title(ui, p, "Running in the background");
+                    }
+                    let rows = list
+                        .iter()
+                        .filter(kept)
+                        .chain(list.iter().rev().filter(|t| !kept(t)));
+                    let mut titled = false;
+                    for t in rows {
+                        if has_kept && !titled && !kept(&t) {
+                            ui.add_space(6.0);
+                            crate::theme::pane_title(ui, p, "Commands");
+                            titled = true;
+                        }
                         self.task_row(ui, p, t, &mut actions);
                         if self.selected == Some(t.id) {
                             selected_output =
@@ -828,5 +872,50 @@ mod tests {
                 ("run-game".into(), "godot --path .".into())
             ]
         );
+    }
+
+    #[test]
+    fn what_keeps_running_is_counted_and_listed_apart() {
+        let tasks = Tasks::default();
+        tasks.start("cargo build", Source::Api);
+        let server = tasks.start("rust-analyzer (language server: rust)", Source::User);
+        tasks.mark_background(server);
+        let named = tasks.start("python3 -m http.server", Source::Api);
+        tasks.set_name(named, "web");
+        let done = tasks.start("echo hi", Source::Api);
+        tasks.finish(done, State::Exited(Some(0)));
+        assert_eq!(
+            tasks.running_split(),
+            (1, 2),
+            "a build; a server and a named one"
+        );
+
+        // Drawn: the background group first (oldest first), then the
+        // commands (newest first). Read back as the screen reader would
+        // (pane titles are drawn in capitals).
+        let mut view = TasksView::default();
+        let p = Palette::dark();
+        let shown = tasks.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(700.0, 400.0))
+            // Kognit's fonts, for the row's ● and ✓.
+            .with_context_setup(|ctx| {
+                crate::fonts::install_fonts(ctx);
+            })
+            .build_ui(move |ui| {
+                view.ui(ui, &p, &shown, &[]);
+            });
+        h.run();
+        use egui_kittest::kittest::Queryable;
+        let y = |text: &str| h.get_by_label_contains(text).rect().top();
+        assert!(y("RUNNING IN THE BACKGROUND") < y("rust-analyzer"));
+        assert!(y("rust-analyzer") < y("http.server"), "oldest first");
+        assert!(y("http.server") < y("COMMANDS"));
+        assert!(y("COMMANDS") < y("echo hi"));
+        assert!(y("echo hi") < y("cargo build"), "newest first");
+
+        // A background one that has ended joins the commands.
+        tasks.finish(server, State::Stopped);
+        assert_eq!(tasks.running_split(), (1, 1));
     }
 }

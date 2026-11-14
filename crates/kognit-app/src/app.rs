@@ -3460,7 +3460,10 @@ impl KognitApp {
                         self.status = msg;
                     }
                     ui.weak(&self.status);
-                    let running = self.tasks.running()
+                    // Commands that run and end, and what keeps running
+                    // (language servers, background commands), apart.
+                    let (commands, background) = self.tasks.running_split();
+                    let running = commands
                         + self
                             .shell_jobs
                             .iter()
@@ -3469,6 +3472,23 @@ impl KognitApp {
                     let mut open_tasks = false;
                     let mut open_usage = false;
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if background > 0 {
+                            // Quieter: these are meant to keep running.
+                            let text = format!("◆ {background} in the background");
+                            if ui
+                                .add(
+                                    egui::Label::new(egui::RichText::new(text).color(p.muted))
+                                        .sense(egui::Sense::click()),
+                                )
+                                .on_hover_text(
+                                    "Language servers and background commands: they keep \
+                                     running until stopped. Show the Tasks pane",
+                                )
+                                .clicked()
+                            {
+                                open_tasks = true;
+                            }
+                        }
                         if running > 0 {
                             // A quiet reminder that something is still going,
                             // wherever the Tasks pane is; click to see it.
