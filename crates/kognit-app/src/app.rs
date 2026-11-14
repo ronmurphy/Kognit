@@ -5398,6 +5398,9 @@ impl eframe::App for KognitApp {
         self.remember_open_chat();
         self.save_session();
         self.sync_saved_reviews();
+        // The agent turns Remote Control off before it goes, so its
+        // claude.ai session is archived, not left in the list offline.
+        self.chat.close_agent();
         // Nothing Kognit started is left running behind it.
         let stopped = crate::shell::stop_everything();
         if stopped > 0 {

@@ -28,7 +28,8 @@ Right after session/new and session/load it lists its slash commands
 adapter does when signed in with a claude.ai account; --no-commands leaves
 the list out. A prompt of `/remote-control <name>` (what Kognit sends by
 itself when the setting is on) or `/remote-control off` answers like Claude
-Code's adapter does. A
+Code's adapter does; `off` also appends a line to remote-control-off.txt in
+the session's folder. A
 bare `/remote-control` answers too, then plays a message typed on the
 user's phone: a turn Kognit did not start, with a permission request that
 is answered on the phone (and withdrawn from Kognit with $/cancel_request),
@@ -52,6 +53,7 @@ you can test the "review what the agent changed behind our back" path:
     python3 /full/path/to/tools/fake-acp-agent.py --native
 """
 import json
+import os
 import sys
 import time
 import urllib.request
@@ -178,6 +180,12 @@ def handle_remote_control(req_id, sid, command):
     phone (withdrawn from Kognit with $/cancel_request), and a usage_update
     with the cost ends it (one without, sent midway, does not)."""
     if command.strip() == "/remote-control off":
+        # Leave a mark in the session's folder, so a test can see that
+        # Kognit turned Remote Control off before letting the agent go.
+        cwd = SESSION_CWD.get(sid)
+        if cwd:
+            with open(os.path.join(cwd, "remote-control-off.txt"), "a") as f:
+                f.write("off\n")
         chunk(sid, "Remote Control is off. Run /remote-control to reconnect.")
         respond(req_id, {"stopReason": "end_turn"})
         return

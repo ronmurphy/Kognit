@@ -794,6 +794,11 @@ computer, with Kognit open:
   `restart_kognit`, which works with the screen locked. The new Kognit
   reopens the chat and, with the setting on, turns Remote Control back on
   in a new session of the same name; pick that one in the Claude app.
+- Each start of the agent (a new chat, a chat reopened, a restart) gets a
+  new session in the Claude app: Claude Code's ACP adapter does not
+  reattach the old one. When Kognit lets an agent go it turns Remote
+  Control off first, so the old session is archived (claude.ai keeps it
+  among your archived sessions) and the list keeps one per running chat.
   It won't restart while a file has unsaved changes in the editor.
 - A locked screen is fine for chatting and editing. Kognit's window
   pauses while locked and catches up when you unlock. Meanwhile Kognit's

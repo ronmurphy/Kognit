@@ -1920,6 +1920,16 @@ impl ChatPanel {
         self.saved_chats.clear(); // the listing is stale now
     }
 
+    /// Let the agent go on the way out (the app's exit hook, after
+    /// `save_now`), waiting a few seconds for it to turn Remote Control
+    /// off: dropping the handle alone would not do, because the process
+    /// ends straight after and the agent with it.
+    pub fn close_agent(&mut self) {
+        if let Some(handle) = self.acp.take() {
+            handle.close(std::time::Duration::from_secs(6));
+        }
+    }
+
     /// Save on the way out (called from the app's exit hook).
     pub fn save_now(&mut self) {
         self.autosave();

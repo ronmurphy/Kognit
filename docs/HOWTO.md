@@ -175,6 +175,10 @@ Tick **Turn on Claude Code's Remote Control in each chat** in **Settings
 the Claude phone app. What the agent changes while you are away waits in
 the review until you are back.
 
+A reopened chat or a restart gets a new session of the same name in the
+Claude app; pick the one that is online. Kognit archives the old one as it
+lets the agent go, so it leaves the list.
+
 ### Know when the agent is done without watching it
 
 While the agent works you can switch to another window. When its turn

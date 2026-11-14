@@ -222,6 +222,23 @@ const REMOTE_CONTROL: &str = "remote-control";
 /// commands waits only a second.)
 const COMMANDS_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 
+/// How long, as an agent is let go, Kognit waits for its answer to
+/// `/remote-control off` (see `turn_off_remote_control`).
+const RC_OFF_WAIT: Duration = Duration::from_secs(5);
+
+/// Whether `prompt` is a `/remote-control` command, and if so whether it
+/// turns Remote Control on (`Some(true)`) or off (`Some(false)`).
+fn remote_control_switch(prompt: &str) -> Option<bool> {
+    let mut words = prompt.split_whitespace();
+    if words.next()? != format!("/{REMOTE_CONTROL}") {
+        return None;
+    }
+    // `/remote-control off` turns it off; anything else (a name, or
+    // nothing) turns it on.
+    let rest: Vec<&str> = words.collect();
+    Some(!(rest.len() == 1 && rest[0].eq_ignore_ascii_case("off")))
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExitInfo {
     pub code: Option<u32>,
@@ -350,9 +367,27 @@ pub struct AcpHandle {
     modes: mpsc::UnboundedSender<String>,
     /// `(option id, value id, is boolean)`.
     configs: mpsc::UnboundedSender<(String, String, bool)>,
+    /// The agent's thread, so `close` can wait for it to finish.
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl AcpHandle {
+    /// Let the agent go, as dropping the handle does, but wait (at most
+    /// `wait`) for its thread to finish: for Kognit's quit, when the
+    /// process would otherwise end before the agent has turned Remote
+    /// Control off, and Claude Code would leave its claude.ai session in
+    /// the list instead of archiving it.
+    pub fn close(mut self, wait: Duration) {
+        let thread = self.thread.take();
+        // Dropping the senders is what tells the thread to wind up.
+        drop(self);
+        let Some(thread) = thread else { return };
+        let deadline = std::time::Instant::now() + wait;
+        while !thread.is_finished() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Send a user turn. Returns false if the agent is gone.
     pub fn prompt(&self, prompt: Prompt) -> bool {
         self.prompts.send(prompt).is_ok()
@@ -561,7 +596,7 @@ pub fn start(
     let (config_tx, config_rx) = mpsc::unbounded_channel();
     let command_owned = command.to_owned();
     let events_for_err = events.clone();
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("acp-agent".into())
         .spawn(move || {
             let rt = match tokio::runtime::Builder::new_current_thread()
@@ -591,6 +626,7 @@ pub fn start(
         cancels: cancel_tx,
         modes: mode_tx,
         configs: config_tx,
+        thread: Some(thread),
     }
 }
 
@@ -660,7 +696,7 @@ async fn turn_on_remote_control(
     name: &str,
     commands: &mut mpsc::UnboundedReceiver<Vec<String>>,
     events: &mpsc::UnboundedSender<AcpEvent>,
-) {
+) -> bool {
     let offered = match tokio::time::timeout(COMMANDS_WAIT, commands.recv()).await {
         Ok(Some(list)) => list.iter().any(|c| c == REMOTE_CONTROL),
         // No list in time (or the agent went away): no command to send.
@@ -672,7 +708,7 @@ async fn turn_on_remote_control(
              /{REMOTE_CONTROL} (Claude Code does when signed in with a claude.ai \
              account), so it was not turned on."
         )));
-        return;
+        return false;
     }
     let text = format!("/{REMOTE_CONTROL} {name}");
     let _ = events.send(AcpEvent::RemoteControlSent(text.clone()));
@@ -681,11 +717,32 @@ async fn turn_on_remote_control(
         .send_request(PromptRequest::new(sid.clone(), blocks))
         .block_task()
         .await;
+    let worked = result.is_ok();
     // `map` drops the agent's answer (only its stop reason) and keeps "it
     // worked"; `map_err` turns the error into text for the transcript.
     let _ = events.send(AcpEvent::RemoteControlDone(
         result.map(|_| ()).map_err(|e| e.to_string()),
     ));
+    worked
+}
+
+/// Turn Remote Control off as the agent is let go (a new chat, another
+/// chat reopened, Kognit quitting or restarting). Claude Code archives
+/// the claude.ai session when Remote Control is turned off; a process
+/// that is simply stopped leaves it in the session list, offline, and
+/// every reopened chat adds another (Claude Code's ACP adapter starts a
+/// new claude.ai session each time rather than reattaching the old one).
+/// Waits at most `RC_OFF_WAIT`; nobody is watching by now, so the answer
+/// is not reported.
+async fn turn_off_remote_control(cx: &ConnectionTo<Agent>, sid: &SessionId) {
+    let text = format!("/{REMOTE_CONTROL} off");
+    let blocks = vec![ContentBlock::Text(TextContent::new(text))];
+    let request = cx
+        .send_request(PromptRequest::new(sid.clone(), blocks))
+        .block_task();
+    if tokio::time::timeout(RC_OFF_WAIT, request).await.is_err() {
+        tracing::warn!("no answer to /{REMOTE_CONTROL} off in time");
+    }
 }
 
 /// Send Kognit's guide as a message of its own, to a loaded session whose
@@ -1555,8 +1612,13 @@ async fn run(
             if let Some(text) = guide_alone {
                 send_guide(&cx, &sid, &text, &ev_main).await;
             }
+            // Whether Remote Control is on, so it can be turned off when
+            // the agent is let go (`turn_off_remote_control`).
+            let mut remote_control_on = false;
             if let Some(rc_name) = &remote_control {
-                turn_on_remote_control(&cx, &sid, &name, rc_name, &mut commands_rx, &ev_main).await;
+                remote_control_on =
+                    turn_on_remote_control(&cx, &sid, &name, rc_name, &mut commands_rx, &ev_main)
+                        .await;
             }
             watch.ready.store(true, Ordering::Relaxed);
             let _ = ev_main.send(AcpEvent::Ready {
@@ -1637,6 +1699,11 @@ async fn run(
                     // All channels closed: the GUI dropped the handle.
                     else => break,
                 };
+                // The palette's and the user's own `/remote-control`
+                // commands switch it too.
+                if let Some(on) = remote_control_switch(&prompt.text) {
+                    remote_control_on = on;
+                }
                 // An agent without a system prompt gets the guide ahead of
                 // the first prompt. Not ahead of a slash command, which the
                 // agent only recognises as the whole message; the guide
@@ -1677,6 +1744,11 @@ async fn run(
                 // The turn the user started is over: tell them, if they
                 // are looking elsewhere.
                 crate::notify::turn_ended();
+            }
+            // The GUI let the agent go. Turn Remote Control off first, so
+            // its claude.ai session is archived rather than left behind.
+            if remote_control_on {
+                turn_off_remote_control(&cx, &sid).await;
             }
             Ok(())
         })
@@ -2070,6 +2142,66 @@ mod tests {
             run("--no-commands"),
             ["replay: earlier question", "note", "ready"]
         );
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// Which prompts switch Remote Control, and which way.
+    #[test]
+    fn remote_control_commands_are_told_apart() {
+        assert_eq!(remote_control_switch("/remote-control Kognit:Tumbles"), Some(true));
+        assert_eq!(remote_control_switch("/remote-control"), Some(true));
+        assert_eq!(remote_control_switch("  /remote-control OFF "), Some(false));
+        // A name that only starts with "off" is a name.
+        assert_eq!(remote_control_switch("/remote-control off duty"), Some(true));
+        assert_eq!(remote_control_switch("/remote-controls"), None);
+        assert_eq!(remote_control_switch("turn on /remote-control"), None);
+    }
+
+    /// When Kognit lets an agent go with Remote Control on, the agent is
+    /// told `/remote-control off` first, so Claude Code archives the
+    /// claude.ai session rather than leaving it in the list. With Remote
+    /// Control off in Settings, nothing is sent.
+    #[test]
+    fn remote_control_is_turned_off_when_the_agent_is_let_go() {
+        if std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("python3 not found; skipping");
+            return;
+        }
+        let ws = std::env::temp_dir().join(format!("kognit-acp-rc-off-{}", std::process::id()));
+        let script =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/fake-acp-agent.py");
+        let marker = ws.join("remote-control-off.txt");
+        // Start the fake agent, wait until it is ready, close it, and say
+        // what it was told to turn off.
+        let run = |remote_control: Option<&str>| -> String {
+            let _ = std::fs::remove_dir_all(&ws);
+            std::fs::create_dir_all(&ws).unwrap();
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let handle = start(
+                &format!("python3 {}", script.display()),
+                ws.clone(),
+                tx,
+                Setup {
+                    remote_control: remote_control.map(str::to_owned),
+                    ..Default::default()
+                },
+            );
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while std::time::Instant::now() < deadline {
+                match rx.try_recv() {
+                    Ok(AcpEvent::Ready { .. }) => break,
+                    _ => std::thread::sleep(std::time::Duration::from_millis(20)),
+                }
+            }
+            handle.close(std::time::Duration::from_secs(10));
+            std::fs::read_to_string(&marker).unwrap_or_default()
+        };
+        assert_eq!(run(Some("Test laptop")), "off\n");
+        assert_eq!(run(None), "");
         let _ = std::fs::remove_dir_all(&ws);
     }
 

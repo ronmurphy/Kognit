@@ -1417,6 +1417,21 @@ chat (`ChatPanel::new_chat` sets a request the app takes each frame, since
 starting an agent needs the app's context), so the phone can reach a
 fresh chat before anything is typed in Kognit.
 
+**Remote Control at the end** (`acp::turn_off_remote_control`). Claude
+Code's ACP adapter turns Remote Control on with a name only, never with
+the claude.ai session to reattach (Claude Code's SDK can take one, as
+`reattachSessionId`; Claude Desktop passes it, the adapter up to 0.107 does
+not). So every start of the agent, a reopened chat included, makes a new
+claude.ai session, and a process that is simply stopped leaves its old one
+in the list, offline. Turning Remote Control off makes Claude Code archive
+the session instead. So the connection remembers whether it is on (Kognit's
+own command at start, and any `/remote-control` the user sends, read by
+`remote_control_switch`), and when the GUI lets the agent go it sends
+`/remote-control off` (five seconds at most) before it ends. On quit and
+restart the process would end first, so `on_exit` calls
+`ChatPanel::close_agent`, which waits for the agent's thread
+(`AcpHandle::close`, six seconds at most).
+
 **Remote Control's state** (`chat.rs`, `phone.rs`). The chat reads the
 agent's answers to `/remote-control` (after Kognit's own at start, and
 after any the user sends, typed or from the palette): "Remote Control is

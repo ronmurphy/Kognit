@@ -9,7 +9,28 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-13
 
-### `code_map` knows the names frameworks and test runners call for you - commit: pending
+### Remote Control's old claude.ai sessions are archived, not left in the list - commit: pending
+- Brad found four sessions of the same name in claude.ai's list, most of
+  them offline, and asked why a reopened chat does not resume its own.
+- The cause is Claude Code's ACP adapter: it turns Remote Control on with
+  a name only, never with the session to reattach (Claude Code can take
+  one; Claude Desktop passes it). So each start of the agent makes a new
+  claude.ai session, and a stopped one stays listed, offline.
+- Kognit now turns Remote Control off before it lets an agent go (New
+  chat, another chat reopened, quit, restart), so Claude Code archives
+  that session (`acp::turn_off_remote_control`, five seconds at most). On
+  quit and restart Kognit waits for it (`AcpHandle::close`, six seconds at
+  most), since the process would otherwise end first. It knows whether
+  Remote Control is on from its own command at start and any
+  `/remote-control` the user sends (`remote_control_switch`).
+- Still a new session per start: reattaching needs the adapter to pass
+  the old session's id; an issue for the adapter's project is drafted
+  in `docs/issues/claude-agent-acp-remote-control-reattach.md`.
+- Tested: the fake agent notes each `/remote-control off`
+  (`remote-control-off.txt` in the session's folder); a closed agent
+  with Remote Control on sends one, without it none.
+
+### `code_map` knows the names frameworks and test runners call for you - commit: 7af291b
 - From TASKLIST.md: names a language, framework or test runner calls by
   name showed as "possibly unused", since nothing in the project names
   them.

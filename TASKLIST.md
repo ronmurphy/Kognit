@@ -4,6 +4,7 @@ Finished items are taken off this list; `CHANGELOG.md` keeps what was done and w
 
 ## Next (agreed 2026-11-10)
 
+- [ ] Brad: file the Remote Control issue at https://github.com/agentclientprotocol/claude-agent-acp/issues/new (title and text in `docs/issues/claude-agent-acp-remote-control-reattach.md`)
 
 ## Later
 
