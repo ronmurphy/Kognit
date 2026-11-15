@@ -88,10 +88,9 @@ the same rules:
   server sends back), finished after a trial with rust-analyzer and
   typescript-language-server showed that a server asked too early gives
   wrong answers. What is left:
-  - **GDScript.** Godot's language server is part of the editor and
-    listens on a network port (6005) instead of being a program to
-    start, so `lsp.rs` needs a second way to connect. It matters: OFR
-    is GDScript.
+  - ~~**GDScript.**~~ Done 2026-11-14: `port = 6005` in the server's
+    table connects to the Godot editor's server, and a `command` beside
+    it starts Godot headless when the editor is closed.
   - **Other servers untried**: pyright, gopls, clangd. They should fit
     (nothing in the client is specific to a language except the
     TypeScript server's two habits), and "should" is all that is known.

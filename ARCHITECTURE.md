@@ -338,10 +338,26 @@ Measured through this code: rust-analyzer on Kognit, 16.6 s for the
 first question and 0.76 s for the second, all sixteen references;
 typescript-language-server on a 15-file JavaScript project with no
 `jsconfig.json`, 25 of 25 in 2.2 s; on zustand, 192 references in ten
-files. Not there yet: a server reached over a network port (Godot's,
-for GDScript, is built into the editor and listens on one), rename,
-and the user's own "go to definition" in the editor, which would use
-the same servers.
+files. Godot 4.7 on OFR (GDScript, over its port): 9 references in 3
+files in 3.3 s, a definition in 0.04 s once connected. Not there yet:
+rename, and the user's own "go to definition" in the editor, which
+would use the same servers.
+
+**A server on a port** (Godot's). `port` in the server's table, with or
+without `command`. `start` connects when something listens there
+already (nothing is started, nothing asked: `needs_start` and
+`auto_lsp::decide` count only a program as needing approval); else it
+runs the command and `open_link` retries the port every quarter second
+(up to five minutes: Godot imports a new project's assets first),
+giving up if the program ends. The server's task reads and writes
+through `Box<dyn AsyncRead/AsyncWrite>`, so pipes and a TCP connection
+are the same to it. Only a program Kognit started is stopped with the
+server; a connection is just closed. Godot answers for the project its
+editor has open, whatever the client's root, and says which in a
+`gdscript_client/changeWorkspace` notification as it is initialized:
+`other_project` turns a different folder into an error. Godot sends no
+progress, so readiness is the 1.5 s floor; its server is loaded by the
+time it listens.
 
 **The Code map pane** (`codemap_pane.rs`) follows the Git pane's
 pattern: the app calls `poll` every frame; the map is read on a thread

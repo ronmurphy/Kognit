@@ -290,6 +290,15 @@ The language server (exact answers, when the project names one):
   It stops when Kognit closes, another folder is opened, the user stops
   it, or 15 minutes pass with no question; the next question starts it
   again.
+- GDScript: Godot's server is inside the Godot editor, reached on a port
+  (`[language_servers.gdscript]` with `port = 6005` and `extensions =
+  ["gd"]`). With the editor open, questions connect to it with no card.
+  If Godot is not open (and no `command` starts it headless), the tool
+  says so: ask the user to open the project in Godot. If Godot has
+  another project open, the tool says that too. Godot does not see
+  folders with a `.gdignore` file (often `tools/`): uses there are
+  missing from its answers, and `code_map` finds them. Its references
+  can include matches in comments and strings.
 - It sees the file you ask about as it is in the editor, unsaved
   changes included, and other files as they are on disk.
 - When to use which: `code_map` first for the lie of the land (what a

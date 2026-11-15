@@ -9,7 +9,42 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-14
 
-### The new code editor is the default - commit: pending
+### GDScript: Godot's language server, reached on its network port - commit: pending
+- The first of "what is left" for language servers, as OFR is GDScript.
+  Godot's server lives inside the Godot editor and listens on a port
+  (6005) instead of being a program to start, so a server in
+  `kognit.toml` can now give `port` instead of, or beside, `command`:
+  with only a port Kognit connects to the open editor; with both, it
+  connects if Godot is open and otherwise starts the command (`godot
+  --headless --editor --path . --lsp-port 6005`, Godot without a
+  window), waits for the port, and stops it later. A server Kognit only
+  connected to is left running.
+- Connecting runs nothing, so it asks nothing: no card for the agent,
+  and "start by itself" connects without asking when Godot is open.
+  The Tools menu says **Connect to gdscript (port 6005)**.
+- Godot serves the one project its editor has open, whatever it is
+  asked about, and says which as a client connects; another project
+  than Kognit's is refused with a clear message instead of wrong
+  answers.
+- A question can be asked from a file of up to 8 MiB (was 1 MiB):
+  OFR's `game_state.gd` is 1.24 MB and holds most of the game, so the
+  OFR assistant's questions from inside it were refused. One limit,
+  `lsp::MAX_DOCUMENT_BYTES`, for the tools and the client; messages may
+  be twice that, for the JSON.
+- The OFR assistant's trial (Kognit's tools, Godot open): both expected
+  answers exact, no approval cards in ten questions. Godot does not see
+  `tools/` (it has a `.gdignore`), and its references include matches in
+  comments and strings; the agent guide says so.
+- Godot writes a hover's signature as a tab-indented line, not a code
+  block: shown in the code font now. Questions waiting when a server
+  fails to start are told why.
+- Tried on a clone of OFR with Godot 4.7.2 (headless): definition 4.5 s
+  from the start, 9 references in 3 files, hover, completion; started
+  by Kognit itself in 8.5 s and stopped after; the test copy connected
+  on opening a `.gd` file without asking. The tests use
+  `tools/fake-lsp.py --port`, which plays Godot.
+
+### The new code editor is the default - commit: 2a17ec0
 - Stage 5. Brad: "the new editor works, you have not seemed to have
   any issues with it, and i have not noticed anything wrong with it
   either." **View ▸ New code editor** is now ticked by default

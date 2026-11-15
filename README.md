@@ -687,7 +687,26 @@ there for a server that needs them: `initialization_options` (a table
 passed to the server as it starts) and `open_files = true` (show the
 server every code file in the project, for one that otherwise only
 knows the files it was shown; Kognit already does both as needed for
-typescript-language-server). To try a project's settings from a
+typescript-language-server).
+
+**Godot (GDScript).** Godot's language server is inside the Godot
+editor and listens on a network port (6005, Editor Settings ▸ Network ▸
+Language Server) instead of being a program to start. Give the port:
+
+```toml
+[language_servers.gdscript]
+port = 6005
+extensions = ["gd"]
+```
+
+With the Godot editor open on the project, Kognit connects to it (Tools
+▸ **Connect to gdscript (port 6005)**, or by itself with the setting
+above: connecting runs nothing, so it does not ask). To have Kognit
+start Godot without a window when the editor is not open, add `command
+= "godot"` and `args = ["--headless", "--editor", "--path", ".",
+"--lsp-port", "6005"]`; that is a program, so it asks first like any
+other. Godot answers about the one project it has open: if that is
+another one, Kognit says so. To try a project's settings from a
 terminal: `kognit --references <folder> <file> <line> <name>` and
 `kognit --definition ...`.
 A line `run_tool = "Run game"` above the tables makes that tool the

@@ -12,6 +12,20 @@
 //! extensions = ["rs"]
 //! ```
 //!
+//! A server that is not a program to start but listens on a network
+//! port gives `port` (Godot's GDScript server lives inside the Godot
+//! editor, on port 6005): Kognit connects to it, and with a `command` as
+//! well, starts that command when nothing is listening yet:
+//!
+//! ```toml
+//! [language_servers.gdscript]
+//! port = 6005
+//! extensions = ["gd"]
+//! # optional: Godot without a window, when the editor is not open
+//! command = "godot"
+//! args = ["--headless", "--editor", "--path", ".", "--lsp-port", "6005"]
+//! ```
+//!
 //! **A server is kept running.** It has to read the whole project before
 //! it knows anything (rust-analyzer: the crates, their build scripts, an
 //! index), and a server asked before it has finished does not say "wait":
@@ -36,8 +50,10 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::process::{ChildStdin, Command};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt,
+};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::tasks::{Source, State, Tasks};
@@ -62,14 +78,40 @@ const SETTLE: Duration = Duration::from_millis(500);
 /// to it in a file of its own (a `tsconfig.json`).
 const MAX_SHOWN_FILES: usize = 500;
 const MAX_SHOWN_BYTES: u64 = 8 * 1024 * 1024;
-const MAX_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
+/// The largest file a question can be asked from: its whole text goes to
+/// the server. 1 MiB at first; OFR's `game_state.gd` is 1.24 MB
+/// (2026-11-14), so a game's main script can be larger than that.
+pub const MAX_DOCUMENT_BYTES: usize = 8 * 1024 * 1024;
+/// The largest message either way: room for the largest document once
+/// written as JSON, where a tab or a quote takes two bytes.
+const MAX_MESSAGE_BYTES: usize = 2 * MAX_DOCUMENT_BYTES;
 const MAX_RESULTS: usize = 100;
+/// How long a server started for its port has to open it. Godot opening
+/// a project for the first time imports every picture and sound first.
+const PORT_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// One configured, directly executed language-server process.
+/// Whether something answers on `port` on this computer now. A quick try
+/// (the connection is closed at once): `127.0.0.1` refuses at once when
+/// nothing is there.
+pub fn listening(port: u16) -> bool {
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    std::net::TcpStream::connect_timeout(&address, Duration::from_millis(300)).is_ok()
+}
+
+/// One configured language server: a program Kognit starts, or one
+/// already running that listens on a port (or both: connect, else start).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct LanguageServerConfig {
-    /// Executable path or name resolved through PATH; never passed to a shell.
+    /// Executable path or name resolved through PATH; never passed to a
+    /// shell. Empty (left out) for a server Kognit only connects to.
+    #[serde(default)]
     pub command: String,
+    /// The port on this computer (127.0.0.1) the server listens on, for
+    /// one that talks over the network instead of its input and output:
+    /// Godot's. With a `command` too, the command is started when nothing
+    /// listens there yet, and Kognit connects once it does.
+    #[serde(default)]
+    pub port: Option<u16>,
     /// Fixed arguments for the configured language server.
     #[serde(default)]
     pub args: Vec<String>,
@@ -130,8 +172,43 @@ impl Habits {
 }
 
 impl LanguageServerConfig {
+    /// Whether it names a program to start (else Kognit only connects).
+    pub fn has_program(&self) -> bool {
+        !self.command.trim().is_empty()
+    }
+
+    /// What starting it would do, in words for a menu, a card or the
+    /// approvals: the program and its arguments, or the port it is
+    /// reached on.
+    pub fn command_line(&self) -> String {
+        if !self.has_program() {
+            return format!("connect to port {}", self.port.unwrap_or_default());
+        }
+        let mut line = self.command.clone();
+        for arg in &self.args {
+            line.push(' ');
+            line.push_str(arg);
+        }
+        line
+    }
+
+    /// A short name for it in messages: the program, or the port.
+    pub fn label(&self) -> String {
+        if self.has_program() {
+            self.command.clone()
+        } else {
+            format!("port {}", self.port.unwrap_or_default())
+        }
+    }
+
     fn validate(&self, language_id: &str) -> Result<(), String> {
-        if self.command.trim().is_empty()
+        // Ports under 1024 are the system's; a language server is not one.
+        if self.port.is_some_and(|port| port < 1024) {
+            return Err(format!(
+                "language server `{language_id}` has a port under 1024 in kognit.toml"
+            ));
+        }
+        if (self.port.is_none() && !self.has_program())
             || self
                 .command
                 .chars()
@@ -139,7 +216,7 @@ impl LanguageServerConfig {
             || self.command.len() > 4096
         {
             return Err(format!(
-                "language server `{language_id}` has an invalid command in kognit.toml"
+                "language server `{language_id}` needs a valid `command` (or a `port`) in kognit.toml"
             ));
         }
         if self.args.len() > 64
@@ -274,18 +351,28 @@ fn running(
 }
 
 /// Whether a question about `rel` (a path in the project `root`) would
-/// have to start a server, and so ask the user first. False when the
-/// server is running already, and when no server is configured for the
-/// file (the tool then says so, with no card).
+/// have to start a program, and so ask the user first. False when the
+/// server is running already, when it is reached on a port where
+/// something already listens (connecting runs nothing), and when no
+/// server is configured for the file (the tool then says so, with no
+/// card).
 pub fn needs_start(root: &Path, rel: &str) -> bool {
     let Ok(root) = root.canonicalize() else {
         return false;
     };
     let config = crate::workspace::load_project_config(&root);
     match server_for_file(&config.language_servers, Path::new(rel)) {
-        Ok((language_id, server)) => running(&root, language_id, server).is_none(),
+        Ok((language_id, server)) => {
+            running(&root, language_id, server).is_none() && would_run_program(server)
+        }
         Err(_) => false,
     }
+}
+
+/// Whether starting this server now would run its program: it names one,
+/// and nothing listens on its port yet (if it has one).
+fn would_run_program(config: &LanguageServerConfig) -> bool {
+    config.has_program() && !config.port.is_some_and(listening)
 }
 
 /// The language server the project names for one file, for the new code
@@ -320,9 +407,9 @@ impl Live {
         })
     }
 
-    /// The server's command, for messages.
-    pub fn command(&self) -> &str {
-        &self.config.command
+    /// The server's program (or its port), for messages.
+    pub fn label(&self) -> String {
+        self.config.label()
     }
 
     /// Ask the running server `kind` at `line` (from 0) and `column` (in
@@ -369,10 +456,23 @@ pub fn char_column(line: &str, utf16: usize) -> usize {
     line.chars().count()
 }
 
-/// The servers the project's `kognit.toml` names, by the name it gives
-/// them (`[language_servers.rust]`: "rust"), with their command and
-/// whether each is running now: for Tools ▸ Language Servers.
-pub fn project_servers(root: &Path) -> Vec<(String, String, bool)> {
+/// A server the project names, as the Tools menu lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectServer {
+    /// The project's name for it (`[language_servers.rust]`: "rust").
+    pub name: String,
+    /// Its program ("rust-analyzer"), or its port for one only connected to.
+    pub label: String,
+    /// What starting it does, in full (the hover text).
+    pub command_line: String,
+    /// Kognit only connects to it (a `port` and no `command`).
+    pub connect_only: bool,
+    pub running: bool,
+}
+
+/// The servers the project's `kognit.toml` names, with whether each is
+/// running now: for the Tools menu's Start rust-analyzer and the like.
+pub fn project_servers(root: &Path) -> Vec<ProjectServer> {
     let Ok(root) = root.canonicalize() else {
         return Vec::new();
     };
@@ -380,9 +480,12 @@ pub fn project_servers(root: &Path) -> Vec<(String, String, bool)> {
     config
         .language_servers
         .iter()
-        .map(|(name, server)| {
-            let up = running(&root, name, server).is_some();
-            (name.clone(), server.command.clone(), up)
+        .map(|(name, server)| ProjectServer {
+            name: name.clone(),
+            label: server.label(),
+            command_line: server.command_line(),
+            connect_only: !server.has_program(),
+            running: running(&root, name, server).is_some(),
         })
         .collect()
 }
@@ -393,11 +496,16 @@ pub fn project_servers(root: &Path) -> Vec<(String, String, bool)> {
 pub struct FileServer {
     /// The project's name for it (`[language_servers.rust]`: "rust").
     pub name: String,
-    /// The program, for messages ("rust-analyzer").
+    /// The program, for messages ("rust-analyzer"), or the port.
     pub command: String,
     /// The program and its arguments, as approved: what would run.
     pub command_line: String,
     pub running: bool,
+    /// Whether it names a program to start (else it is only connected to).
+    pub has_program: bool,
+    /// Whether something listens on its port now (false without a port):
+    /// then starting it only connects, and runs nothing.
+    pub listening: bool,
 }
 
 /// The server the project's `kognit.toml` names for `file` (a path inside
@@ -410,16 +518,15 @@ pub fn server_of_file(root: &Path, file: &Path) -> Option<FileServer> {
     let config = crate::workspace::load_project_config(&root);
     let (name, server) = server_for_file(&config.language_servers, rel).ok()?;
     server.validate(name).ok()?;
-    let mut command_line = server.command.clone();
-    for arg in &server.args {
-        command_line.push(' ');
-        command_line.push_str(arg);
-    }
+    let running = running(&root, name, server).is_some();
     Some(FileServer {
         name: name.to_owned(),
-        command: server.command.clone(),
-        command_line,
-        running: running(&root, name, server).is_some(),
+        command: server.label(),
+        command_line: server.command_line(),
+        // Only tried when it is not running: a connection is not free.
+        listening: !running && server.port.is_some_and(listening),
+        has_program: server.has_program(),
+        running,
     })
 }
 
@@ -451,6 +558,17 @@ pub fn stop_for_other_folders(keep: Option<&Path>) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .retain(|entry| Some(&entry.root) == keep.as_ref());
+}
+
+/// Stop the servers of one folder (the tests' own, so that tests running
+/// side by side do not stop each other's).
+#[cfg(test)]
+pub fn stop_folder(root: &Path) {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    SERVERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|entry| entry.root != root);
 }
 
 /// One question for a language server: what is asked (`kind`) about the
@@ -489,8 +607,8 @@ pub async fn query(
         kind,
     } = question;
     config.validate(language_id)?;
-    if text.len() > 1024 * 1024 {
-        return Err("the document is too large for a language-server query (1 MiB maximum)".into());
+    if text.len() > MAX_DOCUMENT_BYTES {
+        return Err(too_large());
     }
     let root = root
         .canonicalize()
@@ -536,6 +654,15 @@ pub async fn query(
     }
 }
 
+/// The refusal for a file over `MAX_DOCUMENT_BYTES`. (`>> 20` divides by
+/// 1024 twice: bytes to MiB.)
+pub fn too_large() -> String {
+    format!(
+        "the document is too large for a language-server query ({} MiB maximum)",
+        MAX_DOCUMENT_BYTES >> 20
+    )
+}
+
 /// What kind of document a file is, as the protocol names kinds. One
 /// server often serves several (the TypeScript server reads JavaScript
 /// too, and wants to be told which it is getting); for the rest, the name
@@ -550,10 +677,28 @@ fn document_language<'a>(file: &Path, configured: &'a str) -> &'a str {
     }
 }
 
+/// How Kognit talks to a server: through the input and output of the
+/// program it started, or over a connection to the port it listens on.
+enum Link {
+    Pipes(ChildStdin, ChildStdout),
+    /// The port, connected to once something listens there (at once, if
+    /// something already did).
+    Port(u16),
+}
+
+/// Writing to and reading from a server, whichever the link. (`Box<dyn
+/// ...>` lets one field hold either a pipe or half a network connection:
+/// different types with the same abilities. `Send` lets it move between
+/// the runtime's threads, `Unpin` lets it be used through `&mut`.)
+type Writer = Box<dyn AsyncWrite + Unpin + Send>;
+type Reader = Box<dyn AsyncRead + Unpin + Send>;
+
 /// Start the server and put it on the list. The process is started
 /// directly, never through a shell, with the same clean environment every
-/// command of Kognit's gets. `source` says in the Tasks pane who started
-/// it: the agent's question, or the user (the Tools menu).
+/// command of Kognit's gets. A server reached on a port where something
+/// already listens is only connected to: nothing is started. `source`
+/// says in the Tasks pane who started it: the agent's question, or the
+/// user (the Tools menu).
 fn start(
     root: &Path,
     language_id: &str,
@@ -561,12 +706,137 @@ fn start(
     tasks: Option<&Tasks>,
     source: Source,
 ) -> Result<mpsc::UnboundedSender<Ask>, String> {
+    let (child, link) = match config.port {
+        // Already there (the Godot editor is open): connect, run nothing.
+        Some(port) if listening(port) => (None, Link::Port(port)),
+        Some(port) if !config.has_program() => {
+            return Err(format!(
+                "nothing is listening on port {port} for the `{language_id}` language \
+                 server. For Godot: open this project in the Godot editor (its language \
+                 server listens on the port set in Editor Settings ▸ Network ▸ Language \
+                 Server), or give a `command` in kognit.toml that starts it without a \
+                 window."
+            ))
+        }
+        _ => {
+            let (child, link) = spawn(root, config)?;
+            (Some(child), link)
+        }
+    };
+    // On the list of what Kognit is running, so closing Kognit ends it.
+    let running = child
+        .as_ref()
+        .map(|child| crate::shell::Running::note(child.id()));
+    // A row in the Tasks pane, with a Stop button.
+    let shown = match (&child, config.port) {
+        (None, Some(port)) => format!("port {port} (language server: {language_id})"),
+        _ => format!("{} (language server: {language_id})", config.command),
+    };
+    let task = tasks.map(|tasks| {
+        let id = tasks.start(&shown, source);
+        // It keeps running until stopped: listed with the background ones.
+        tasks.mark_background(id);
+        (tasks.clone(), id, tasks.stop_signal(id))
+    });
+
+    let (asks_tx, asks) = mpsc::unbounded_channel();
+    let root_uri = file_uri(root)?;
+    let root_name = root
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("workspace")
+        .to_owned();
+    let habits = Habits::of(config, root);
+    let entry_root = root.to_path_buf();
+    let (root, extensions) = (root.to_path_buf(), config.extensions.clone());
+    tokio::spawn(async move {
+        let (mut stop, row) = match task {
+            Some((tasks, id, stop)) => (Some(stop), Some((tasks, id))),
+            None => (None, None),
+        };
+        let mut child = child;
+        let how = match open_link(link, &mut child, &mut stop).await {
+            Ok((reader, writer)) => {
+                // Whole messages from the server, read on a task of its
+                // own: reading one is not something that can be dropped
+                // half-way and picked up again, which is what waiting on
+                // several things at once would do.
+                let (message_tx, messages) = mpsc::unbounded_channel();
+                tokio::spawn(async move {
+                    let mut reader = tokio::io::BufReader::new(reader);
+                    loop {
+                        let message = read_message(&mut reader).await;
+                        let failed = message.is_err();
+                        if message_tx.send(message).is_err() || failed {
+                            break;
+                        }
+                    }
+                });
+                let server = Server {
+                    writer,
+                    messages,
+                    asks,
+                    root_uri,
+                    root_name,
+                    state: Readiness::new(),
+                    next_id: 1,
+                    pending: HashMap::new(),
+                    open: HashMap::new(),
+                    queue: VecDeque::new(),
+                    habits,
+                    root,
+                    extensions,
+                };
+                server.run(stop).await
+            }
+            Err(how) => {
+                // Tell the questions already waiting why no answer comes.
+                let mut asks = asks;
+                if let State::Failed(why) = &how {
+                    while let Ok(ask) = asks.try_recv() {
+                        let _ = ask.reply.send(Err(why.clone()));
+                    }
+                }
+                how
+            }
+        };
+        // The process (if Kognit started one), and everything it started.
+        // A server only connected to keeps running: it is not Kognit's.
+        if let Some(mut child) = child {
+            if let Some(pid) = child.id() {
+                crate::shell::kill_group(pid);
+            }
+            let _ = child.kill().await;
+        }
+        drop(running);
+        if let Some((tasks, id)) = row {
+            tasks.finish(id, how);
+        }
+    });
+    SERVERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(Entry {
+            root: entry_root,
+            language_id: language_id.to_owned(),
+            config: config.clone(),
+            asks: asks_tx.clone(),
+        });
+    Ok(asks_tx)
+}
+
+/// Start the server's program, in its own process group. One reached on a
+/// port talks over the network, so its output is not read (Godot writes
+/// its log there).
+fn spawn(root: &Path, config: &LanguageServerConfig) -> Result<(Child, Link), String> {
+    let piped = config.port.is_none();
+    let io = || if piped { Stdio::piped() } else { Stdio::null() };
     let mut command = Command::new(&config.command);
     command
         .args(&config.args)
         .current_dir(root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
+        .stdin(io())
+        .stdout(io())
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .env_clear()
@@ -578,86 +848,65 @@ fn start(
     let mut child = command
         .spawn()
         .map_err(|e| format!("could not start language server `{}`: {e}", config.command))?;
-    let stdin = child
-        .stdin
-        .take()
-        .ok_or("language server stdin was not available")?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or("language server stdout was not available")?;
-    // On the list of what Kognit is running, so closing Kognit ends it.
-    let running = crate::shell::Running::note(child.id());
-    // A row in the Tasks pane, with a Stop button.
-    let shown = format!("{} (language server: {language_id})", config.command);
-    let task = tasks.map(|tasks| {
-        let id = tasks.start(&shown, source);
-        // It keeps running until stopped: listed with the background ones.
-        tasks.mark_background(id);
-        (tasks.clone(), id, tasks.stop_signal(id))
-    });
+    let link = match config.port {
+        Some(port) => Link::Port(port),
+        None => {
+            let stdin = child
+                .stdin
+                .take()
+                .ok_or("language server stdin was not available")?;
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or("language server stdout was not available")?;
+            Link::Pipes(stdin, stdout)
+        }
+    };
+    Ok((child, link))
+}
 
-    // Whole messages from the server, read on a task of its own: reading
-    // one is not something that can be dropped half-way and picked up
-    // again, which is what waiting on several things at once would do.
-    let (message_tx, messages) = mpsc::unbounded_channel();
-    tokio::spawn(async move {
-        let mut reader = tokio::io::BufReader::new(stdout);
-        loop {
-            let message = read_message(&mut reader).await;
-            let failed = message.is_err();
-            if message_tx.send(message).is_err() || failed {
-                break;
+/// Open the link to the server. Pipes are open already; a port is
+/// connected to, waiting, for a server just started, until it listens
+/// (Godot first loads the project). `Err` is how the server's row ends.
+async fn open_link(
+    link: Link,
+    child: &mut Option<Child>,
+    stop: &mut Option<oneshot::Receiver<()>>,
+) -> Result<(Reader, Writer), State> {
+    let port = match link {
+        Link::Pipes(stdin, stdout) => return Ok((Box::new(stdout), Box::new(stdin))),
+        Link::Port(port) => port,
+    };
+    let until = Instant::now() + PORT_TIMEOUT;
+    loop {
+        if let Ok(stream) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
+            // Two halves, one to read and one to write, used apart.
+            let (reader, writer) = stream.into_split();
+            return Ok((Box::new(reader), Box::new(writer)));
+        }
+        match child.as_mut() {
+            // Something listened a moment ago and has gone.
+            None => return Err(State::Failed(format!("nothing listens on port {port}"))),
+            // The program it waits for has ended: it will not listen now.
+            Some(child) => {
+                if let Ok(Some(status)) = child.try_wait() {
+                    return Err(State::Failed(format!(
+                        "the language server ended ({status}) before it listened on port {port}"
+                    )));
+                }
             }
         }
-    });
-
-    let (asks_tx, asks) = mpsc::unbounded_channel();
-    let server = Server {
-        stdin,
-        messages,
-        asks,
-        root_uri: file_uri(root)?,
-        root_name: root
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("workspace")
-            .to_owned(),
-        state: Readiness::new(),
-        next_id: 1,
-        pending: HashMap::new(),
-        open: HashMap::new(),
-        queue: VecDeque::new(),
-        habits: Habits::of(config, root),
-        root: root.to_path_buf(),
-        extensions: config.extensions.clone(),
-    };
-    tokio::spawn(async move {
-        let (stop, row) = match task {
-            Some((tasks, id, stop)) => (Some(stop), Some((tasks, id))),
-            None => (None, None),
-        };
-        let how = server.run(stop).await;
-        // The process, and everything it started.
-        if let Some(pid) = child.id() {
-            crate::shell::kill_group(pid);
+        if Instant::now() >= until {
+            return Err(State::Failed(format!(
+                "the language server did not listen on port {port} in {} seconds",
+                PORT_TIMEOUT.as_secs()
+            )));
         }
-        let _ = child.kill().await;
-        drop(running);
-        if let Some((tasks, id)) = row {
-            tasks.finish(id, how);
+        tokio::select! {
+            _ = wait_for(stop) => return Err(State::Stopped),
+            _ = tokio::time::sleep(Duration::from_millis(250)) => {}
         }
-    });
-    SERVERS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push(Entry {
-            root: root.to_path_buf(),
-            language_id: language_id.to_owned(),
-            config: config.clone(),
-            asks: asks_tx.clone(),
-        });
-    Ok(asks_tx)
+    }
 }
 
 /// What is known of whether a server has finished loading the project.
@@ -725,7 +974,7 @@ impl Readiness {
 
 /// A running server, as its own task holds it.
 struct Server {
-    stdin: ChildStdin,
+    writer: Writer,
     messages: mpsc::UnboundedReceiver<Result<Value, String>>,
     asks: mpsc::UnboundedReceiver<Ask>,
     root_uri: String,
@@ -819,6 +1068,8 @@ impl Server {
         let params = json!({
             "processId": std::process::id(),
             "rootUri": self.root_uri,
+            // The old way of saying it, which Godot reads first.
+            "rootPath": self.root.display().to_string(),
             "workspaceFolders": [{ "uri": self.root_uri, "name": self.root_name }],
             "capabilities": {
                 "textDocument": {
@@ -845,7 +1096,7 @@ impl Server {
         let id = self.next_id;
         self.next_id += 1;
         write_message(
-            &mut self.stdin,
+            &mut self.writer,
             &json!({ "jsonrpc": "2.0", "id": id, "method": "initialize", "params": params }),
         )
         .await?;
@@ -855,13 +1106,20 @@ impl Server {
                     Some(message) => message?,
                     None => return Err("it closed its output".to_owned()),
                 };
+                if let Some(theirs) = other_project(&message, &self.root) {
+                    return Err(format!(
+                        "it has another project open ({theirs}), not this one. For \
+                         Godot: open this project in the Godot editor, or close the \
+                         other one."
+                    ));
+                }
                 if message.get("id") == Some(&json!(id)) && message.get("method").is_none() {
                     return match message.get("error") {
                         Some(_) => Err(rpc_error(&message)),
                         None => Ok(()),
                     };
                 }
-                answer_server(&mut self.stdin, &message).await?;
+                answer_server(&mut self.writer, &message).await?;
             }
         };
         match tokio::time::timeout(START_TIMEOUT, answered).await {
@@ -873,7 +1131,7 @@ impl Server {
                 ))
             }
         }
-        notify(&mut self.stdin, "initialized", json!({})).await?;
+        notify(&mut self.writer, "initialized", json!({})).await?;
         // Counted from here: this is when the server starts loading.
         self.state = Readiness::new();
         Ok(())
@@ -903,7 +1161,7 @@ impl Server {
             self.state.note(method, &message["params"]);
             return Ok(());
         }
-        answer_server(&mut self.stdin, &message).await
+        answer_server(&mut self.writer, &message).await
     }
 
     /// Put a question to the server. If the server first had to be told
@@ -933,7 +1191,7 @@ impl Server {
         let id = self.next_id;
         self.next_id += 1;
         write_message(
-            &mut self.stdin,
+            &mut self.writer,
             &json!({ "jsonrpc": "2.0", "id": id, "method": ask.kind.method(), "params": params }),
         )
         .await?;
@@ -954,7 +1212,7 @@ impl Server {
         match self.open.get_mut(uri) {
             None => {
                 notify(
-                    &mut self.stdin,
+                    &mut self.writer,
                     "textDocument/didOpen",
                     json!({ "textDocument": {
                         "uri": uri, "languageId": language_id, "version": 1, "text": text,
@@ -979,7 +1237,7 @@ impl Server {
                 shown.version += 1;
                 shown.text = text.to_owned();
                 notify(
-                    &mut self.stdin,
+                    &mut self.writer,
                     "textDocument/didChange",
                     json!({
                         "textDocument": { "uri": uri, "version": shown.version },
@@ -1056,7 +1314,28 @@ impl Server {
         for ask in self.queue.drain(..) {
             let _ = ask.reply.send(Err(why.to_owned()));
         }
+        // And the questions sent that it has not taken in yet.
+        while let Ok(ask) = self.asks.try_recv() {
+            let _ = ask.reply.send(Err(why.to_owned()));
+        }
     }
+}
+
+/// The folder a server says it has open, if that is not `root`. Godot's
+/// GDScript server serves the one project its editor has open, whatever
+/// it is asked about, and says which as it starts
+/// (`gdscript_client/changeWorkspace`): answers about another project's
+/// files would be wrong, so that is an error rather than a server.
+fn other_project(message: &Value, root: &Path) -> Option<String> {
+    if message["method"] != "gdscript_client/changeWorkspace" {
+        return None;
+    }
+    let theirs = message["params"]["path"].as_str()?;
+    // Both written out in full (links and `..` resolved) to compare.
+    let same = Path::new(theirs)
+        .canonicalize()
+        .is_ok_and(|theirs| theirs == root);
+    (!same).then(|| theirs.to_owned())
 }
 
 /// Wait for Stop from the Tasks pane; for ever, if there is no row to
@@ -1073,7 +1352,10 @@ async fn wait_for(stop: &mut Option<oneshot::Receiver<()>>) {
 /// Answer a request the server makes of its client. Kognit only asks
 /// questions: it has no settings to give, registers nothing, and applies
 /// no edits. A notification (no `id`) needs no answer.
-async fn answer_server(writer: &mut ChildStdin, message: &Value) -> Result<(), String> {
+async fn answer_server<W>(writer: &mut W, message: &Value) -> Result<(), String>
+where
+    W: AsyncWrite + Unpin,
+{
     let (Some(id), Some(method)) = (message.get("id"), message["method"].as_str()) else {
         return Ok(());
     };
@@ -1154,7 +1436,10 @@ where
 {
     let body = serde_json::to_vec(message).map_err(|e| e.to_string())?;
     if body.len() > MAX_MESSAGE_BYTES {
-        return Err("language-server request exceeds the 4 MiB limit".into());
+        return Err(format!(
+            "language-server request exceeds the {} MiB limit",
+            MAX_MESSAGE_BYTES >> 20
+        ));
     }
     writer
         .write_all(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes())
@@ -1208,7 +1493,10 @@ where
     let length = content_length
         .ok_or_else(|| "language server response did not include Content-Length".to_owned())?;
     if length > MAX_MESSAGE_BYTES {
-        return Err("language-server response exceeds the 4 MiB limit".into());
+        return Err(format!(
+            "language-server response exceeds the {} MiB limit",
+            MAX_MESSAGE_BYTES >> 20
+        ));
     }
     let mut body = vec![0; length];
     reader
@@ -1405,6 +1693,245 @@ pub fn server_for_file<'a>(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A port nothing listens on: the system picks a free one, and it is
+    /// let go at once.
+    fn free_port() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    }
+
+    fn fake_server() -> String {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/fake-lsp.py")
+            .canonicalize()
+            .unwrap()
+            .display()
+            .to_string()
+    }
+
+    /// A project with a `.gd` file and this `kognit.toml` server table.
+    fn gd_project(name: &str, server: &str) -> (PathBuf, PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("kognit-lsp-port-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let toml = format!("[language_servers.gdscript]\nextensions = [\"gd\"]\n{server}");
+        std::fs::write(dir.join(crate::workspace::PROJECT_CONFIG), toml).unwrap();
+        let file = dir.join("main.gd");
+        std::fs::write(&file, "func reload_all():\n\tpass\n").unwrap();
+        (dir, file)
+    }
+
+    /// The fake server listening on a port, as the Godot editor would
+    /// be: started here, not by Kognit. Ended when dropped, so a failed
+    /// test does not leave it running.
+    struct Editor(std::process::Child);
+
+    impl Drop for Editor {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// "The Godot editor" with `project` open, listening on `port`.
+    fn godot_like(port: u16, project: &Path) -> Editor {
+        let child = std::process::Command::new("python3")
+            .arg(fake_server())
+            .args(["--port", &port.to_string(), "--project"])
+            .arg(project)
+            // Not this test's output: a pipe held open would keep the
+            // test run waiting for it to close.
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let editor = Editor(child);
+        wait_until(|| listening(port), "the fake server to listen");
+        editor
+    }
+
+    fn wait_until(mut done: impl FnMut() -> bool, what: &str) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < until, "waited 10 s for {what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Hover over `reload_all` in the project's file, through `Live` (what
+    /// the new code editor asks).
+    fn hover(runtime: &tokio::runtime::Runtime, dir: &Path, file: &Path) -> Result<Value, String> {
+        let live = Live::for_file(dir, file).expect("the project names a server for .gd");
+        let text = std::fs::read_to_string(file).unwrap();
+        let answer = live
+            .ask(text, 0, 7, QueryKind::Hover)
+            .ok_or("no server running")?;
+        // The timer is made inside the runtime (`async`): it needs its clock.
+        runtime
+            .block_on(async { tokio::time::timeout(Duration::from_secs(10), answer).await })
+            .map_err(|_| "no answer in 10 s".to_owned())?
+            .map_err(|_| "the server's task ended".to_owned())?
+    }
+
+    #[test]
+    fn a_server_on_a_port_is_connected_to_and_left_running() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let port = free_port();
+        let (dir, file) = gd_project("connect", &format!("port = {port}\n"));
+        // Nothing there yet: no program to start, so a clear refusal.
+        let refused = {
+            let _inside = runtime.enter();
+            start_named(&dir, "gdscript", None).unwrap_err()
+        };
+        assert!(
+            refused.contains(&format!("nothing is listening on port {port}")),
+            "{refused}"
+        );
+        let named = server_of_file(&dir, &file).unwrap();
+        assert!(!named.has_program && !named.listening);
+
+        // "The Godot editor" opens the project.
+        let editor = godot_like(port, &dir);
+        // Connecting runs nothing: no card for the agent.
+        assert!(!needs_start(&dir, "main.gd"));
+        let listed = &project_servers(&dir)[0];
+        assert!(listed.connect_only && !listed.running);
+        assert_eq!(listed.label, format!("port {port}"));
+        assert!(server_of_file(&dir, &file).unwrap().listening);
+        {
+            let _inside = runtime.enter();
+            start_named(&dir, "gdscript", None).unwrap();
+        }
+        let answer = hover(&runtime, &dir, &file).unwrap();
+        assert!(answer.to_string().contains("fn reload_all()"), "{answer}");
+
+        // Kognit lets go; the editor's server is not Kognit's to stop.
+        stop_folder(&dir);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(listening(port), "the editor's server keeps running");
+        drop(editor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_server_started_for_its_port_is_waited_for_and_stopped() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let port = free_port();
+        let server = format!(
+            "port = {port}\ncommand = \"python3\"\nargs = [{:?}, \"--port\", \"{port}\"]\n",
+            fake_server()
+        );
+        let (dir, file) = gd_project("start", &server);
+        // Nothing listens, so a question would run the program: a card.
+        assert!(needs_start(&dir, "main.gd"));
+        let named = server_of_file(&dir, &file).unwrap();
+        assert!(named.has_program && !named.listening);
+        assert!(
+            named.command_line.contains("--port"),
+            "{}",
+            named.command_line
+        );
+        {
+            let _inside = runtime.enter();
+            start_named(&dir, "gdscript", None).unwrap();
+        }
+        // The question waits while the program opens its port.
+        let answer = hover(&runtime, &dir, &file).unwrap();
+        assert!(answer.to_string().contains("fn reload_all()"), "{answer}");
+        // Kognit started it, so Kognit stops it.
+        stop_folder(&dir);
+        wait_until(|| !listening(port), "the started server to end");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_server_with_another_project_open_is_refused() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let port = free_port();
+        let (dir, file) = gd_project("mine", &format!("port = {port}\n"));
+        let (other, _) = gd_project("theirs", "");
+        let _editor = godot_like(port, &other);
+        {
+            let _inside = runtime.enter();
+            start_named(&dir, "gdscript", None).unwrap();
+        }
+        let why = hover(&runtime, &dir, &file).unwrap_err();
+        assert!(why.contains("another project open"), "{why}");
+        assert!(why.contains(&other.display().to_string()), "{why}");
+        stop_folder(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&other);
+    }
+
+    #[test]
+    fn a_large_script_can_be_asked_from() {
+        // OFR's game_state.gd is 1.24 MB; the first limit was 1 MiB.
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let port = free_port();
+        let (dir, file) = gd_project("large", &format!("port = {port}\n"));
+        let mut text = String::from("func reload_all():\n\tpass\n");
+        while text.len() < 1_500_000 {
+            text.push_str("\t# \"quoted\" and indented, as a long script is\n");
+        }
+        std::fs::write(&file, &text).unwrap();
+        let _editor = godot_like(port, &dir);
+        let config = crate::workspace::load_project_config(&dir);
+        let (language_id, server) = server_for_file(&config.language_servers, &file).unwrap();
+        let ask = |text: &str| {
+            let question = Question {
+                file: &file,
+                text,
+                position: SourcePosition { line: 1, column: 6 },
+                kind: QueryKind::Definition,
+            };
+            runtime.block_on(query(&dir, language_id, server, question, None))
+        };
+        // The fake knows no definitions: an answer, not a refusal.
+        let answer = ask(&text);
+        assert!(answer.is_ok(), "{answer:?}");
+        // Past the limit, refused before anything is sent.
+        let huge = "x".repeat(MAX_DOCUMENT_BYTES + 1);
+        assert_eq!(ask(&huge).unwrap_err(), too_large());
+        stop_folder(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_server_is_a_command_or_a_port() {
+        let port_only = LanguageServerConfig {
+            port: Some(6005),
+            extensions: vec!["gd".into()],
+            ..Default::default()
+        };
+        assert!(port_only.validate("gdscript").is_ok());
+        assert_eq!(port_only.command_line(), "connect to port 6005");
+        assert_eq!(port_only.label(), "port 6005");
+        let neither = LanguageServerConfig {
+            port: None,
+            ..port_only.clone()
+        };
+        assert!(neither.validate("gdscript").is_err());
+        let system_port = LanguageServerConfig {
+            port: Some(80),
+            ..port_only.clone()
+        };
+        assert!(system_port.validate("gdscript").is_err());
+        let both = LanguageServerConfig {
+            command: "godot".into(),
+            args: vec!["--headless".into(), "--lsp-port".into(), "6005".into()],
+            ..port_only
+        };
+        assert!(both.validate("gdscript").is_ok());
+        assert_eq!(both.command_line(), "godot --headless --lsp-port 6005");
+        // As kognit.toml writes it: `command` may be left out.
+        let read: crate::workspace::ProjectConfig =
+            toml::from_str("[language_servers.gdscript]\nport = 6005\nextensions = [\"gd\"]\n")
+                .unwrap();
+        assert_eq!(read.language_servers["gdscript"].port, Some(6005));
+    }
 
     #[test]
     fn positions_are_one_based_and_use_lsp_utf16_columns() {

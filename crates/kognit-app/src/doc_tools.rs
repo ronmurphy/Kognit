@@ -1218,17 +1218,16 @@ impl WorkspaceTools {
                 };
                 let mut text = String::new();
                 use std::io::Read as _;
-                let size = match file.take(1024 * 1024 + 1).read_to_string(&mut text) {
+                let most = crate::lsp::MAX_DOCUMENT_BYTES as u64;
+                // One byte more than allowed, to tell "too large" from "just fits".
+                let size = match file.take(most + 1).read_to_string(&mut text) {
                     Ok(size) => size,
                     Err(error) => {
                         return ToolOutcome::Err(format!("cannot read `{rel}` as UTF-8: {error}"))
                     }
                 };
-                if size > 1024 * 1024 {
-                    return ToolOutcome::Err(
-                        "the document is too large for a language-server query (1 MiB maximum)"
-                            .into(),
-                    );
+                if size > crate::lsp::MAX_DOCUMENT_BYTES {
+                    return ToolOutcome::Err(crate::lsp::too_large());
                 }
                 text
             }

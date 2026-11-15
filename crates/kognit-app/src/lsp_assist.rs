@@ -65,7 +65,7 @@ impl LspAssist {
 impl AssistProvider for LspAssist {
     fn name(&self) -> String {
         match &self.live {
-            Some(live) => format!("language server ({})", live.command()),
+            Some(live) => format!("language server ({})", live.label()),
             None => "words".into(),
         }
     }
@@ -270,7 +270,8 @@ pub fn hover_of(result: &Value, at_line: usize, line: &str) -> Option<Hover> {
         let start = &range["start"];
         let end = &range["end"];
         let on_line = |p: &Value| p["line"].as_u64() == Some(at_line as u64);
-        if !(on_line(start) && on_line(end)) {
+        // An empty range (Godot gives one) marks no word: leave it out.
+        if !(on_line(start) && on_line(end)) || start == end {
             return None;
         }
         let col = |p: &Value| char_column(line, p["character"].as_u64().unwrap_or(0) as usize);
@@ -286,8 +287,32 @@ pub fn hover_of(result: &Value, at_line: usize, line: &str) -> Option<Hover> {
 /// (`---`), which say what the thing is (its module, its signature), to
 /// be shown in the code font; and the rest (its documentation), with the
 /// rules and the fences dropped. With no code before a rule, all of it
-/// is text.
+/// is text, except a first paragraph indented with tabs: Godot's way of
+/// giving the signature.
 fn split_hover(markdown: &str) -> (Option<String>, String) {
+    let (code, text) = split_fenced(markdown);
+    if code.is_some() {
+        return (code, text);
+    }
+    // Markdown's other way to write code: lines indented by a tab. Read
+    // from the Markdown as given (the text above has been trimmed).
+    let lines: Vec<&str> = markdown
+        .lines()
+        .skip_while(|l| l.trim().is_empty())
+        .collect();
+    let indented = lines.iter().take_while(|l| l.starts_with('\t')).count();
+    // A whole paragraph of them: what follows is a blank line, or nothing.
+    let whole = lines.get(indented).is_none_or(|l| l.trim().is_empty());
+    if indented > 0 && whole {
+        let code: Vec<&str> = lines[..indented].iter().map(|l| &l[1..]).collect();
+        let (_, rest) = split_fenced(&lines[indented..].join("\n"));
+        return (Some(code.join("\n").trim().to_owned()), rest);
+    }
+    (None, text)
+}
+
+/// `split_hover` for code in fences (```): rust-analyzer's way.
+fn split_fenced(markdown: &str) -> (Option<String>, String) {
     let mut code: Vec<&str> = Vec::new();
     let mut text: Vec<&str> = Vec::new();
     let mut in_fence = false;
@@ -439,6 +464,24 @@ mod tests {
         assert_eq!((plain.code, plain.text.as_str()), (None, "i32"));
         assert!(hover_of(&json!({ "contents": "" }), 0, "").is_none());
         assert!(hover_of(&Value::Null, 0, "").is_none());
+
+        // Godot's way (its real answer for a function in OFR, 2026-11-14):
+        // the signature indented by a tab, the docs, and a link to where
+        // it is defined; and an empty range.
+        let godot = json!({
+            "contents": { "kind": "markdown", "value": "\tfunc sync_music(effective_depth: int, at_home: bool = false) -> void\n\nSelects the generated ambience.\n\nDefined in [res://src/audio/sound_deck.gd](file:///home/me/ofr/src/audio/sound_deck.gd)" },
+            "range": { "start": { "line": 3, "character": 9 }, "end": { "line": 3, "character": 9 } }
+        });
+        let hover = hover_of(&godot, 3, "\t\tsound.sync_music(1)").expect("a hover");
+        assert_eq!(
+            hover.code.as_deref(),
+            Some("func sync_music(effective_depth: int, at_home: bool = false) -> void")
+        );
+        assert_eq!(
+            hover.text,
+            "Selects the generated ambience.\n\nDefined in res://src/audio/sound_deck.gd"
+        );
+        assert_eq!(hover.span, None);
     }
 
     #[test]
@@ -501,7 +544,7 @@ mod tests {
         let typing = request(2, 7, assist::Trigger::Typing);
 
         // Not running: the file's words, and no hover.
-        let up = || crate::lsp::project_servers(&dir)[0].2;
+        let up = || crate::lsp::project_servers(&dir)[0].running;
         assert!(!up());
         // What starting it by itself would run (`auto_lsp.rs`): the
         // project's name for it and its whole command line.
@@ -546,7 +589,7 @@ mod tests {
         assert_eq!(hover.text, "A fake hover.");
         assert_eq!(hover.span, Some(Span::new(Pos::new(1, 3), Pos::new(1, 7))));
 
-        crate::lsp::stop_for_other_folders(None);
+        crate::lsp::stop_folder(&dir);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

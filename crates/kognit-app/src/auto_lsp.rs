@@ -11,6 +11,10 @@
 //! command line as it was: if the project later names another command, it
 //! asks again. "Not now" holds until Kognit closes.
 //!
+//! A server reached on a port where something already listens (Godot's,
+//! with the Godot editor open) is connected to without asking: that runs
+//! nothing. One reached only on a port, with nothing there, is left alone.
+//!
 //! The check runs when the open file changes, and again every minute, so
 //! a server that stopped after a quarter of an hour unused comes back
 //! while the same file stays open.
@@ -55,6 +59,14 @@ pub fn decide(
     declined: &HashSet<ApprovedServer>,
 ) -> Decision {
     if server.running {
+        return Decision::Nothing;
+    }
+    // Something listens on its port: connecting runs nothing.
+    if server.listening {
+        return Decision::Start;
+    }
+    // Nothing to connect to, and no program to start.
+    if !server.has_program {
         return Decision::Nothing;
     }
     let approval = approval_of(root, server);
@@ -145,6 +157,8 @@ mod tests {
             command: "rust-analyzer".into(),
             command_line: command_line.into(),
             running,
+            has_program: true,
+            listening: false,
         }
     }
 
@@ -170,6 +184,42 @@ mod tests {
         // The same server in another project: ask there too.
         let other = Path::new("/home/me/clone");
         assert_eq!(decide(other, &ra, &approved, &declined), Decision::Ask);
+    }
+
+    #[test]
+    fn a_server_on_a_port_is_connected_to_without_asking() {
+        let root = Path::new("/home/me/ofr");
+        let none = HashSet::new();
+        // Godot's editor is open: connect, nothing to approve.
+        let godot = FileServer {
+            name: "gdscript".into(),
+            command: "port 6005".into(),
+            command_line: "connect to port 6005".into(),
+            running: false,
+            has_program: false,
+            listening: true,
+        };
+        assert_eq!(decide(root, &godot, &[], &none), Decision::Start);
+        // It is closed: nothing to connect to, nothing to start.
+        let closed = FileServer {
+            listening: false,
+            ..godot.clone()
+        };
+        assert_eq!(decide(root, &closed, &[], &none), Decision::Nothing);
+        // With a command to start Godot without a window: that runs a
+        // program, so it is asked about like any other.
+        let headless = FileServer {
+            has_program: true,
+            command_line: "godot --headless --editor --lsp-port 6005".into(),
+            ..closed
+        };
+        assert_eq!(decide(root, &headless, &[], &none), Decision::Ask);
+        // But if the editor is open after all, it is only connected to.
+        let open = FileServer {
+            listening: true,
+            ..headless
+        };
+        assert_eq!(decide(root, &open, &[], &none), Decision::Start);
     }
 
     #[test]

@@ -323,6 +323,20 @@ For JavaScript and TypeScript: `command = "typescript-language-server"`,
 (`pyright-langserver --stdio`), Go (`gopls`) and C (`clangd`) are named
 the same way.
 
+For Godot (GDScript) the server is inside the Godot editor, so give its
+port instead of a command:
+
+```toml
+[language_servers.gdscript]
+port = 6005
+extensions = ["gd"]
+```
+
+Keep the project open in Godot; Kognit connects to it (Tools ▸
+**Connect to gdscript**). To have Kognit start Godot without a window
+when the editor is closed, add `command = "godot"` and `args =
+["--headless", "--editor", "--path", ".", "--lsp-port", "6005"]`.
+
 The first time the agent asks, a card asks you whether the server may
 start; the first answer takes a while (the server reads the project).
 After that it keeps running and answers at once. It has a row in the

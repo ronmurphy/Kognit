@@ -7,7 +7,7 @@ Finished items are taken off this list; `CHANGELOG.md` keeps what was done and w
 
 ## Later
 
-- [ ] language servers, what is left: GDScript (Godot's server is inside the editor and listens on a network port, so `lsp.rs` needs a second way to connect beside starting a program); a try with pyright, gopls and clangd, none of which is installed here; rename; the user's own go-to-definition in the editor (F12) from the same servers
+- [ ] language servers, what is left: a try with pyright, gopls and clangd, none of which is installed here; rename; the user's own go-to-definition in the editor (F12) from the same servers; the server's errors in Problems as you type (Godot sends them as a file is opened)
 - [ ] a node graph of the files: a node per file, a line where one uses another's code, thicker for more uses
 
 ## New code editor (egui-pop, View ▸ New code editor)

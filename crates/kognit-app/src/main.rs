@@ -389,7 +389,7 @@ fn ask_language_server(
     };
     eprintln!(
         "Asking `{}` (it loads the project first: a few seconds to a minute)...",
-        server.command
+        server.label()
     );
     let question = lsp::Question {
         file: &file,

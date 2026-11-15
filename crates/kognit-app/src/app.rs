@@ -2598,26 +2598,45 @@ impl KognitApp {
                 );
             return;
         }
-        for (name, command, up) in servers {
-            if up {
-                ui.add_enabled(false, egui::Button::new(format!("{command} Running")))
+        for server in servers {
+            let crate::lsp::ProjectServer {
+                name,
+                label,
+                command_line,
+                connect_only,
+                running,
+            } = server;
+            if running {
+                ui.add_enabled(false, egui::Button::new(format!("{label} Running")))
                     .on_disabled_hover_text(format!(
                         "The {name} language server is running: the new code editor \
                          completes and shows hovers from it. Stop it in the Tasks pane."
                     ));
                 continue;
             }
-            let hover = format!(
-                "Start {command} ({name}) for this project, for completion and hovers \
-                 in the new code editor. It reads the project first (its row in the \
-                 Tasks pane)."
-            );
-            if ui
-                .button(format!("Start {command}"))
-                .on_hover_text(hover)
-                .clicked()
-            {
-                self.start_language_server(&root, &name, &command);
+            // One only connected to (Godot's, inside the Godot editor) is
+            // not started: "Connect to port 6005".
+            let (item, hover) = if connect_only {
+                (
+                    format!("Connect to {name} ({label})"),
+                    format!(
+                        "Connect to the {name} language server listening on {label}, \
+                         for completion and hovers in the new code editor. For Godot, \
+                         the Godot editor has to be open with this project."
+                    ),
+                )
+            } else {
+                (
+                    format!("Start {label}"),
+                    format!(
+                        "Start {name}'s language server for this project, for completion \
+                         and hovers in the new code editor ({command_line}). It reads the \
+                         project first (its row in the Tasks pane)."
+                    ),
+                )
+            };
+            if ui.button(item).on_hover_text(hover).clicked() {
+                self.start_language_server(&root, &name, &label, connect_only);
                 ui.close();
             }
         }
@@ -2639,7 +2658,7 @@ impl KognitApp {
                     if let Err(e) = self.settings.save() {
                         self.status = format!("Could not save settings: {e}");
                     }
-                    self.start_language_server(&root, &server.name, &server.command);
+                    self.start_language_server(&root, &server.name, &server.command, false);
                 }
                 Some(false) => {
                     self.auto_lsp.asking = None;
@@ -2667,19 +2686,25 @@ impl KognitApp {
         };
         let approved = &self.settings.approved_language_servers;
         match decide(&root, &server, approved, &self.auto_lsp.declined) {
-            Decision::Start => self.start_language_server(&root, &server.name, &server.command),
+            Decision::Start => {
+                // Something listens on its port already: only a connection.
+                let connect = server.listening;
+                self.start_language_server(&root, &server.name, &server.command, connect)
+            }
             Decision::Ask => self.auto_lsp.asking = Some((root, server)),
             Decision::Nothing => {}
         }
     }
 
     /// Start the project's language server `name`, for the user (the
-    /// Tools menu, or by itself as approved).
-    fn start_language_server(&mut self, root: &Path, name: &str, command: &str) {
+    /// Tools menu, or by itself as approved); `connect` when it is only
+    /// connected to (Godot's), for the status line.
+    fn start_language_server(&mut self, root: &Path, name: &str, command: &str, connect: bool) {
         // Its reading tasks run on the runtime: enter it to start them.
         let _inside = self.rt.enter();
         self.status = match crate::lsp::start_named(root, name, Some(&self.tasks)) {
-            Ok(()) => format!("Started {command}: it is reading the project"),
+            Ok(()) if connect => format!("Connected to the {name} language server ({command})"),
+            Ok(()) => format!("Started the {name} language server ({command})"),
             Err(why) => why,
         };
     }

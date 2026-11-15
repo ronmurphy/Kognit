@@ -16,20 +16,28 @@ Use it from a project's kognit.toml:
     command = "python3"
     args = ["/path/to/Kognit/tools/fake-lsp.py"]
     extensions = ["rs"]
+
+With `--port N` it plays Godot's GDScript server instead: it listens on
+127.0.0.1:N (one client at a time, like a server inside an editor that
+keeps running) and, as Godot does, says which project it has open
+(`gdscript_client/changeWorkspace`) before answering `initialize`. The
+project is the folder it was started in, or `--project PATH`.
 """
 
 import json
+import os
 import re
+import socket
 import sys
 
 documents = {}
 
 
-def read_message():
+def read_message(incoming):
     """One message: headers, a blank line, then Content-Length bytes."""
     length = None
     while True:
-        line = sys.stdin.buffer.readline()
+        line = incoming.readline()
         if not line:
             return None
         line = line.strip()
@@ -38,13 +46,13 @@ def read_message():
         name, _, value = line.decode().partition(":")
         if name.lower() == "content-length":
             length = int(value.strip())
-    return json.loads(sys.stdin.buffer.read(length))
+    return json.loads(incoming.read(length))
 
 
-def send(message):
+def send(outgoing, message):
     body = json.dumps(message).encode()
-    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
-    sys.stdout.buffer.flush()
+    outgoing.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+    outgoing.flush()
 
 
 def word_at(text, line, character):
@@ -91,11 +99,15 @@ def answer(message):
     return None
 
 
-def main():
+def serve(incoming, outgoing, project=None):
+    """Answer one client until it goes. `project`: say it, as Godot does."""
     while True:
-        message = read_message()
+        message = read_message(incoming)
         if message is None:
             return
+        if project and message.get("method") == "initialize":
+            send(outgoing, {"jsonrpc": "2.0", "method": "gdscript_client/changeWorkspace",
+                            "params": {"path": project}})
         method = message.get("method")
         params = message.get("params", {})
         if method == "textDocument/didOpen":
@@ -105,7 +117,30 @@ def main():
         elif method == "exit":
             return
         if "id" in message and method is not None:
-            send({"jsonrpc": "2.0", "id": message["id"], "result": answer(message)})
+            send(outgoing, {"jsonrpc": "2.0", "id": message["id"], "result": answer(message)})
+
+
+def main():
+    args = sys.argv[1:]
+    if "--port" not in args:
+        serve(sys.stdin.buffer, sys.stdout.buffer)
+        return
+    port = int(args[args.index("--port") + 1])
+    project = os.getcwd()
+    if "--project" in args:
+        project = args[args.index("--project") + 1]
+    listener = socket.socket()
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", port))
+    listener.listen()
+    # Like an editor: it stays when a client goes, for the next one.
+    while True:
+        client, _ = listener.accept()
+        with client:
+            try:
+                serve(client.makefile("rb"), client.makefile("wb"), project)
+            except (OSError, ValueError):
+                pass
 
 
 if __name__ == "__main__":
