@@ -14,11 +14,4 @@ Finished items are taken off this list; `CHANGELOG.md` keeps what was done and w
 
 - [ ] later, not needed to switch: the minimap beside the new editor (needs its scroll position: ask egui-pop for it, or work it out from the cursor)
 - [ ] later: icons for problems in the new editor's gutter (egui-pop draws them only with its breakpoint column, which Kognit has no use for; ask egui-pop for the one without the other); go to definition (F12) and signature help from the language server, which egui-pop's assist provider also asks for
-- [ ] stage 5: make it the default once it has been used day to day, and keep the old editor as the fallback
 - [ ] watch egui-pop-editors' releases (https://crates.io/crates/egui-pop-editors/versions, pinned at 0.9.0 with egui-pop-core 0.9.3): read what changed, move the pins in a commit of its own, and check folding, colours and Find in the test copy
-
-## Next (Brad and Gabe, 2026-11-11)
-- [x] Open pane: a Close all button in its header (and in the right-click menu), asking once about unsaved files
-- [x] Picture viewer: header buttons: open with the default app, show in the file manager, copy the picture, save as…, fit / 100%
-- [x] Files pane right-click menu: new file, new folder, rename, delete (to the trash), copy path / relative path, show in file manager, open a terminal here, add to .gitignore
-- [x] Editor tabs (Gabe): a tab strip above the editor over the open files Kognit already keeps, switchable in View (two files side by side is an idea in ROADMAP.md, for later)

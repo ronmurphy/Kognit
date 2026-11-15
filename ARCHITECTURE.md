@@ -1535,7 +1535,8 @@ the theme store so a change bumps the generation.
 
 egui's `TextEdit`, which the editor is built on, can colour text but not
 hide lines, so it cannot fold. **View ▸ New code editor**
-(`new_code_editor`, off by default) puts egui-pop-editors' `CodeEditor`
+(`new_code_editor`, on by default since 2026-11-14 after day-to-day
+use; the old `TextEdit` editor stays as the fallback) puts egui-pop-editors' `CodeEditor`
 in its place (`pop_editor.rs`): its own text view, which lays out only
 the lines on screen, folds by indentation, matches brackets and
 highlights with syntect. It was tried against `egui_code_editor` (keyword

@@ -331,8 +331,8 @@ Kognit, open another folder, or fifteen minutes pass without a question.
 
 ### Get completions as you type
 
-Tick **View ▸ New code editor**. As you type a name, a list of
-completions opens: arrows to choose, Enter or Tab to take one, Escape to
+In the code editor (**View ▸ New code editor**, on by default), as you
+type a name, a list of completions opens: arrows to choose, Enter or Tab to take one, Escape to
 close it, Ctrl+Space to ask for it. Rest the pointer on a name to see
 what it is. With nothing more, the list offers the words already in the
 file. For real completions (methods after a `.`, a function's
@@ -393,10 +393,11 @@ with nothing unsaved. Right-click a file in the list for Close others.
 
 ### Fold blocks of code
 
-Tick **View ▸ New code editor**. An arrow by a line number folds the
-block under it (Ctrl+Shift+[ folds where the cursor is, Ctrl+Shift+]
-unfolds); a folded block shows `…`. It is new, so the minimap is not
-there yet; untick it to go back.
+An arrow by a line number folds the block under it (Ctrl+Shift+[ folds
+where the cursor is, Ctrl+Shift+] unfolds); a folded block shows `…`.
+This is the new code editor (**View ▸ New code editor**, on by
+default). It has no minimap yet; untick it for the old editor, which
+has one but does not fold.
 
 ### Find a function or a heading in a file
 

@@ -383,8 +383,8 @@ width from the text, and Kognit's editor shares the window with the chat.
 
 ### New code editor (folding)
 
-**View ▸ New code editor** swaps the editor's text area for a new one
-built on egui-pop's code editor. Blocks fold: click the arrow by a line
+The code editor is built on egui-pop's code editor (**View ▸ New code
+editor**, on by default; untick it for the old one). Blocks fold: click the arrow by a line
 number (or Ctrl+Shift+[ to fold and Ctrl+Shift+] to unfold where the
 cursor is), and a folded block shows `…`. Matching brackets are marked,
 and only the lines on screen are drawn, so long files stay quick. It
@@ -394,10 +394,10 @@ completes as you type (Enter or Tab takes the choice, Ctrl+Space asks)
 and shows what is under the pointer when it rests: from the project's
 language server when one is running (Tools ▸ Start rust-analyzer, say; see
 `[language_servers]` below), else from the words of the file. The
-checker's problems are underlined, with the message on hover. It is being tried out, so it is off by
-default: Find, Go to line, the Ln/Col display and the selection (for
-"Attach selection" and the agent) and the right-click menu work with
-it; the minimap does not yet, and Ctrl+Z inside it undoes in its own
+checker's problems are underlined, with the message on hover. Find, Go
+to line, the Ln/Col display, the selection (for "Attach selection" and
+the agent) and the right-click menu work with it. The minimap does not
+yet (the old editor has it), and Ctrl+Z inside it undoes in its own
 history (Edit ▸ Undo is Kognit's).
 
 ### Outline

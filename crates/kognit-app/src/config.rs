@@ -46,9 +46,11 @@ pub struct Settings {
     #[serde(default)]
     pub minimap: bool,
     /// Edit code with the new editor (View ▸ New code editor):
-    /// egui-pop's, with folding (`pop_editor.rs`). Off by default while
-    /// it is tried out.
-    #[serde(default)]
+    /// egui-pop's, with folding (`pop_editor.rs`). On by default since
+    /// 2026-11-14; unticked, the old `TextEdit` editor is the fallback.
+    /// `default_true` (not plain `default`, which gives `false` for a
+    /// bool) so a config file without the line gets the new editor.
+    #[serde(default = "default_true")]
     pub new_code_editor: bool,
     /// Start a project's language server when one of its files is opened
     /// (Settings ▸ Advanced; `auto_lsp.rs`). Off by default. Each
@@ -262,7 +264,7 @@ impl Default for Settings {
             terminal_open: false,
             show_files: true,
             minimap: false,
-            new_code_editor: false,
+            new_code_editor: true,
             auto_language_servers: false,
             approved_language_servers: Vec::new(),
             indent_guides: true,
@@ -435,6 +437,18 @@ mod tests {
         let p = std::env::temp_dir().join(format!("kognit-test-{}-{name}", std::process::id()));
         std::fs::write(&p, contents).unwrap();
         p
+    }
+
+    #[test]
+    fn the_new_code_editor_is_the_default() {
+        // A fresh install, and an old config file written before the
+        // setting existed: both get the new editor.
+        assert!(Settings::default().new_code_editor);
+        let old: Settings = toml::from_str("show_welcome = false\n").unwrap();
+        assert!(old.new_code_editor);
+        // Someone who unticked it keeps the old editor.
+        let chose: Settings = toml::from_str("new_code_editor = false\n").unwrap();
+        assert!(!chose.new_code_editor);
     }
 
     #[test]

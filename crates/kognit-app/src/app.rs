@@ -1885,9 +1885,8 @@ impl KognitApp {
                     .on_hover_text(
                         "Edit code with the new editor: blocks fold (the arrows by the \
                          line numbers, or Ctrl+Shift+[ and ]), matching brackets show, \
-                         and long files stay quick. Being tried out: Find, Go to line \
-                         and the selection work with it; the right-click menu and the \
-                         minimap do not yet.",
+                         and long files stay quick, with completion and hovers. On by \
+                         default; untick it for the old editor (which has the minimap).",
                     )
                     .clicked()
                 {

@@ -9,7 +9,18 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-14
 
-### A project's language server can start by itself when one of its files is opened - commit: pending
+### The new code editor is the default - commit: pending
+- Stage 5. Brad: "the new editor works, you have not seemed to have
+  any issues with it, and i have not noticed anything wrong with it
+  either." **View ▸ New code editor** is now ticked by default
+  (`#[serde(default = "default_true")]`, so a config file without the
+  line gets it); unticking it brings back the old `TextEdit` editor,
+  which keeps the minimap until the new one has it.
+- A config file already saved with `new_code_editor = false` keeps the
+  old editor: Kognit writes every setting, so that line is there for
+  anyone who has saved settings since the option came in.
+
+### A project's language server can start by itself when one of its files is opened - commit: 9262d5d
 - Brad's idea: an option to start the language tools with the project,
   rather than from the Tools menu each time. **Settings ▸ Advanced ▸
   Language servers**: "Start a project's language server when one of
