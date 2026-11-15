@@ -30,6 +30,14 @@ mod settings_ui;
 /// The Node K at 32px for the title bar (drawn at 18px on screen).
 const ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/png/kognit_32.png");
 
+/// F12 at work: where its answer comes, what was asked about (for the
+/// status line), and where the cursor was (for Back).
+struct DefinitionAsked {
+    rx: std::sync::mpsc::Receiver<crate::lsp_assist::Definitions>,
+    word: String,
+    from: crate::nav::Place,
+}
+
 pub struct KognitApp {
     settings: Settings,
     rt: tokio::runtime::Runtime,
@@ -98,6 +106,8 @@ pub struct KognitApp {
     tool_dialog: Option<ToolDialog>,
     /// Starting the open file's language server by itself (`auto_lsp.rs`).
     auto_lsp: crate::auto_lsp::AutoLsp,
+    /// F12 asked where a name is defined; the answer comes from a thread.
+    definition_asked: Option<DefinitionAsked>,
     /// The page the Settings window shows (not saved between runs).
     settings_page: settings_ui::Page,
     /// A tab the user asked to close while it had unsaved changes.
@@ -287,6 +297,7 @@ impl KognitApp {
             project_run: None,
             tool_dialog: None,
             auto_lsp: Default::default(),
+            definition_asked: None,
             settings_page: settings_ui::Page::default(),
             pending_close: None,
             pending_close_all: false,
@@ -1800,6 +1811,10 @@ impl KognitApp {
                     self.look_up(ctx);
                     ui.close();
                 }
+                if item(ui, true, "Go to Definition", "F12") {
+                    self.go_to_definition(ctx);
+                    ui.close();
+                }
                 if item(ui, true, "Who Uses This? (Code Map)", "Shift+F12") {
                     self.who_uses();
                     ui.close();
@@ -2400,6 +2415,128 @@ impl KognitApp {
         self.web.look_up(ctx, &self.rt, &terms);
         self.show_web();
         self.status = format!("Looking up \"{terms}\" in the Web pane");
+    }
+
+    /// F12: find where the name at the cursor is defined, on a thread (the
+    /// language server may take a moment, the code map may have to be
+    /// read); `poll_definition` goes there when the answer comes.
+    fn go_to_definition(&mut self, ctx: &egui::Context) {
+        let Some(word) = self.editor.lookup_text() else {
+            self.status = "Put the cursor on a name to go to its definition".into();
+            return;
+        };
+        let Some(here) = self.editor.doc.path().map(Path::to_path_buf) else {
+            self.status = "Save the file first: definitions are looked for in a project".into();
+            return;
+        };
+        let root = self.files.root().map(Path::to_path_buf);
+        let live = root
+            .as_deref()
+            .and_then(|root| crate::lsp::Live::for_file(root, &here));
+        // The cursor as a line and a column (from 0, in characters).
+        let text = self.editor.doc.text().to_owned();
+        let before: String = text.chars().take(self.editor.caret.cursor).collect();
+        let line = before.matches('\n').count();
+        let col = before.rsplit('\n').next().unwrap_or("").chars().count();
+        let from = crate::nav::Place {
+            path: here.clone(),
+            line: line + 1,
+        };
+        let runtime = self.rt.handle().clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let repaint = ctx.clone();
+        std::thread::spawn(move || {
+            let found = crate::lsp_assist::find_definition(
+                live.as_ref(),
+                root.as_deref(),
+                &runtime,
+                &here,
+                &text,
+                (line, col),
+            );
+            let _ = tx.send(found);
+            repaint.request_repaint();
+        });
+        self.status = format!("Looking for where \"{word}\" is defined…");
+        self.definition_asked = Some(DefinitionAsked { rx, word, from });
+    }
+
+    /// F12's answer, if it has come: go to the first place, and say where
+    /// it came from (and how many there were, when the code map found
+    /// several by the name).
+    fn poll_definition(&mut self, ctx: &egui::Context) {
+        let Some(asked) = &self.definition_asked else {
+            return;
+        };
+        let found = match asked.rx.try_recv() {
+            Ok(found) => found,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.definition_asked = None;
+                return;
+            }
+        };
+        let Some(asked) = self.definition_asked.take() else {
+            return;
+        };
+        let by = found.by.unwrap_or("nothing");
+        let count = found.places.len();
+        let Some(place) = found.places.into_iter().next() else {
+            self.status = format!("No definition found for \"{}\" ({by})", asked.word);
+            return;
+        };
+        if self.jump_to_definition(ctx, Some(asked.from), place) {
+            let more = if count > 1 {
+                format!("; the first of {count} by that name, Shift+F12 lists them")
+            } else {
+                String::new()
+            };
+            self.status = format!("{} (from {by}{more})", self.status);
+        }
+    }
+
+    /// Go to a definition: open its file if it is another, select the
+    /// name there and flash its line. `from` is remembered for Back.
+    /// Returns whether it went (the status line says where, or why not).
+    fn jump_to_definition(
+        &mut self,
+        ctx: &egui::Context,
+        from: Option<crate::nav::Place>,
+        place: egui_pop_editors::assist::Location,
+    ) -> bool {
+        let path = PathBuf::from(&place.editor);
+        if !path.is_file() {
+            self.status = format!(
+                "The definition is in {}, which is not a file",
+                path.display()
+            );
+            return false;
+        }
+        if let Some(from) = from {
+            self.nav.record(from);
+        }
+        let here = self.editor.doc.path().map(Path::to_path_buf);
+        if !here.is_some_and(|here| crate::lsp_assist::same_file(&here, &path)) {
+            self.open_file(path.clone());
+        }
+        let (start, end) = (place.span.start, place.span.end);
+        let end_col = if end.line == start.line {
+            end.col
+        } else {
+            start.col
+        };
+        self.editor
+            .goto_span(ctx, start.line + 1, start.col, end_col);
+        // Where it is, from the project folder when it is in it.
+        let shown = self
+            .files
+            .root()
+            .and_then(|root| path.strip_prefix(root).ok())
+            .unwrap_or(&path)
+            .display()
+            .to_string();
+        self.status = format!("Defined at {shown}:{}", start.line + 1);
+        true
     }
 
     /// Shift+F12: ask the Code map pane who uses the word at the cursor
@@ -4973,13 +5110,16 @@ impl KognitApp {
             self.find_in_files();
         }
         // Shift+F12: who uses the word at the cursor (the Code map pane).
-        if ctx.input_mut(|i| {
-            i.consume_shortcut(&egui::KeyboardShortcut::new(
-                egui::Modifiers::SHIFT,
-                egui::Key::F12,
-            ))
-        }) {
-            self.who_uses();
+        // F12: where it is defined. Taken here, before the editor sees it,
+        // for both editors and so the status line can say what was found.
+        // (Shift first: a plain F12 also matches Shift+F12.)
+        {
+            use egui::{Key, KeyboardShortcut as Ks, Modifiers as M};
+            if ctx.input_mut(|i| i.consume_shortcut(&Ks::new(M::SHIFT, Key::F12))) {
+                self.who_uses();
+            } else if ctx.input_mut(|i| i.consume_shortcut(&Ks::new(M::NONE, Key::F12))) {
+                self.go_to_definition(ctx);
+            }
         }
         // The Run button's keys: F5 starts the project's pinned tool,
         // Shift+F5 stops it. (Shift first: a plain F5 also matches it.)
@@ -5126,6 +5266,7 @@ impl KognitApp {
             C::Find => self.editor.open_find(),
             C::GoToLine => self.editor.open_goto(),
             C::LookUp => self.look_up(ctx),
+            C::GoToDefinition => self.go_to_definition(ctx),
             C::WhoUses => self.who_uses(),
             C::FindInFiles => self.find_in_files(),
             C::FormatDocument => self.format_document(ctx),
@@ -5770,10 +5911,20 @@ impl eframe::App for KognitApp {
         }
         // The look-ups picked in the editor's right-click menu.
         match self.editor.lookup.take() {
+            Some(crate::editor::Lookup::Definition) => self.go_to_definition(ctx),
             Some(crate::editor::Lookup::Web) => self.look_up(ctx),
             Some(crate::editor::Lookup::WhoUses) => self.who_uses(),
             None => {}
         }
+        // Go to definition: a Ctrl+click in the new editor, or F12's answer.
+        if let Some(found) = self.editor.definition.take() {
+            let from = self.editor.doc.path().map(|path| crate::nav::Place {
+                path: path.to_path_buf(),
+                line: found.from_line + 1,
+            });
+            self.jump_to_definition(ctx, from, found.place);
+        }
+        self.poll_definition(ctx);
 
         // Remember the window size (saved on exit) so it comes back as left.
         ctx.input(|i| {

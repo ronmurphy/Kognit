@@ -6,7 +6,9 @@
 #
 # It runs inside a headless gamescope: nothing shows on the desktop, and it
 # keeps drawing while the screen is locked (the real window pauses). Drive
-# it with the egui MCP server on port 5720 (the real Kognit has 5719).
+# it with the egui MCP server on port 5720 (the real Kognit has 5719), or
+# on KOGNIT_TEST_PORT: a real Kognit started while another had 5719 takes
+# 5720 itself.
 # Its settings (home/) and scratch workspaces (ws/, a small git repository,
 # and ws2/, a plain folder) are kept here rather than in /tmp, so they
 # survive a reboot; delete them to start over. Settings come from config.toml: the fake ACP agent, with
@@ -59,8 +61,9 @@ if [[ ! -d "$here/ws2" ]]; then
 fi
 
 (cd "$repo" && cargo build -q)
-XDG_CONFIG_HOME="$here/home" EGUI_INSPECTION=127.0.0.1:5720 \
+port="${KOGNIT_TEST_PORT:-5720}"
+XDG_CONFIG_HOME="$here/home" EGUI_INSPECTION="127.0.0.1:$port" \
     nohup gamescope --backend headless -w 1400 -h 900 -W 1400 -H 900 -- \
     env -u WAYLAND_DISPLAY "$bin" >"$here/home/gamescope.log" 2>&1 &
-echo "Test copy starting: attach the egui MCP server to port 5720."
+echo "Test copy starting: attach the egui MCP server to port $port."
 echo "Log: $here/home/gamescope.log"

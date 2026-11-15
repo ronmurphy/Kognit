@@ -9,7 +9,30 @@ To find the commit for a feature by words instead: `git log --oneline --grep="se
 
 ## 2026-11-14
 
-### GDScript: Godot's language server, reached on its network port - commit: pending
+### Go to definition: F12, or Ctrl+click in the new editor - commit: pending
+- F12 on a name (or Edit ▸ Go to Definition, the right-click menu, the
+  palette) goes to where it is defined, in either editor: opens the file
+  if it is another, selects the name and flashes its line. Back
+  (Alt+Left) returns to where F12 was pressed. Ctrl+click on a name in
+  the new editor does the same (egui-pop asks Kognit's assist provider).
+- The answer is the running language server's when there is one; it
+  stands even when it is "nowhere" (a built-in), as a match by name
+  would only guess. With no server running, the code map answers by
+  name, a definition in the same file first; when there are several,
+  the status line says so and Shift+F12 lists them. The status line
+  says where the answer came from.
+- F12 is Kognit's (taken before the editor sees it), so the status line
+  can say what was found; Ctrl+click is egui-pop's, and Back returns to
+  the name clicked.
+- `lsp_assist::find_definition`, with tests through `tools/fake-lsp.py`
+  (which now answers definitions) and a Ctrl+click test in kittest.
+  Tried in the test copy: F12 on `index_of` went to its definition,
+  Back came back.
+- `tools/test-copy/run.sh` takes `KOGNIT_TEST_PORT`: a real Kognit
+  started while another had 5719 takes 5720, the copy's port, and the
+  egui MCP then reaches the real one.
+
+### GDScript: Godot's language server, reached on its network port - commit: 9cc9ffd
 - The first of "what is left" for language servers, as OFR is GDScript.
   Godot's server lives inside the Godot editor and listens on a port
   (6005) instead of being a program to start, so a server in

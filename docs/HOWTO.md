@@ -441,6 +441,15 @@ files out, with commas between several. Files that git ignores (build
 output, downloaded packages) are not searched. Press Enter or the
 refresh button to search again after files have changed.
 
+### Go to where something is defined
+
+Put the cursor on a name and press **F12** (or right-click it, **Go to
+Definition**; in the new code editor, Ctrl+click it). Kognit opens the
+file it is defined in and selects it there; **Alt+Left** (or the back
+arrow) returns. With the project's language server running, the answer
+is exact; without one, Kognit goes by the name, and the status line
+says so (and how many there are, when several share it).
+
 ### See who uses a function, and what looks unused
 
 Put the cursor on a function's or a type's name and press **Shift+F12**

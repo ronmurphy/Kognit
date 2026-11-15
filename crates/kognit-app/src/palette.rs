@@ -38,6 +38,7 @@ pub enum CommandId {
     GoBack,
     GoForward,
     LookUp,
+    GoToDefinition,
     WhoUses,
     SelectAll,
     ToggleTerminal,
@@ -105,6 +106,11 @@ pub const COMMANDS: &[(CommandId, &str, &str)] = &[
         CommandId::LookUp,
         "Look Up the Word at the Cursor (Web pane)",
         "F1",
+    ),
+    (
+        CommandId::GoToDefinition,
+        "Go to the Definition of the Word at the Cursor",
+        "F12",
     ),
     (
         CommandId::WhoUses,

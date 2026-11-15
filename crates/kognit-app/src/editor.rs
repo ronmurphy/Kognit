@@ -75,6 +75,8 @@ fn paint_flash(ui: &egui::Ui, row: egui::Rect, since: Instant, accent: egui::Col
 /// A look-up asked for from the editor's right-click menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lookup {
+    /// Go to where the name is defined (F12).
+    Definition,
     /// Search the web for the word (F1).
     Web,
     /// Who uses the name (the Code map, Shift+F12).
@@ -124,6 +126,9 @@ pub struct EditorPane {
     /// Set when the user picks a look-up in the right-click menu; the app
     /// runs it (the Web and Code map panes are the app's).
     pub lookup: Option<Lookup>,
+    /// A Ctrl+click in the new editor found where a name is defined; the
+    /// app goes there (and remembers where the click was, for Back).
+    pub definition: Option<crate::pop_editor::Definition>,
     /// Go to line was used: the line the cursor was on before, for the
     /// app's back and forward history (`nav.rs`). The app takes it.
     pub jumped_from: Option<usize>,
@@ -174,6 +179,7 @@ impl EditorPane {
             goto: GotoState::default(),
             ask_claude: None,
             lookup: None,
+            definition: None,
             jumped_from: None,
             nav_enabled: (false, false),
             nav_clicked: None,
@@ -292,6 +298,22 @@ impl EditorPane {
         }
         self.set_selection(ctx, idx, idx);
         self.pending_scroll = Some(idx);
+    }
+
+    /// Select columns `start..end` (in characters, from 0) of 1-based
+    /// `line`, scroll there and flash the line: a definition gone to.
+    pub fn goto_span(&mut self, ctx: &egui::Context, line: usize, start: usize, end: usize) {
+        self.goto_line(ctx, line);
+        // `goto_line` put the cursor at the start of the line.
+        let line_start = self.caret.cursor;
+        let line_len = self
+            .doc
+            .text()
+            .split('\n')
+            .nth(line.saturating_sub(1))
+            .map_or(0, |l| l.chars().count());
+        let (start, end) = (start.min(line_len), end.min(line_len));
+        self.set_selection(ctx, line_start + start, line_start + end);
     }
 
     /// Select the next (or previous) match of the find query, starting from
@@ -985,7 +1007,11 @@ impl EditorPane {
                         .doc
                         .path()
                         .and_then(|path| crate::lsp::Live::for_file(root, path));
-                    let assist = crate::lsp_assist::LspAssist::new(live, runtime.clone());
+                    let assist = crate::lsp_assist::LspAssist::new(
+                        live,
+                        Some(root.clone()),
+                        runtime.clone(),
+                    );
                     Some(Box::new(assist) as Box<dyn egui_pop_editors::assist::AssistProvider>)
                 }
                 _ => None,
@@ -1010,6 +1036,9 @@ impl EditorPane {
             self.last_change = Some(Instant::now());
         }
         self.caret = pop.caret();
+        if shown.definition.is_some() {
+            self.definition = shown.definition;
+        }
         // The flash, on the cursor's row (a jump puts the cursor on the
         // line). The editor reports its cursor once it has the keyboard
         // and the line is in view, which can take a moment (it scrolls
@@ -1090,6 +1119,11 @@ impl EditorPane {
                 ui.close();
             }
             ui.separator();
+            let definition = egui::Button::new("Go to Definition").shortcut_text("F12");
+            if ui.add_enabled(has_word, definition).clicked() {
+                action = Some("definition");
+                ui.close();
+            }
             let web = egui::Button::new("Look Up in the Web Pane").shortcut_text("F1");
             if ui.add_enabled(has_word, web).clicked() {
                 action = Some("web");
@@ -1113,6 +1147,7 @@ impl EditorPane {
                 "paste" => self.paste(&ctx),
                 "select_all" => self.select_all(&ctx),
                 "ask" => self.ask_claude = self.selected_text(),
+                "definition" => self.lookup = Some(Lookup::Definition),
                 "web" => self.lookup = Some(Lookup::Web),
                 "who_uses" => self.lookup = Some(Lookup::WhoUses),
                 _ => {}

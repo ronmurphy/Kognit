@@ -394,7 +394,10 @@ completes as you type (Enter or Tab takes the choice, Ctrl+Space asks)
 and shows what is under the pointer when it rests: from the project's
 language server when one is running (Tools ▸ Start rust-analyzer, say; see
 `[language_servers]` below), else from the words of the file. The
-checker's problems are underlined, with the message on hover. Find, Go
+checker's problems are underlined, with the message on hover. **F12**
+(or Ctrl+click) on a name goes to its definition, from the language
+server when one is running, else by name from the code map; Alt+Left
+comes back (F12 works in the old editor too). Find, Go
 to line, the Ln/Col display, the selection (for "Attach selection" and
 the agent) and the right-click menu work with it. The minimap does not
 yet (the old editor has it), and Ctrl+Z inside it undoes in its own

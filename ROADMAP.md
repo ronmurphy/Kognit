@@ -97,9 +97,9 @@ the same rules:
   - **Rename**, the reason both test models asked for this: the server
     returns the edits for every file, which would go through Kognit's
     review like any other change.
-  - **For the user too**: F12 on a name in the editor going to its
-    definition, hover text, and the server's errors in Problems as you
-    type. The same running server would do all three.
+  - **For the user too**: hover text (done), F12 going to a definition
+    (done 2026-11-14, the code map by name when no server runs), and
+    the server's errors in Problems as you type (still to do).
 - `read_image` - look at a PNG/JPEG/SVG in the workspace (the model is
   multimodal), useful for mockups and screenshots in docs.
 - ~~`get_diagnostics`~~ done (cargo, tsc; ESLint, ruff and mypy since

@@ -8,7 +8,9 @@ does, and answers from the text it was shown:
 - completion: the names defined with `fn` in the document, as functions,
   and `answer_to_everything` as a constant;
 - hover: `fn <word>()` for the word under the position, in a code block,
-  with a line of documentation after a rule.
+  with a line of documentation after a rule;
+- definition: where `fn <word>` (or `func <word>`) is written in the
+  documents it has been shown, or nothing.
 
 Use it from a project's kognit.toml:
 
@@ -21,7 +23,8 @@ With `--port N` it plays Godot's GDScript server instead: it listens on
 127.0.0.1:N (one client at a time, like a server inside an editor that
 keeps running) and, as Godot does, says which project it has open
 (`gdscript_client/changeWorkspace`) before answering `initialize`. The
-project is the folder it was started in, or `--project PATH`.
+project is the folder it was started in, or `--project PATH`. It prints
+the port it listens on: with `--port 0` the system picks a free one.
 """
 
 import json
@@ -76,6 +79,7 @@ def answer(message):
     if method == "initialize":
         return {"capabilities": {"completionProvider": {"triggerCharacters": ["."]},
                                  "hoverProvider": True,
+                                 "definitionProvider": True,
                                  "textDocumentSync": 1}}
     if method == "textDocument/completion":
         text = documents.get(params["textDocument"]["uri"], "")
@@ -94,6 +98,20 @@ def answer(message):
                              "value": "```rust\nfn %s()\n```\n\n---\n\nA fake hover." % word},
                 "range": {"start": {"line": pos["line"], "character": start},
                           "end": {"line": pos["line"], "character": end}}}
+    if method == "textDocument/definition":
+        text = documents.get(params["textDocument"]["uri"], "")
+        pos = params["position"]
+        word, _, _ = word_at(text, pos["line"], pos["character"])
+        if not word:
+            return None
+        for uri, doc in documents.items():
+            for number, row in enumerate(doc.split("\n")):
+                found = re.search(r"\b(?:fn|func)\s+(%s)\b" % re.escape(word), row)
+                if found:
+                    return {"uri": uri,
+                            "range": {"start": {"line": number, "character": found.start(1)},
+                                      "end": {"line": number, "character": found.end(1)}}}
+        return None
     if method == "shutdown":
         return None
     return None
@@ -133,6 +151,7 @@ def main():
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     listener.bind(("127.0.0.1", port))
     listener.listen()
+    print(listener.getsockname()[1], flush=True)
     # Like an editor: it stays when a client goes, for the next one.
     while True:
         client, _ = listener.accept()

@@ -33,6 +33,19 @@ pub struct Shown {
     pub changed: bool,
     pub response: egui::Response,
     pub cursor: Option<egui::Rect>,
+    /// A Ctrl+click on a name found where it is defined: for Kognit to go
+    /// there (`app.rs`).
+    pub definition: Option<Definition>,
+}
+
+/// Where a Ctrl+click on a name said it is defined.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Definition {
+    pub place: egui_pop_editors::assist::Location,
+    /// The line (from 0) of the name clicked, for Back. Read before the
+    /// frame's drawing: when the definition is in the same file, egui-pop
+    /// moves the cursor there itself as it reports it.
+    pub from_line: usize,
 }
 
 /// One tab's editor, and the text it last agreed with Kognit on.
@@ -132,6 +145,7 @@ impl PopEditor {
             Some(false) => self.focus = Some(true),
             None => {}
         }
+        let from_line = self.state.selection().head.line;
         let palette = crate::theme::palette(ui.ctx());
         let theme = theme_for(ui.ctx(), &palette, crate::theme::code_colors());
         let state = self.state.clone().read_only(read_only);
@@ -154,6 +168,13 @@ impl PopEditor {
             *text = self.state.text();
             self.synced = text.clone();
         }
+        let definition = out.signals.iter().find_map(|s| match s {
+            Signal::Definition { location } => Some(Definition {
+                place: location.clone(),
+                from_line,
+            }),
+            _ => None,
+        });
         // egui-pop tells the system's input method (for typing accents and
         // the like) where its cursor is, in window coordinates; read back,
         // that is where the cursor was drawn. Only while it has the
@@ -173,6 +194,7 @@ impl PopEditor {
             changed,
             response: out.response,
             cursor,
+            definition,
         }
     }
 
@@ -477,11 +499,18 @@ mod tests {
         /// Enter selects `0..3` before the editor is drawn, as Enter in
         /// Find does when it selects a match.
         enter_selects: bool,
+        /// A Ctrl+click's definition, when one came.
+        definition: Option<Definition>,
     }
 
     fn bench(text: &str) -> Harness<'static, Bench> {
+        bench_with(text, None)
+    }
+
+    /// The bench, its editor given `assist` as its provider.
+    fn bench_with(text: &str, assist: Option<Box<dyn AssistProvider>>) -> Harness<'static, Bench> {
         let state = Bench {
-            editor: PopEditor::new("a.py", "py", text, None),
+            editor: PopEditor::new("a.py", "py", text, assist),
             text: text.to_owned(),
             rect: Rect::NOTHING,
             changed: false,
@@ -490,6 +519,7 @@ mod tests {
             digit: 0.0,
             pad: 0.0,
             enter_selects: false,
+            definition: None,
         };
         let mut h = Harness::builder()
             .with_size(egui::vec2(500.0, 300.0))
@@ -502,6 +532,9 @@ mod tests {
                     b.rect = shown.response.rect;
                     b.changed |= shown.changed;
                     b.cursor = shown.cursor;
+                    if shown.definition.is_some() {
+                        b.definition = shown.definition;
+                    }
                     // A row as egui-pop's `geometry` measures it, in the
                     // theme the editor is drawn in.
                     let palette = crate::theme::palette(ui.ctx());
@@ -706,6 +739,60 @@ mod tests {
         );
         h.state_mut().editor.set_problems(&[problem(1, 1, "error")]);
         assert_eq!(h.state().editor.state.diagnostics().len(), 1);
+    }
+
+    /// A provider that knows one definition: `b = 1`'s `b`, in b.py.
+    struct KnowsB;
+
+    impl AssistProvider for KnowsB {
+        fn name(&self) -> String {
+            "knows b".into()
+        }
+
+        fn definition(
+            &mut self,
+            _request: &egui_pop_editors::assist::Request,
+            reply: egui_pop_editors::assist::Reply<Vec<egui_pop_editors::assist::Location>>,
+        ) {
+            reply.deliver(vec![egui_pop_editors::assist::Location {
+                editor: "/project/b.py".into(),
+                span: egui_pop_editors::buffer::Span::new(Pos::new(4, 0), Pos::new(4, 1)),
+            }]);
+        }
+    }
+
+    #[test]
+    fn a_ctrl_click_reports_where_the_name_is_defined() {
+        let mut h = bench_with(CODE, Some(Box::new(KnowsB)));
+        // The cursor starts on line 2 ("    two()").
+        h.state_mut().editor.select(20, 20);
+        h.run_steps(3);
+        let pos = on_line(&h, 1);
+        h.event(Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.event_modifiers(
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::COMMAND,
+                },
+                Modifiers::COMMAND,
+            );
+        }
+        // The answer is taken at the next frame.
+        h.run_steps(3);
+        let found = h.state().definition.clone().expect("a definition");
+        assert_eq!(found.place.editor, "/project/b.py");
+        assert_eq!(found.place.span.start, Pos::new(4, 0));
+        // Back returns to the name clicked (line 1), not to where the
+        // cursor was before (line 2).
+        assert_eq!(found.from_line, 1);
+        // A plain click asks nothing.
+        h.state_mut().definition = None;
+        let pos = on_line(&h, 2);
+        click(&mut h, pos);
+        assert!(h.state().definition.is_none());
     }
 
     #[test]

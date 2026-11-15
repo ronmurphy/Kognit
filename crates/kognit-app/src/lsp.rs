@@ -1717,8 +1717,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let dir = dir.canonicalize().unwrap();
-        let toml = format!("[language_servers.gdscript]\nextensions = [\"gd\"]\n{server}");
-        std::fs::write(dir.join(crate::workspace::PROJECT_CONFIG), toml).unwrap();
+        set_server(&dir, server);
         let file = dir.join("main.gd");
         std::fs::write(&file, "func reload_all():\n\tpass\n").unwrap();
         (dir, file)
@@ -1736,21 +1735,33 @@ mod tests {
         }
     }
 
-    /// "The Godot editor" with `project` open, listening on `port`.
-    fn godot_like(port: u16, project: &Path) -> Editor {
-        let child = std::process::Command::new("python3")
+    /// "The Godot editor" with `project` open, on a port the system
+    /// picks (a port chosen here and let go could be taken by another
+    /// test before the server listens on it). Returns it and its port.
+    fn godot_like(project: &Path) -> (Editor, u16) {
+        use std::io::BufRead as _;
+        let mut child = std::process::Command::new("python3")
             .arg(fake_server())
-            .args(["--port", &port.to_string(), "--project"])
+            .args(["--port", "0", "--project"])
             .arg(project)
-            // Not this test's output: a pipe held open would keep the
-            // test run waiting for it to close.
-            .stdout(std::process::Stdio::null())
+            // It prints its port, then nothing: read here, then closed.
+            .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        let editor = Editor(child);
-        wait_until(|| listening(port), "the fake server to listen");
-        editor
+        let mut line = String::new();
+        let stdout = child.stdout.take().unwrap();
+        std::io::BufReader::new(stdout)
+            .read_line(&mut line)
+            .unwrap();
+        let port = line.trim().parse().expect("the fake server's port");
+        (Editor(child), port)
+    }
+
+    /// The project's server table, as `kognit.toml` gives it.
+    fn set_server(dir: &Path, server: &str) {
+        let toml = format!("[language_servers.gdscript]\nextensions = [\"gd\"]\n{server}");
+        std::fs::write(dir.join(crate::workspace::PROJECT_CONFIG), toml).unwrap();
     }
 
     fn wait_until(mut done: impl FnMut() -> bool, what: &str) {
@@ -1793,8 +1804,9 @@ mod tests {
         let named = server_of_file(&dir, &file).unwrap();
         assert!(!named.has_program && !named.listening);
 
-        // "The Godot editor" opens the project.
-        let editor = godot_like(port, &dir);
+        // "The Godot editor" opens the project, on a port of its own.
+        let (editor, port) = godot_like(&dir);
+        set_server(&dir, &format!("port = {port}\n"));
         // Connecting runs nothing: no card for the agent.
         assert!(!needs_start(&dir, "main.gd"));
         let listed = &project_servers(&dir)[0];
@@ -1850,10 +1862,10 @@ mod tests {
     #[test]
     fn a_server_with_another_project_open_is_refused() {
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let port = free_port();
-        let (dir, file) = gd_project("mine", &format!("port = {port}\n"));
+        let (dir, file) = gd_project("mine", "");
         let (other, _) = gd_project("theirs", "");
-        let _editor = godot_like(port, &other);
+        let (_editor, port) = godot_like(&other);
+        set_server(&dir, &format!("port = {port}\n"));
         {
             let _inside = runtime.enter();
             start_named(&dir, "gdscript", None).unwrap();
@@ -1870,14 +1882,14 @@ mod tests {
     fn a_large_script_can_be_asked_from() {
         // OFR's game_state.gd is 1.24 MB; the first limit was 1 MiB.
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let port = free_port();
-        let (dir, file) = gd_project("large", &format!("port = {port}\n"));
+        let (dir, file) = gd_project("large", "");
         let mut text = String::from("func reload_all():\n\tpass\n");
         while text.len() < 1_500_000 {
             text.push_str("\t# \"quoted\" and indented, as a long script is\n");
         }
         std::fs::write(&file, &text).unwrap();
-        let _editor = godot_like(port, &dir);
+        let (_editor, port) = godot_like(&dir);
+        set_server(&dir, &format!("port = {port}\n"));
         let config = crate::workspace::load_project_config(&dir);
         let (language_id, server) = server_for_file(&config.language_servers, &file).unwrap();
         let ask = |text: &str| {

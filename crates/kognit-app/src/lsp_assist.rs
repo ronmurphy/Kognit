@@ -11,15 +11,19 @@
 //! answer in time, completion offers the file's own words, as egui-pop
 //! does by itself.
 //!
+//! Go to definition (F12, Ctrl+click) asks the same server; with none
+//! running, the code map answers by name (`find_definition`).
+//!
 //! The editor's requests come on the interface thread and must not wait
 //! there, so each is sent to the server and its answer awaited on the
 //! tokio runtime; egui-pop takes the reply from any thread and shows it
 //! at the next frame (dropping it if the text has moved on).
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use egui_pop_editors::assist::{
-    self, AssistProvider, CompletionItem, Hover, ItemKind, Reply, Request, WordCompletion,
+    self, AssistProvider, CompletionItem, Hover, ItemKind, Location, Reply, Request, WordCompletion,
 };
 use egui_pop_editors::buffer::{Pos, Span};
 use serde_json::Value;
@@ -31,6 +35,9 @@ use crate::lsp::{char_column, Live, QueryKind};
 const COMPLETION_WAIT: Duration = Duration::from_secs(3);
 /// How long a hover may take before nothing is shown.
 const HOVER_WAIT: Duration = Duration::from_secs(3);
+/// How long a definition may take: the user pressed F12 and waits, and a
+/// server still reading the project answers once it has.
+const DEFINITION_WAIT: Duration = Duration::from_secs(10);
 /// The most completions shown.
 const MOST_ITEMS: usize = 200;
 
@@ -38,15 +45,18 @@ const MOST_ITEMS: usize = 200;
 pub struct LspAssist {
     /// The server the project names for this file, if any.
     live: Option<Live>,
+    /// The project folder, for the code map when no server answers.
+    root: Option<PathBuf>,
     /// Where the answers are awaited.
     runtime: tokio::runtime::Handle,
     words: WordCompletion,
 }
 
 impl LspAssist {
-    pub fn new(live: Option<Live>, runtime: tokio::runtime::Handle) -> Self {
+    pub fn new(live: Option<Live>, root: Option<PathBuf>, runtime: tokio::runtime::Handle) -> Self {
         LspAssist {
             live,
+            root,
             runtime,
             words: WordCompletion::default(),
         }
@@ -126,6 +136,193 @@ impl AssistProvider for LspAssist {
             reply.deliver(hover);
         });
     }
+
+    /// Ctrl+click on a name (F12 is Kognit's own, `app.rs`): where it is
+    /// defined. Worked out on a thread of its own, as the code map may
+    /// have to be read first; egui-pop goes to the first place given.
+    fn definition(&mut self, request: &Request, reply: Reply<Vec<Location>>) {
+        let (live, root) = (self.live.clone(), self.root.clone());
+        let runtime = self.runtime.clone();
+        // The editor is named by its file's path (`editor.rs`).
+        let here = PathBuf::from(&request.editor);
+        let text = request.state.text();
+        let at = request.at;
+        std::thread::spawn(move || {
+            let found = find_definition(
+                live.as_ref(),
+                root.as_deref(),
+                &runtime,
+                &here,
+                &text,
+                (at.line, at.col),
+            );
+            reply.deliver(found.places);
+        });
+    }
+}
+
+/// Where a name is defined, and who said so.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Definitions {
+    /// The places: the file's path as the `editor`, and the name's span
+    /// there (lines and columns from 0, in characters). Several when the
+    /// code map knows more than one of that name.
+    pub places: Vec<Location>,
+    /// "the language server" or "the code map, by name"; `None` when
+    /// there was nothing to ask (no name at the cursor).
+    pub by: Option<&'static str>,
+}
+
+/// Where the name at `at` (line and column from 0, in characters) of
+/// `text`, the file `here`, is defined. The running language server's
+/// answer when there is one; else the code map's, which matches by name
+/// and puts a definition in this file first. Waits for the answer: call
+/// it off the interface thread.
+pub fn find_definition(
+    live: Option<&Live>,
+    root: Option<&Path>,
+    runtime: &tokio::runtime::Handle,
+    here: &Path,
+    text: &str,
+    at: (usize, usize),
+) -> Definitions {
+    let (line, col) = at;
+    let asked = live.and_then(|live| live.ask(text.to_owned(), line, col, QueryKind::Definition));
+    if let Some(answer) = asked {
+        // `block_on` waits here, on this thread, for the runtime's answer;
+        // the timer is made inside it, where the runtime's clock is.
+        let result =
+            runtime.block_on(async { tokio::time::timeout(DEFINITION_WAIT, answer).await });
+        if let Ok(Ok(Ok(value))) = result {
+            // The server's word, even when it is "nowhere" (a built-in):
+            // a match by name would only guess.
+            return Definitions {
+                places: locations_of(&value, here, text),
+                by: Some("the language server"),
+            };
+        }
+    }
+    let Some(word) = word_at(text, line, col) else {
+        return Definitions::default();
+    };
+    let places = root
+        .map(|root| by_name(root, here, &word))
+        .unwrap_or_default();
+    Definitions {
+        places,
+        by: Some("the code map, by name"),
+    }
+}
+
+/// The word (letters, digits, `_`) at or just before column `col` of
+/// line `line`.
+fn word_at(text: &str, line: usize, col: usize) -> Option<String> {
+    let chars: Vec<char> = text.split('\n').nth(line)?.chars().collect();
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let at = col.min(chars.len());
+    let mut start = at;
+    while start > 0 && is_word(chars[start - 1]) {
+        start -= 1;
+    }
+    let mut end = at;
+    while end < chars.len() && is_word(chars[end]) {
+        end += 1;
+    }
+    (start < end).then(|| chars[start..end].iter().collect())
+}
+
+/// The places a server's definition answer gives: one location, a list of
+/// them, or a list of "links" (`targetUri` and `targetSelectionRange`,
+/// the name itself, where `targetRange` is the whole definition).
+fn locations_of(answer: &Value, here: &Path, text: &str) -> Vec<Location> {
+    let list = match answer {
+        Value::Array(list) => list.clone(),
+        Value::Null => Vec::new(),
+        one => vec![one.clone()],
+    };
+    list.iter()
+        .filter_map(|place| {
+            let uri = place["uri"].as_str().or(place["targetUri"].as_str())?;
+            let range = if place.get("targetSelectionRange").is_some() {
+                &place["targetSelectionRange"]
+            } else if place.get("range").is_some() {
+                &place["range"]
+            } else {
+                &place["targetRange"]
+            };
+            let path = url::Url::parse(uri).ok()?.to_file_path().ok()?;
+            // Columns come in UTF-16 units: counted again in characters
+            // on the line they are on, read from the file (or from the
+            // text here, which may be unsaved).
+            let file_text = if same_file(&path, here) {
+                text.to_owned()
+            } else {
+                std::fs::read_to_string(&path).unwrap_or_default()
+            };
+            let pos = |p: &Value| {
+                let line = p["line"].as_u64().unwrap_or(0) as usize;
+                let units = p["character"].as_u64().unwrap_or(0) as usize;
+                let line_text = file_text.split('\n').nth(line).unwrap_or("");
+                Pos::new(line, char_column(line_text, units))
+            };
+            Some(Location {
+                editor: path.display().to_string(),
+                span: Span::new(pos(&range["start"]), pos(&range["end"])),
+            })
+        })
+        .collect()
+}
+
+/// Whether two paths are the same file (links and `..` resolved).
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+/// The definitions the code map knows by this name, each at the name on
+/// its line; one in the file `here` first.
+fn by_name(root: &Path, here: &Path, word: &str) -> Vec<Location> {
+    let map = crate::codemap::shared(root);
+    let Ok(report) = map.name_report(word) else {
+        return Vec::new();
+    };
+    let mut places: Vec<Location> = report
+        .defs
+        .iter()
+        .filter_map(|&i| {
+            let def = map.defs.get(i)?;
+            let path = root.join(map.rel(def.file));
+            let line = def.line.checked_sub(1)?;
+            let text = std::fs::read_to_string(&path).ok()?;
+            let line_text = text.split('\n').nth(line)?;
+            // The name where it stands on the line as a word of its own
+            // (`func reload(` finds `reload`, not the start of `reloads`).
+            let start = whole_word_column(line_text, &def.name).unwrap_or(0);
+            let end = start + def.name.chars().count();
+            Some(Location {
+                editor: path.display().to_string(),
+                span: Span::new(Pos::new(line, start), Pos::new(line, end)),
+            })
+        })
+        .collect();
+    // Stable: the code map's order otherwise.
+    places.sort_by_key(|place| !same_file(Path::new(&place.editor), here));
+    places
+}
+
+/// The column (in characters) where `word` first stands on `line` as a
+/// whole word.
+fn whole_word_column(line: &str, word: &str) -> Option<usize> {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let chars: Vec<char> = line.chars().collect();
+    let wanted: Vec<char> = word.chars().collect();
+    (0..chars.len()).find(|&i| {
+        chars[i..].starts_with(&wanted)
+            && (i == 0 || !is_word(chars[i - 1]))
+            && chars.get(i + wanted.len()).is_none_or(|&c| !is_word(c))
+    })
 }
 
 /// The completions in a server's answer: a list, or `{ items: [...] }`.
@@ -559,7 +756,11 @@ mod tests {
         );
         assert!(!named.running);
         assert!(crate::lsp::server_of_file(&dir, &dir.join("kognit.toml")).is_none());
-        let mut provider = LspAssist::new(Some(live.clone()), runtime.handle().clone());
+        let mut provider = LspAssist::new(
+            Some(live.clone()),
+            Some(dir.clone()),
+            runtime.handle().clone(),
+        );
         let words = answer_of(&typing, |r| provider.complete(&typing, r)).unwrap();
         assert_eq!(
             words.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
@@ -588,6 +789,99 @@ mod tests {
         assert_eq!(hover.code.as_deref(), Some("fn main()"));
         assert_eq!(hover.text, "A fake hover.");
         assert_eq!(hover.span, Some(Span::new(Pos::new(1, 3), Pos::new(1, 7))));
+
+        crate::lsp::stop_folder(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_servers_definition_answer_is_read_in_every_form() {
+        let here = std::path::Path::new("/p/main.rs");
+        // One location, in this file: its columns read on the text here
+        // (the crab is two UTF-16 units and one character).
+        let text = "x\nlet 🦀 = reload_all;\n";
+        let one = json!({
+            "uri": "file:///p/main.rs",
+            "range": { "start": { "line": 1, "character": 10 }, "end": { "line": 1, "character": 20 } }
+        });
+        let found = locations_of(&one, here, text);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].editor, "/p/main.rs");
+        assert_eq!(found[0].span, Span::new(Pos::new(1, 9), Pos::new(1, 19)));
+        // A list, and links (the name is the selection range).
+        let link = json!([{
+            "targetUri": "file:///p/main.rs",
+            "targetRange": { "start": { "line": 0, "character": 0 }, "end": { "line": 1, "character": 0 } },
+            "targetSelectionRange": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } }
+        }]);
+        let found = locations_of(&link, here, text);
+        assert_eq!(found[0].span, Span::new(Pos::new(0, 0), Pos::new(0, 1)));
+        assert_eq!(locations_of(&json!([one, one]), here, text).len(), 2);
+        // Nowhere.
+        assert!(locations_of(&Value::Null, here, text).is_empty());
+        assert!(locations_of(&json!([]), here, text).is_empty());
+    }
+
+    #[test]
+    fn a_name_is_found_as_a_whole_word() {
+        assert_eq!(
+            word_at("a reload_all(x)", 0, 5).as_deref(),
+            Some("reload_all")
+        );
+        // Just after the word still finds it.
+        assert_eq!(
+            word_at("a reload_all(x)", 0, 12).as_deref(),
+            Some("reload_all")
+        );
+        // Between two spaces: no word.
+        assert_eq!(word_at("a  b", 0, 2), None);
+        assert_eq!(word_at("", 0, 0), None);
+        assert_eq!(
+            whole_word_column("fn reloads() { reload() }", "reload"),
+            Some(15)
+        );
+        assert_eq!(whole_word_column("func reload():", "reload"), Some(5));
+        assert_eq!(whole_word_column("reloaded", "reload"), None);
+    }
+
+    #[test]
+    fn a_definition_comes_from_the_server_else_from_the_code_map() {
+        let code = "fn main() {\n    reload_all();\n}\nfn reload_all() {}\n";
+        let (dir, file) = fake_project("definition", code);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let live = crate::lsp::Live::for_file(&dir, &file).unwrap();
+        // `reload_all` on line 1, column 6.
+        let ask = |live: Option<&crate::lsp::Live>, at| {
+            find_definition(live, Some(&dir), runtime.handle(), &file, code, at)
+        };
+        let reload = Span::new(Pos::new(3, 3), Pos::new(3, 13));
+
+        // No server running: the code map, by the name.
+        let found = ask(Some(&live), (1, 6));
+        assert_eq!(found.by, Some("the code map, by name"));
+        assert_eq!(found.places.len(), 1);
+        assert!(same_file(
+            std::path::Path::new(&found.places[0].editor),
+            &file
+        ));
+        assert_eq!(found.places[0].span, reload);
+
+        // Running: the server's answer.
+        {
+            let _inside = runtime.enter();
+            crate::lsp::start_named(&dir, "rust", None).unwrap();
+        }
+        let found = ask(Some(&live), (1, 6));
+        assert_eq!(found.by, Some("the language server"));
+        assert_eq!(found.places[0].span, reload);
+        // The server knows nothing of `println`: its "nowhere" stands;
+        // the code map is not asked to guess.
+        let found = ask(Some(&live), (2, 0));
+        assert_eq!(found.by, Some("the language server"));
+        assert!(found.places.is_empty());
+        // Blank space: nothing to look for.
+        let none = ask(None, (2, 5));
+        assert!(none.places.is_empty());
 
         crate::lsp::stop_folder(&dir);
         let _ = std::fs::remove_dir_all(&dir);

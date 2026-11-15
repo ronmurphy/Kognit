@@ -340,8 +340,20 @@ typescript-language-server on a 15-file JavaScript project with no
 `jsconfig.json`, 25 of 25 in 2.2 s; on zustand, 192 references in ten
 files. Godot 4.7 on OFR (GDScript, over its port): 9 references in 3
 files in 3.3 s, a definition in 0.04 s once connected. Not there yet:
-rename, and the user's own "go to definition" in the editor, which
-would use the same servers.
+rename.
+
+**Go to definition** (`lsp_assist::find_definition`). F12 is taken by
+the app before either editor sees it and answered on a thread: the
+running server's answer (`Live`, never starting one), which stands even
+when empty, since a built-in has no place in the project and a match by
+name would guess; with no server, the code map by name, the same
+file's definition first. Ctrl+click is egui-pop's: it asks the assist
+provider's `definition`, which uses the same function, and reports a
+`Signal::Definition` that `PopEditor::show` hands up with the line
+clicked (egui-pop has already moved the cursor when the place is in
+the same file). Both end in `KognitApp::jump_to_definition`, which
+records the place left for Back, opens the file if needed and selects
+the name.
 
 **A server on a port** (Godot's). `port` in the server's table, with or
 without `command`. `start` connects when something listens there
