@@ -503,6 +503,19 @@ mod tests {
         // Not running: the file's words, and no hover.
         let up = || crate::lsp::project_servers(&dir)[0].2;
         assert!(!up());
+        // What starting it by itself would run (`auto_lsp.rs`): the
+        // project's name for it and its whole command line.
+        let named = crate::lsp::server_of_file(&dir, &file).expect("named for .rs");
+        assert_eq!(
+            (named.name.as_str(), named.command.as_str()),
+            ("rust", "python3")
+        );
+        assert!(
+            named.command_line.starts_with("python3 /")
+                && named.command_line.ends_with("fake-lsp.py")
+        );
+        assert!(!named.running);
+        assert!(crate::lsp::server_of_file(&dir, &dir.join("kognit.toml")).is_none());
         let mut provider = LspAssist::new(Some(live.clone()), runtime.handle().clone());
         let words = answer_of(&typing, |r| provider.complete(&typing, r)).unwrap();
         assert_eq!(
@@ -521,6 +534,7 @@ mod tests {
             crate::lsp::start_named(&dir, "rust", None).unwrap();
         }
         assert!(up());
+        assert!(crate::lsp::server_of_file(&dir, &file).unwrap().running);
         let items = answer_of(&typing, |r| provider.complete(&typing, r)).unwrap();
         let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
         assert_eq!(labels, ["main", "reload_all", "answer_to_everything"]);

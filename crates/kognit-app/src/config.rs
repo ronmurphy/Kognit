@@ -50,6 +50,18 @@ pub struct Settings {
     /// it is tried out.
     #[serde(default)]
     pub new_code_editor: bool,
+    /// Start a project's language server when one of its files is opened
+    /// (Settings ▸ Advanced; `auto_lsp.rs`). Off by default. Each
+    /// project's server is asked about once, then remembered in
+    /// `approved_language_servers`.
+    #[serde(default)]
+    pub auto_language_servers: bool,
+    /// The language servers allowed to start by themselves: the project
+    /// folder, the server's name, and its command line as approved. Kept
+    /// here, in the user's own settings, not in the project, so a cloned
+    /// project cannot come approved; a changed command asks again.
+    #[serde(default)]
+    pub approved_language_servers: Vec<ApprovedServer>,
     /// Draw indent guides in code (View ▸ Indent guides).
     #[serde(default = "default_true")]
     pub indent_guides: bool,
@@ -179,6 +191,16 @@ pub fn remember_folder(list: &mut Vec<PathBuf>, folder: &Path) {
 }
 
 /// One arrangement saved by name in View ▸ Layout.
+/// A language server the user allowed to start by itself: which project,
+/// which server (`[language_servers.<name>]`), and the command line it
+/// was then (`lsp::FileServer::command_line`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ApprovedServer {
+    pub root: String,
+    pub name: String,
+    pub command: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedLayout {
     pub name: String,
@@ -241,6 +263,8 @@ impl Default for Settings {
             show_files: true,
             minimap: false,
             new_code_editor: false,
+            auto_language_servers: false,
+            approved_language_servers: Vec::new(),
             indent_guides: true,
             format_on_save: false,
             show_open: true,

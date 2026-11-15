@@ -32,6 +32,7 @@ mod keep_awake;
 mod layout;
 mod lsp;
 mod lsp_assist;
+mod auto_lsp;
 mod mcp;
 mod mcp_pane;
 mod memory;

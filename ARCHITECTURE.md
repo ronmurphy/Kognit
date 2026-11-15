@@ -317,6 +317,18 @@ refuse questions while it does. So the design is:
   snippet support; a snippet sent anyway is made plain text.
   `tools/fake-lsp.py` is a small server for the tests and for trying
   it by hand.
+- **Starting by itself** (`auto_lsp.rs`, off by default: Settings ▸
+  Advanced ▸ Language servers). When the open file has a server that is
+  not running (`lsp::server_of_file`), `auto_lsp::decide` says start,
+  ask, or nothing. The command is the project's, and a cloned project
+  is someone else's, so starting needs an approval kept in the user's
+  config (`approved_language_servers`: project folder, server name and
+  the whole command line), never in the project folder, where the
+  project could approve itself. A changed command is a new approval.
+  "Not now" lasts until Kognit closes. The check runs when the open
+  file changes and once a minute, which restarts a server that stopped
+  idle while its file stayed open; it is not done at project load, so
+  a project whose code is not looked at starts nothing.
 - **Answers** are `path:line:column: the line of code`, paths from the
   project folder, with a count first for references and a per-file
   tally when there are more than a hundred. A location outside the

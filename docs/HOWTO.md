@@ -338,7 +338,9 @@ what it is. With nothing more, the list offers the words already in the
 file. For real completions (methods after a `.`, a function's
 signature), name a language server in `kognit.toml` (see above) and
 pick it in the **Tools** menu (**Start rust-analyzer**, for one); it reads the project first
-(a while, the first time). Problems from the last check are underlined
+(a while, the first time). To have it start by itself whenever you open
+one of its files, tick **Settings ▸ Advanced ▸ Language servers**; the
+first time, Kognit shows the command and asks (**Start and remember**). Problems from the last check are underlined
 in red and yellow; rest the pointer on one for its message.
 
 ### Give a project's commands their own settings

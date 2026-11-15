@@ -279,8 +279,9 @@ The language server (exact answers, when the project names one):
   tool says so: offer to add it, and use `code_map` meanwhile.
 - The same server gives the new code editor its completions and
   hovers; the user can start it from the Tools menu (Start rust-analyzer
-  and the like), and
-  then your questions find it running and ask no card.
+  and the like), or have it start by itself when one of its files is
+  opened (Settings ▸ Advanced ▸ Language servers, approved once per
+  project), and then your questions find it running and ask no card.
 - The first question starts the server, after the user's card, and
   waits until it has read the project: about 15 seconds for a Rust
   project of Kognit's size, a couple for a JavaScript one, more for a

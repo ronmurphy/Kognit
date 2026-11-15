@@ -7,9 +7,32 @@ Because a commit's hash is only known after it is made, the newest entry says
 
 To find the commit for a feature by words instead: `git log --oneline --grep="search_files"`.
 
+## 2026-11-14
+
+### A project's language server can start by itself when one of its files is opened - commit: pending
+- Brad's idea: an option to start the language tools with the project,
+  rather than from the Tools menu each time. **Settings ▸ Advanced ▸
+  Language servers**: "Start a project's language server when one of
+  its files is opened". Off by default.
+- The command comes from the project's `kognit.toml`, and a project may
+  be someone else's, so the first time Kognit asks, showing the command
+  line: **Start and remember** or **Not now** (until Kognit restarts).
+  A yes is kept in your own settings (`approved_language_servers` in
+  `~/.config/kognit/config.toml`: project folder, server name, command
+  line), never in the project; if the project later names another
+  command, Kognit asks again.
+- It starts when a file the server is named for is open (a Markdown
+  file does nothing), and looks again each minute, so a server that
+  stopped after fifteen idle minutes comes back while the file stays
+  open. `auto_lsp.rs` holds the decision (`decide`) and the question;
+  `lsp::server_of_file` says which server a file has and whether it runs.
+- Tried in the test copy with `tools/fake-lsp.py`: the question came
+  only for `sample.rs`, the server started on the yes, the approval was
+  saved, and after a restart it started without asking.
+
 ## 2026-11-13
 
-### Tools menu: an item for each language server the project names, whatever file is open - commit: pending
+### Tools menu: an item for each language server the project names, whatever file is open - commit: 665b409
 - Brad, after installing: "Start Language Server" was greyed out. It
   depended on the open file: only a file whose ending a server is named
   for (`.rs` for rust-analyzer) could start one, so with a Markdown file

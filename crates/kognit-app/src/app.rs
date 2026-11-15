@@ -96,6 +96,8 @@ pub struct KognitApp {
     site_check: Option<(PathBuf, std::time::Instant, bool)>,
     /// Tools ▸ Add a tool… is open.
     tool_dialog: Option<ToolDialog>,
+    /// Starting the open file's language server by itself (`auto_lsp.rs`).
+    auto_lsp: crate::auto_lsp::AutoLsp,
     /// The page the Settings window shows (not saved between runs).
     settings_page: settings_ui::Page,
     /// A tab the user asked to close while it had unsaved changes.
@@ -284,6 +286,7 @@ impl KognitApp {
             site_check: None,
             project_run: None,
             tool_dialog: None,
+            auto_lsp: Default::default(),
             settings_page: settings_ui::Page::default(),
             pending_close: None,
             pending_close_all: false,
@@ -2615,15 +2618,71 @@ impl KognitApp {
                 .on_hover_text(hover)
                 .clicked()
             {
-                // Its reading tasks run on the runtime: enter it to start them.
-                let _inside = self.rt.enter();
-                self.status = match crate::lsp::start_named(&root, &name, Some(&self.tasks)) {
-                    Ok(()) => format!("Started {command}: it is reading the project"),
-                    Err(why) => why,
-                };
+                self.start_language_server(&root, &name, &command);
                 ui.close();
             }
         }
+    }
+
+    /// Settings ▸ Advanced ▸ start a project's language server when one
+    /// of its files is opened (`auto_lsp.rs`): look at the open file when
+    /// it changes (and each minute), start its server if approved, ask
+    /// if not; and draw that question.
+    fn auto_language_server(&mut self, ctx: &egui::Context) {
+        use crate::auto_lsp::{approval_of, ask_ui, decide, Decision};
+        if let Some((root, server)) = self.auto_lsp.asking.clone() {
+            match ask_ui(ctx, &server) {
+                Some(true) => {
+                    self.auto_lsp.asking = None;
+                    self.settings
+                        .approved_language_servers
+                        .push(approval_of(&root, &server));
+                    if let Err(e) = self.settings.save() {
+                        self.status = format!("Could not save settings: {e}");
+                    }
+                    self.start_language_server(&root, &server.name, &server.command);
+                }
+                Some(false) => {
+                    self.auto_lsp.asking = None;
+                    self.auto_lsp.declined.insert(approval_of(&root, &server));
+                }
+                None => {}
+            }
+            return;
+        }
+        if !self.settings.auto_language_servers {
+            return;
+        }
+        let (Some(root), Some(file)) = (self.files.root(), self.editor.doc.path()) else {
+            return;
+        };
+        if !self.auto_lsp.due(file) {
+            return;
+        }
+        // Approvals name the folder as the disk does (no `..`, no links).
+        let Ok(root) = root.canonicalize() else {
+            return;
+        };
+        let Some(server) = crate::lsp::server_of_file(&root, file) else {
+            return;
+        };
+        let approved = &self.settings.approved_language_servers;
+        match decide(&root, &server, approved, &self.auto_lsp.declined) {
+            Decision::Start => self.start_language_server(&root, &server.name, &server.command),
+            Decision::Ask => self.auto_lsp.asking = Some((root, server)),
+            Decision::Nothing => {}
+        }
+    }
+
+    /// Start the project's language server `name`, for the user (the
+    /// Tools menu, or by itself as approved).
+    fn start_language_server(&mut self, root: &Path, name: &str, command: &str) {
+        // Its reading tasks run on the runtime: enter it to start them.
+        let _inside = self.rt.enter();
+        self.status = match crate::lsp::start_named(root, name, Some(&self.tasks)) {
+            Ok(()) => format!("Started {command}: it is reading the project"),
+            Err(why) => why,
+        };
     }
 
     fn problems_in_open_file(&self) -> Vec<crate::shell::Diagnostic> {
@@ -5806,6 +5865,7 @@ impl eframe::App for KognitApp {
             }
         }
         self.unsaved_changes_dialog(ctx);
+        self.auto_language_server(ctx);
         if let Some(action) = self.files_menu_pick.take() {
             self.files_menu_action(action, ctx);
         }

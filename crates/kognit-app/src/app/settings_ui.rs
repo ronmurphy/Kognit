@@ -478,6 +478,24 @@ impl KognitApp {
 
     /// Advanced: the inspector for agents, and where settings are kept.
     fn page_advanced(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, persist: &mut bool) {
+        ui.label("Language servers");
+        if ui
+            .checkbox(
+                &mut self.settings.auto_language_servers,
+                "Start a project's language server when one of its files is opened",
+            )
+            .on_hover_text(
+                "For the new code editor's completion and hovers: the server the \
+                 project's kognit.toml names for the file (rust-analyzer for .rs). The \
+                 first time for each project, Kognit asks; it asks again if the command \
+                 changes. Without this, start one from the Tools menu.",
+            )
+            .changed()
+        {
+            *persist = true;
+        }
+        ui.end_row();
+
         ui.label("Inspection");
         ui.vertical(|ui| {
             if ui

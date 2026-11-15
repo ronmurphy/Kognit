@@ -676,8 +676,13 @@ opened, or fifteen minutes pass without a question. The **Tools**
 menu has an item for each server named here (**Start rust-analyzer**),
 to start it yourself (one click, as a project tool: the command is on
 its hover; "rust-analyzer Running" once it is), for the new editor's
-completion before the assistant has asked anything; the editor never
-starts one by itself. Two more keys are
+completion before the assistant has asked anything. Or tick **Settings
+▸ Advanced ▸ Language servers** ("Start a project's language server when
+one of its files is opened", off by default): opening a `.rs` file then
+starts rust-analyzer. The first time, Kognit shows the command and asks
+(**Start and remember** or **Not now**); the yes is kept in your own
+settings, not the project, and Kognit asks again if the project's
+command changes. Two more keys are
 there for a server that needs them: `initialization_options` (a table
 passed to the server as it starts) and `open_files = true` (show the
 server every code file in the project, for one that otherwise only

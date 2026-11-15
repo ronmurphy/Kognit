@@ -387,6 +387,42 @@ pub fn project_servers(root: &Path) -> Vec<(String, String, bool)> {
         .collect()
 }
 
+/// The server the project names for one file, for starting it by itself
+/// when the file is opened (`auto_lsp.rs`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileServer {
+    /// The project's name for it (`[language_servers.rust]`: "rust").
+    pub name: String,
+    /// The program, for messages ("rust-analyzer").
+    pub command: String,
+    /// The program and its arguments, as approved: what would run.
+    pub command_line: String,
+    pub running: bool,
+}
+
+/// The server the project's `kognit.toml` names for `file` (a path inside
+/// `root`), if it names one.
+pub fn server_of_file(root: &Path, file: &Path) -> Option<FileServer> {
+    let root = root.canonicalize().ok()?;
+    let file = file.canonicalize().ok()?;
+    // Its path inside the project; a file outside it has no server.
+    let rel = file.strip_prefix(&root).ok()?;
+    let config = crate::workspace::load_project_config(&root);
+    let (name, server) = server_for_file(&config.language_servers, rel).ok()?;
+    server.validate(name).ok()?;
+    let mut command_line = server.command.clone();
+    for arg in &server.args {
+        command_line.push(' ');
+        command_line.push_str(arg);
+    }
+    Some(FileServer {
+        name: name.to_owned(),
+        command: server.command.clone(),
+        command_line,
+        running: running(&root, name, server).is_some(),
+    })
+}
+
 /// Start the project's server `name` (`[language_servers.<name>]`) at the
 /// user's word, so the new code editor can ask it while typing. It reads
 /// the project first; its row in the Tasks pane shows it.
